@@ -2814,6 +2814,10 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if path == "/api/apps":
                 self._send(200, json.dumps(self._apps()).encode())
                 return
+            if path == "/api/seen-apps":  # U3.5: read-only, see shield_apps_view
+                from byoai.integrations.shield_apps_view import apps_view
+                self._send(200, json.dumps(apps_view(feed.cfg.ledger)).encode())
+                return
             if path == "/api/coriqo":
                 self._send(200, json.dumps(self._coriqo()).encode())
                 return

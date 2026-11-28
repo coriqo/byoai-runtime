@@ -492,6 +492,7 @@ then shows as set by your organisation.
 API: `/api/feed` (limit/offset pagination, `need`/`since`/`sealed`/`q` filters applied before paging, `summary_since` for exact counts, `anchor` for a stable page), `/api/verify`, `/api/policy`
 GET+POST (validated; a bad value is a 400 that names the field),
 `/api/privacy` (what the ledger holds right now), `POST /api/privacy/scrub`,
+`/api/seen-apps` (read-only: the AI apps this device has seen, each with its weakest evidence level and the collector that saw it, matched to the app catalog; unmatched ones listed as unclassified),
 and `/api/receipt/<seal>`, plus `POST /api/browser` for the Chrome
 extension (bulk rows: length and rule names, never text) — and the read-only fleet-console API
 `/v1/console/fleet`, `/fleet/devices`, `/fleet/findings`, `/fleet/coverage`,
