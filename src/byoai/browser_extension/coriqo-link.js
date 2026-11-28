@@ -162,7 +162,9 @@
   // Ask Coriqo for a one-time enrolment token for this device. A refusal for
   // the device count is a normal answer, not an error: it comes back as
   // `{ ok: false, reason: 'device_limit_reached', ... }` and is never retried.
-  async function requestEnrolGrant({ fetchImpl, base, accessToken, tenant, device, proof }) {
+  // `deviceKind: 'browser'` is the extension on its own (its own key, no desktop Shield); Coriqo then
+  // requires the proof and keeps the device to its policy and daily counts.
+  async function requestEnrolGrant({ fetchImpl, base, accessToken, tenant, device, proof, deviceKind }) {
     const res = await fetchImpl(new URL('/v1/enroll/self', checkBase(base)).toString(), {
       method: 'POST',
       headers: {
@@ -176,6 +178,7 @@
         platform: String(device.platform || '').slice(0, 40),
         extension_version: String(device.extensionVersion || '').slice(0, 20),
         ...(proof ? { device_nonce: proof.nonce, device_proof: proof.signature } : {}),
+        ...(deviceKind === 'browser' ? { device_kind: 'browser' } : {}),
       }),
     })
     if (res.status === 400) {

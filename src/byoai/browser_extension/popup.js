@@ -145,8 +145,33 @@ async function renderCoriqo() {
   } catch { /* the popup works without it */ }
 }
 
+// A browser linked to Coriqo on its own (no Shield app): whether it shares daily counts, and why it stopped.
+async function renderShare() {
+  try {
+    const st = await send({ type: 'agent.browserLinkStatus' })
+    const row = el('share-row')
+    const line = el('share-line')
+    const linked = !!st?.device && !st.shield
+    row.hidden = !linked || !st.share?.visible
+    line.hidden = true
+    if (!linked) return
+    const L = globalThis.CoriqoLink
+    const t = L.tenantLabel(st.device.tenant || '')
+    el('share-ws').textContent = t.region ? `${t.name}, ${t.region}` : t.name
+    el('share-counts').checked = !!st.share.on
+    el('share-counts').disabled = !!st.share.locked
+    const say = (text) => { line.textContent = text; line.hidden = false }
+    if (st.stopped === 'disconnected') say('Disconnected: this browser was removed from Coriqo. Nothing is being sent. Connect again to share.')
+    else if (st.stopped === 'admin_off') say('Your Coriqo admin turned sharing off for browsers. Nothing is being sent.')
+    else if (st.stopped === 'unsupported') say('Your Coriqo workspace asks for more than daily counts, which this browser does not send. Nothing is being sent.')
+    else if (st.share.locked && st.share.on) say('Set by your administrator.')
+    else if (st.lastError === 'clock') say("Coriqo refused the last send because this computer's clock is off.")
+  } catch { /* the popup works without it */ }
+}
+
 async function refresh() {
   renderCoriqo()
+  renderShare()
   renderExtraSites()
   // A cold worker can miss the timeout; fall back to what is stored rather than
   // showing "off" for someone whose capture is running.
@@ -439,6 +464,10 @@ function protection(appKey, mode) {
 }
 
 function wire() {
+  el('share-counts').addEventListener('change', async () => {
+    await send({ type: 'agent.browserSetShare', on: el('share-counts').checked })
+    renderShare()
+  })
   el('connect-coriqo').addEventListener('click', () => {
     if (coriqoOff) return
     chrome.tabs.create({ url: chrome.runtime.getURL('login.html') })

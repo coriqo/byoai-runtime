@@ -2375,13 +2375,14 @@ access token and keeps only the email and workspace for display, so linking
 again asks for a new sign-in; it stores `expires_at` from the token reply's
 `expires_in` and treats an expired session as signed out.
 
-Administrators can set two managed keys (Chrome policy, `managed_schema.json`,
+Administrators can set these managed keys (Chrome policy, `managed_schema.json`,
 read from `chrome.storage.managed` like `shield_port`):
 
 | Key | Values | Effect |
 |---|---|---|
 | `coriqo_link` | `enabled` (default) / `disabled` | `disabled` turns off sign-in and linking; the popup, welcome and login entry points do nothing and say the organisation turned it off. |
 | `coriqo_api_base` | exact https origin, e.g. `https://app.coriqo.io` | Overrides the person's `coriqo_api_base` and cannot be changed. Any other value (http, a path, credentials) turns linking off. |
+| `coriqo_browser_sync` | `daily` / `off` / unset | Only for a browser linked on its own (no Shield app, see step 5 below). `daily`: daily counts are always shared; the *Share daily counts* box shows ticked and locked. `off`: never shared; the box is hidden. Unset: the person chooses, ticked by default, and can change it in the popup. No effect when the Shield app is on the computer. |
 
 The Shield-side gate `BYOAI_CORIQO_LINK_HOSTS` still applies on top of these.
 
@@ -2426,6 +2427,50 @@ The Shield-side gate `BYOAI_CORIQO_LINK_HOSTS` still applies on top of these.
    `POST /v1/enroll`. A Mac that is already enrolled answers 409 and keeps its
    identity; changing it goes through Shield's settings or `byoai-shield enrol --force`. The device key never leaves the Shield. Counting the same
    device twice is Coriqo's to avoid (the key is stable).
+
+5. **No Shield app on this computer (browser link):** when nothing answers on
+   Shield's address and no Shield was ever paired (no `pinned_shield`), *Connect
+   this computer* links the browser itself. The service worker creates an
+   Ed25519 key with WebCrypto (`extractable: false`, kept as a `CryptoKey` in the
+   extension's IndexedDB, `browser-key.js`; no page or content script loads it)
+   and signs the same proof bytes as step 2 with it; the login page sends
+   `/v1/enroll/self` with `device_public_key` = that key (64 lowercase hex), the
+   proof, and `device_kind: "browser"` (a nonce route is required: without one
+   the browser link stops). The service worker redeems the token itself on
+   `POST <base>/v1/enroll` `{public_key, token}` and stores
+   `coriqo_browser_device` (`{base, device_id, tenant, public_key_hex, at}`).
+   The access token is dropped as in step 4.
+
+   **Daily counts (`browser-sync.js`).** Only while the *Share daily counts*
+   box is on (see `coriqo_browser_sync`), capture consent is on, no Shield app
+   answers and none was paired. An hourly `chrome.alarms` alarm
+   (`coriqo-browser-sync`, nothing sent more often than every 55 minutes, plus
+   one round right after linking): first, once, the signed policy
+   (`POST <base>/v1/shield/policy` `{sent_at}`; Coriqo gives a browser device its
+   `daily` level there), then `POST <base>/v1/shield/events` with exactly
+   `{device_id, sent_at, level: "daily", batch_id, daily: [...]}`. Each
+   `daily` row is `{date, app, messages, flags, redacted, blocked}` from
+   `local_counts`: `messages` = checked, `blocked` = secrets stopped, `redacted`
+   = personal details replaced, `flags` = per-rule match counts keyed
+   `<tier>:<rule>`, the tier from the shipped ruleset (`secret` -> `high`,
+   `pii` -> `pii`, `flag` -> `agent`; a rule in no known tier is dropped).
+   `warned` is never sent. Rows carry only the increase since the last
+   acknowledged batch; counts from before linking (or from while sharing was
+   off) are never sent. `batch_id` is sha256 over the device id, the rows and
+   the acknowledged totals they grow from (64 hex), and an unacknowledged batch
+   is resent unchanged, so a retry is a duplicate Coriqo drops.
+   Both requests are signed like the Python shipper's `post_signed_batch`:
+   Ed25519 over the RFC 8785 canonical JSON body, sent uncompressed with
+   `x-coriqo-device: <device_id>` and `x-coriqo-signature: ed25519:<base64>`
+   (test vector: `tests/fixtures/browser_sync_vector.json`, checked by both the
+   Python and the extension test suites). Answers: 2xx accepted; 409
+   `{error: "level_mismatch", assigned: "seal"}` means the admin turned sharing
+   off, and sending stops (the popup says so; ticking the box again asks once
+   more); 401/403/404 means the device was removed, and the popup shows
+   *Disconnected* (a new link makes a new key); a 401 for a stale `sent_at` is a
+   clock problem and is retried; 422 drops that batch; anything else is retried
+   on the next alarm. Coriqo must allow the extension's origin in CORS for
+   these routes, as it already does for `/v1/enroll/self`.
 
 The login page also has *Skip for now* (and Esc): it stores only `coriqo_skipped` (a timestamp, local), makes no request and keeps no token or enrolment; the popup then shows *Sign in* with "Not signed in" until a sign-in starts.
 

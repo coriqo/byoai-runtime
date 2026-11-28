@@ -192,6 +192,11 @@
           <div id="tenants" role="radiogroup" aria-label="Workspace"></div>
         </fieldset>
       </details>
+      <label class="choice" id="share-row" hidden>
+        <input type="checkbox" id="share-counts" checked />
+        <span>Share daily counts with <b id="share-ws"></b>: how many messages were checked, blocked or masked, per app. Never your messages.</span>
+      </label>
+      <p class="fine" id="share-note" hidden>Shown because no Shield app answers on this computer: this browser links on its own. Change it later in the extension's popup.</p>
       <button class="primary" id="connect">Connect this computer</button>
       <p class="msg" id="auto-status" hidden>Connecting this computer to <b id="auto-ws"></b>&hellip;
         <button id="auto-cancel" type="button">Cancel</button></p>

@@ -248,6 +248,11 @@ async function showDone() {
   // OAuth sessions can connect a computer; a magic-link session has no
   // device-enrolment right, so the card is not offered.
   el('connect-card').hidden = session.via !== 'oauth'
+  if (session.via === 'oauth') renderShare()
+  wrap.addEventListener('change', () => {
+    const v = document.querySelector('#tenants input[name=tenant]:checked')?.value
+    if (v) { const t = L.tenantLabel(v); el('share-ws').textContent = t.region ? `${t.name}, ${t.region}` : t.name }
+  })
   const linked = await new Promise((r) => chrome.storage.local.get(LINK_KEY, (v) => r(v[LINK_KEY] || null)))
   if (linked && L.linkSummary(linked)) setMsg('connect-msg', L.linkSummary(linked), 'ok')
   showStep('done')
@@ -265,6 +270,9 @@ async function onConnect(forcedTenant) {
   try {
     setMsg('connect-msg', 'Checking Shield on this computer…')
     const check = await sendBg({ type: 'agent.checkServer' })
+    // No Shield app on this computer, and none was ever paired: this browser links on its own key.
+    const pinnedAny = (await new Promise((r) => chrome.storage.local.get(PIN_KEY, (v) => r(v[PIN_KEY]))))
+    if (check?.state === 'unreachable' && !pinnedAny) return await connectBrowser(forcedTenant, fail)
     if (!check || !['ok', 'paired'].includes(check.state)) {
       return fail(check?.state === 'mismatch'
         ? 'Another program answered where Shield should be. Open the popup and check the address.'
@@ -337,6 +345,81 @@ async function onConnect(forcedTenant) {
     fail(m === 'bad_base' ? BAD_BASE_TEXT
       : m.startsWith('shield:') ? m.slice(7) : "Couldn't connect. Check your connection and try again.")
   }
+}
+
+// Link this browser by itself (no Shield app): the service worker holds the key and signs Coriqo's
+// nonce; this page holds the sign-in and asks for the one-time token; the worker redeems it. The
+// sign-in token is dropped afterwards, as for a Shield link.
+async function connectBrowser(forcedTenant, fail) {
+  const L = globalThis.CoriqoLink
+  const btn = el('connect')
+  const session = await getSession()
+  if (!session?.access_token) {
+    await clearSession()
+    btn.disabled = false
+    showStep('request')
+    return setMsg('request-msg', 'Sign in again to connect this computer.', 'bad')
+  }
+  const base = await getApiBase()
+  const tenant = (typeof forcedTenant === 'string' && forcedTenant)
+    || document.querySelector('#tenants input[name=tenant]:checked')?.value || session.tenant_slug
+  setMsg('connect-msg', 'Asking Coriqo…')
+  const key = await sendBg({ type: 'agent.browserKey' })
+  if (!key?.public_key_hex) return fail("Couldn't create this browser's key. Reload the extension and try again.")
+  const device = { publicKey: key.public_key_hex, label: `${navigator.platform || 'computer'} browser`, platform: navigator.platform,
+    extensionVersion: chrome.runtime.getManifest().version }
+  let grant
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const nonce = await L.requestProofNonce({ fetchImpl: fetch, base, accessToken: session.access_token, tenant })
+    // A browser link always carries the proof; a Coriqo without the nonce route cannot take one.
+    if (!nonce) return fail('This Coriqo server cannot link a browser without the Shield app yet. Nothing was connected.')
+    const signed = await sendBg({ type: 'agent.browserProof', nonce, tenant })
+    if (!signed?.signature || signed.public_key_hex !== key.public_key_hex) return fail("Couldn't sign with this browser's key. Try again.")
+    grant = await L.requestEnrolGrant({ fetchImpl: fetch, base, accessToken: session.access_token, tenant, device,
+      proof: { nonce, signature: signed.signature }, deviceKind: 'browser' })
+    if (grant.reason !== 'device_proof_invalid' || attempt === 1) break
+  }
+  if (!grant.ok) {
+    if (grant.reason === 'device_limit_reached') {
+      const of = grant.limit != null ? ` (${grant.count ?? grant.limit} of ${grant.limit} in use)` : ''
+      if (grant.upgradeUrl) { el('upgrade').href = grant.upgradeUrl; el('limit-help').hidden = false }
+      return fail(`Your plan's device limit is reached${of}. Nothing was connected.`)
+    }
+    if (grant.reason === 'device_proof_invalid' || grant.reason === 'device_proof_required') {
+      return fail("Coriqo couldn't confirm this browser's key. Try again. Nothing was connected.")
+    }
+    if (grant.reason === 'signed_out') {
+      await clearSession()
+      showStep('request')
+      return setMsg('request-msg', 'Your sign-in expired. Sign in again.', 'bad')
+    }
+    return fail(`Coriqo had a problem (${grant.status}). Try again shortly.`)
+  }
+  setMsg('connect-msg', 'Connecting…')
+  const share = el('share-row').hidden ? undefined : el('share-counts').checked
+  const done = await sendBg({ type: 'agent.browserRedeem', base, token: grant.token, tenant, share })
+  if (!done?.ok) return fail(`Couldn't finish connecting (${done?.error || 'no answer'}). Try again.`)
+  await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: {
+    tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, kind: 'browser', at: Date.now() } }, r))
+  const { access_token: _drop, ...kept } = session
+  await setSession(kept)
+  setMsg('connect-msg', L.linkSummary({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit }), 'ok')
+  btn.disabled = false
+}
+
+// The share box shows only for a browser that would link on its own (no Shield app answers, none
+// paired). The administrator's `coriqo_browser_sync` can force it on (shown ticked, locked) or off (hidden).
+async function renderShare() {
+  const row = el('share-row')
+  const box = el('share-counts')
+  const status = await sendBg({ type: 'agent.browserLinkStatus' })
+  const show = !!status && !status.error && !status.shield && status.share?.visible
+  row.hidden = !show
+  el('share-note').hidden = !show
+  if (!show) return
+  box.disabled = !!status.share.locked
+  box.checked = status.share.locked || status.device ? !!status.share.on : true
+  el('share-ws').textContent = el('done-workspace').textContent
 }
 
 function showStep(name) {

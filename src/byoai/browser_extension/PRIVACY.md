@@ -161,7 +161,11 @@ page's `fetch` are noted, not rewritten. Attachments are read only as described
 under "File hashing" and "What the input gate reads".
 
 No account, device or user identifier is attached to rows, and nothing is sent
-to Coriqo unless you choose to sign in (see "If you sign in to Coriqo"). There is no
+to Coriqo unless you choose to sign in (see "If you sign in to Coriqo"). The one
+thing the extension itself ever sends to Coriqo is daily counts, and only from a
+browser you connected to a Coriqo workspace without the Shield app, with
+*Share daily counts* left ticked (see "Daily counts from a browser connected on
+its own"). There is no
 analytics, no telemetry, no advertising and no third-party request. The data is
 never sold, and is not used or transferred for anything other than the single
 purpose above (noting that a message was sent, on this computer).
@@ -192,10 +196,14 @@ setting of Shield, off by default, not of this extension.
 | `chrome.storage.local` `shield_policy` | Shield's mode, its per-tier actions and which apps it covers, as your paired Shield reported them | refreshed from Shield; removed when you turn capture off |
 | `chrome.storage.local` `extra_sites_status` | whether each admin-added site was set up, or why not (host names and a short reason, no content) | overwritten on each policy refresh |
 | `chrome.storage.local` `health_unmatched` | the time the canary last fired, per app | until that app's sends are recognised again, or you turn capture off |
-| `chrome.storage.local` `local_counts` | per app (Claude, ChatGPT, Gemini, Copilot) and per day: how many messages were checked, secrets stopped, personal details replaced and warnings shown, and how often each rule matched, by rule name. Numbers only: no message text, no replaced values, no addresses. Shown in the popup; never sent anywhere | the last 30 days, older days dropped on each write; removed when you turn capture off. Not counted for an app Shield is set not to check |
+| `chrome.storage.local` `local_counts` | per app (Claude, ChatGPT, Gemini, Copilot) and per day: how many messages were checked, secrets stopped, personal details replaced and warnings shown, and how often each rule matched, by rule name. Numbers only: no message text, no replaced values, no addresses. Shown in the popup. Never sent anywhere, except the daily counts described in "Daily counts from a browser connected on its own", when you connected this browser on its own and left sharing ticked | the last 30 days, older days dropped on each write; removed when you turn capture off. Not counted for an app Shield is set not to check |
 | `chrome.storage.local` `last_capture` / `today` | one "last message noted" time per app, and today's message count | overwritten on each send; removed when you turn capture off |
 
-None of this contains message text, and none of it leaves your computer.
+| `chrome.storage.local` `coriqo_browser_device` / `coriqo_browser_share` / `coriqo_browser_state` | only for a browser connected to Coriqo on its own: the Coriqo address, the device id Coriqo gave it, the workspace name and the public key; whether you share daily counts; and which counts Coriqo already acknowledged (the same numbers as `local_counts`), the batch waiting for an answer, and why sending stopped, if it did | until you connect again |
+| IndexedDB `coriqo-browser-key` | only for a browser connected to Coriqo on its own: its Ed25519 key, created so that the private half cannot be read out, not even by the extension; only the service worker uses it, and web pages cannot reach it | until a new connection after this browser was removed from Coriqo |
+
+None of this contains message text. None of it leaves your computer, except the
+daily counts described below.
 
 ## Permissions, and why
 
@@ -251,6 +259,34 @@ computer is connected, the extension deletes the sign-in token and keeps only
 your email and workspace name for display; an expired OAuth sign-in is deleted too (a magic-link sign-in has no expiry the extension can read; it is removed on sign-out).
 Signing out removes the saved token from the extension; it does not remove this computer from
 your Coriqo workspace, which your Coriqo admin does.
+
+## Daily counts from a browser connected on its own
+
+When no Shield app answers on this computer (and none was ever paired), *Connect
+this computer* links this browser by itself: the extension makes its own device
+key, signs Coriqo's one-time code with it (the code, the workspace name and the
+public key, nothing else), and sends Coriqo the public key with
+`device_kind: "browser"`.
+
+Above the button is a box, ticked by default: *Share daily counts with
+<workspace>: how many messages were checked, blocked or masked, per app. Never
+your messages.* Only while it is ticked, at most once an hour, the extension
+sends that workspace, for each app (Claude, ChatGPT, Gemini, Copilot) and day:
+how many messages were checked, how many secrets were stopped, how many personal
+details were replaced, and how often each rule matched, by rule name and its
+tier (for example `pii:emails`). It sends only what grew since the last send, so
+nothing counted before you connected (or while sharing was off) is sent. Each
+send is signed with the browser's key.
+
+Never sent: message text, the values that were replaced, addresses or page
+URLs, warnings shown, or anything else. Coriqo refuses any other field.
+
+You can untick the box later in the popup, and sending stops. Your administrator
+can set it for you (`coriqo_browser_sync`: `daily` keeps it on, `off` keeps it
+off and hides it), or turn it off in Coriqo, in which case the extension stops
+and the popup says so. If Coriqo removes this browser, the popup says
+*Disconnected* and nothing more is sent. With the Shield app on the computer,
+the extension never sends counts: Shield links and shares under its own policy.
 
 ## The optional `discover` command
 

@@ -1,0 +1,47 @@
+{
+  "_comment": "Shared by tests/integrations/test_browser_sync_vector.py (Python) and web/tests/extension/browser-sync.test.mjs (extension). A test-only key: the seed is bytes 1..32.",
+  "seed_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+  "pkcs8_b64": "MC4CAQAwBQYDK2VwBCIEIAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8g",
+  "public_key_hex": "79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+  "events_body": {
+    "device_id": "3f1c2a9e-7b4d-4e2a-9c1f-0a1b2c3d4e5f",
+    "sent_at": "2026-11-28T12:00:00Z",
+    "level": "daily",
+    "batch_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "daily": [
+      {
+        "date": "2026-11-27",
+        "app": "chatgpt",
+        "messages": 12,
+        "flags": {
+          "pii:emails": 3,
+          "high:jwt": 1,
+          "pii:cards": 2
+        },
+        "redacted": 3,
+        "blocked": 1
+      },
+      {
+        "date": "2026-11-28",
+        "app": "claude",
+        "messages": 1,
+        "flags": {},
+        "redacted": 0,
+        "blocked": 0
+      }
+    ]
+  },
+  "events_canonical": "{\"batch_id\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"daily\":[{\"app\":\"chatgpt\",\"blocked\":1,\"date\":\"2026-11-27\",\"flags\":{\"high:jwt\":1,\"pii:cards\":2,\"pii:emails\":3},\"messages\":12,\"redacted\":3},{\"app\":\"claude\",\"blocked\":0,\"date\":\"2026-11-28\",\"flags\":{},\"messages\":1,\"redacted\":0}],\"device_id\":\"3f1c2a9e-7b4d-4e2a-9c1f-0a1b2c3d4e5f\",\"level\":\"daily\",\"sent_at\":\"2026-11-28T12:00:00Z\"}",
+  "events_signature": "ed25519:HprqyvrFeJTXaxNkfGaESh5UI/Ih7xWsPk52iOD6wVrZETw4e3fQJLSrSQmTKgjoXuFQnMACZUZZJoyorFrKCg==",
+  "policy_body": {
+    "sent_at": "2026-11-28T12:00:00Z"
+  },
+  "policy_canonical": "{\"sent_at\":\"2026-11-28T12:00:00Z\"}",
+  "policy_signature": "ed25519:eOfdKO+jf3EIZJxDTo6dMlzuAowyFps2uGkXnkFHcZWbXJDCYgIaucnUrSGLXFVJzZgzWPx0cXBJtGcyYBcRBA==",
+  "proof": {
+    "nonce": "1795867200.0123456789abcdef0123456789abcdef.ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "tenant_slug": "acme_msp",
+    "message": "coriqo-shield-link-v1\n1795867200.0123456789abcdef0123456789abcdef.ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\nacme_msp\n79b5562e8fe654f94078b112e8a98ba7901f853ae695bed7e0e3910bad049664",
+    "signature": "ed25519:GSADfcdCmCtxnIJiYaD4UhhApmDyZIQ0QmRVrToS6Gt5vR/HrMHrlrNxzAam/9qrhddSUFud8Hx4YO/peN5ZDg=="
+  }
+}

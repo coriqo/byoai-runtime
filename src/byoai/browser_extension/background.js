@@ -42,6 +42,13 @@ const isGranted = (value) => value?.version === CONSENT_VERSION
 let consentOn = false
 const hasConsent = async () => { await restore(); return consentOn }
 importScripts('extra-sites.js', 'shield-optional.js', 'shield-stats.js')
+importScripts('browser-key.js', 'browser-sync.js')
+// The shipped ruleset is written for the page world (it sets window.__shieldRules). The worker reads
+// only each rule's name and tier from it, for the daily counts' "tier:rule" keys.
+globalThis.window = globalThis
+importScripts('shield-rules.js')
+delete globalThis.window
+const RULE_TIERS = globalThis.BrowserSync.tierMap(globalThis.__shieldRules)
 const STATS = globalThis.ShieldStats
 const EXTRA = globalThis.SHIELD_EXTRA_SITES
 const EXTRA_STATUS_KEY = 'extra_sites_status'
@@ -375,6 +382,7 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, reply) => {
 
 chrome.runtime.onInstalled.addListener((details) => {
   chrome.action.setBadgeText({ text: '' })
+  ensureBrowserSyncAlarm()
   syncExtraFromStore() // an update may have dropped runtime-registered scripts
   // First install: show exactly what this does and ask, before anything runs.
   // Also for someone upgrading from a build that asked less (before 0.5 it
@@ -390,7 +398,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 // A worker that starts fresh (cold start, after termination, after browser
 // restart) resumes from what it persisted — or, finding nothing, honestly
 // reports the gap.
-chrome.runtime.onStartup.addListener(() => { syncExtraFromStore() })
+chrome.runtime.onStartup.addListener(() => { syncExtraFromStore(); ensureBrowserSyncAlarm() })
 restore()
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -508,10 +516,17 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
     syncExtraFromStore().then(() => reply?.({ ok: true }), () => reply?.({ error: 'failed' }))
     return true
+  } else if (typeof msg?.type === 'string' && msg.type.startsWith('agent.browser')) {
+    // This browser's own Coriqo link: only the extension's pages may ask, never a content script.
+    if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
+    handleBrowserLink(msg).then((r) => reply?.(r), (e) => reply?.({ error: String(e?.message || 'failed') }))
+    return true
   } else if (msg?.type === 'agent.getEndpoint') {
     Promise.all([getEndpoint(), globalThis.ShieldManaged.readManaged(chrome.storage)]).then(([endpoint, managed]) =>
       reply?.({ endpoint, managed: managed.managed, managedBy: managed.managedBy }))
   } else if (msg?.type === 'agent.setEndpoint') {
+    // Only the extension's own pages: a content script must not point the extension away from a running Shield.
+    if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
     // The batcher carries Shield metadata; redirecting it anywhere but the
     // local Shield server would exfiltrate that record off the machine.
     // Same local-only rule the server enforces on inbound requests.
@@ -628,6 +643,7 @@ function scheduleFlush() {
 
 chrome.alarms?.onAlarm?.addListener((alarm) => {
   if (alarm.name === 'shield-retry') flush()
+  else if (alarm.name === BROWSER_SYNC_ALARM) browserSyncTick()
 })
 
 async function flush() {
@@ -679,4 +695,142 @@ async function getEndpoint() {
   const saved = await new Promise((resolve) =>
     chrome.storage.local.get(ENDPOINT_KEY, (v) => resolve(v[ENDPOINT_KEY])))
   return globalThis.ShieldManaged.pickEndpoint(managed, saved, resolveEndpoint)
+}
+
+/*
+ * Daily counts to Coriqo from this browser alone (browser-sync.js), only when
+ * no desktop Shield is on this computer. With a Shield, the Shield links and
+ * syncs and the extension never uploads: a paired Shield (a pinned key) or
+ * anything answering on Shield's address stops it.
+ *
+ * Stored in chrome.storage.local: the device (Coriqo address, device id,
+ * workspace), the person's choice to share, and the upload state (what was
+ * acknowledged, the batch waiting for an answer, why it stopped). The private
+ * key is in browser-key.js's IndexedDB, never here.
+ */
+const BROWSER_DEVICE_KEY = 'coriqo_browser_device'
+const BROWSER_SHARE_KEY = 'coriqo_browser_share'
+const BROWSER_STATE_KEY = 'coriqo_browser_state'
+const BROWSER_SYNC_ALARM = 'coriqo-browser-sync'
+const BROWSER_SYNC_EVERY_MS = 55 * 60 * 1000 // the alarm is hourly; nothing is sent more often than this
+
+async function managedBrowserSync() {
+  try { return (await chrome.storage.managed.get(['coriqo_browser_sync']))?.coriqo_browser_sync } catch { return undefined }
+}
+
+// Does anything answer on Shield's address? Any answer at all counts: only a silent address lets the
+// extension upload by itself. Nothing is pinned or changed here.
+async function shieldAnswers() {
+  try {
+    const base = (await getEndpoint()).replace(/\/api\/browser$/, '')
+    await fetch(`${base}/api/identity?nonce=00000000000000000000000000000000`, { cache: 'no-store' })
+    return true
+  } catch { return false }
+}
+
+async function desktopShieldPresent() {
+  const pinned = (await chrome.storage.local.get(PIN_KEY))[PIN_KEY]
+  return !!pinned || await shieldAnswers()
+}
+
+async function ensureBrowserSyncAlarm() {
+  try {
+    const device = (await chrome.storage.local.get(BROWSER_DEVICE_KEY))[BROWSER_DEVICE_KEY]
+    if (device) chrome.alarms?.create(BROWSER_SYNC_ALARM, { periodInMinutes: 60 })
+    else chrome.alarms?.clear(BROWSER_SYNC_ALARM)
+  } catch { /* the next start tries again */ }
+}
+
+let browserSyncBusy = false
+async function browserSyncTick({ force = false } = {}) {
+  if (browserSyncBusy) return null
+  browserSyncBusy = true
+  try {
+    await restore()
+    const S = globalThis.BrowserSync
+    const store = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY, BROWSER_STATE_KEY, STATS.KEY])
+    const device = store[BROWSER_DEVICE_KEY]
+    if (!device?.base || !device?.device_id) return null
+    const state = store[BROWSER_STATE_KEY] || {}
+    if (state.stopped) return 'stopped'
+    if (!S.sharePolicy(await managedBrowserSync(), store[BROWSER_SHARE_KEY]).on) return 'off'
+    if (!consentOn) return 'off' // the extension's own checks are off, so it has counted nothing
+    if (!force && Date.now() - (state.last_attempt_at || 0) < BROWSER_SYNC_EVERY_MS) return 'later'
+    if (await desktopShieldPresent()) return 'shield'
+    const save = (s) => chrome.storage.local.set({ [BROWSER_STATE_KEY]: s })
+    const { state: next, outcome } = await S.uploadOnce({
+      fetchImpl: fetch, sign: (bytes) => globalThis.BrowserKey.sign(bytes), subtle: crypto.subtle,
+      device, state: { ...state, last_attempt_at: Date.now() }, localCounts: store[STATS.KEY], tiers: RULE_TIERS,
+      now: Date.now(), save,
+    })
+    // Turned off or disconnected while the request was out: that choice wins over this answer.
+    const now = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY])
+    if (now[BROWSER_DEVICE_KEY]?.device_id !== device.device_id) return 'off'
+    await save(next)
+    return outcome
+  } catch { return 'retry' } finally { browserSyncBusy = false }
+}
+
+async function handleBrowserLink(msg) {
+  const S = globalThis.BrowserSync
+  const K = globalThis.BrowserKey
+  const store = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY, BROWSER_STATE_KEY, PIN_KEY])
+  const device = store[BROWSER_DEVICE_KEY] || null
+  const state = store[BROWSER_STATE_KEY] || {}
+  const managed = await managedBrowserSync()
+  switch (msg.type) {
+    case 'agent.browserLinkStatus': {
+      const shield = !!store[PIN_KEY] || await shieldAnswers()
+      return { shield, device: device ? { tenant: device.tenant } : null, share: S.sharePolicy(managed, store[BROWSER_SHARE_KEY]),
+        stopped: state.stopped || null, lastOkAt: state.last_ok_at || null, lastError: state.last_error || null }
+    }
+    case 'agent.browserKey': {
+      // Only for a browser with no desktop Shield: with one, the Shield's key is the device key.
+      if (await desktopShieldPresent()) return { error: 'shield_present' }
+      if (device && state.stopped === 'disconnected') {
+        // Removed in Coriqo: a fresh link gets a fresh key and starts over.
+        await K.forget()
+        await chrome.storage.local.remove([BROWSER_DEVICE_KEY, BROWSER_STATE_KEY])
+      }
+      return { public_key_hex: await K.publicKeyHex() }
+    }
+    case 'agent.browserProof': {
+      if (await desktopShieldPresent()) return { error: 'shield_present' }
+      const hex = await K.publicKeyHex()
+      return { public_key_hex: hex, signature: await K.sign(S.proofMessage(msg.nonce, msg.tenant, hex)) }
+    }
+    case 'agent.browserRedeem': {
+      if (await desktopShieldPresent()) return { error: 'shield_present' }
+      const base = globalThis.CoriqoLink.checkBase(msg.base)
+      if (base.startsWith('http:') && chrome.runtime.getManifest().update_url) return { error: 'bad_base' }
+      const hex = await K.publicKeyHex()
+      const got = await S.redeem({ fetchImpl: fetch, base, token: msg.token, publicKeyHex: hex })
+      await restore()
+      const counts = (await chrome.storage.local.get(STATS.KEY))[STATS.KEY]
+      await chrome.storage.local.set({
+        [BROWSER_DEVICE_KEY]: { base, device_id: got.device_id, tenant: got.tenant_slug || String(msg.tenant || ''), public_key_hex: hex, at: Date.now() },
+        [BROWSER_SHARE_KEY]: { on: msg.share === true }, // only a box the person saw ticked; the administrator's setting, if any, still wins
+        // Counted before this link is never sent: sharing starts from now.
+        [BROWSER_STATE_KEY]: { sent: S.snapshot(counts, RULE_TIERS) },
+      })
+      await ensureBrowserSyncAlarm()
+      const outcome = await browserSyncTick({ force: true })
+      return { ok: true, outcome }
+    }
+    case 'agent.browserSetShare': {
+      if (S.sharePolicy(managed, null).locked) return { error: 'set by your administrator' }
+      const on = msg.on === true
+      const patch = { [BROWSER_SHARE_KEY]: { on } }
+      if (on && device) {
+        // Turned back on: nothing from while it was off is sent, and a stop by the admin is asked again.
+        const counts = (await chrome.storage.local.get(STATS.KEY))[STATS.KEY]
+        const stopped = state.stopped === 'disconnected' ? 'disconnected' : null
+        patch[BROWSER_STATE_KEY] = { ...state, sent: S.snapshot(counts, RULE_TIERS), inflight: null, stopped, last_attempt_at: 0 }
+      }
+      await chrome.storage.local.set(patch)
+      return { ok: true }
+    }
+    default:
+      return { error: 'unknown' }
+  }
 }
