@@ -368,10 +368,11 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts }, app) {
     primary.hidden = true
     return
   }
+  const showShorter = (sh) => set('bad', 'failed', "Shield's record is shorter than it was",
+    `It held ${sh.was} sealed entries and now holds ${sh.now}. Something deleted or reset it.`)
   if (shorter && (state === 'unreachable' || state === 'away' || state === 'protecting')) {
     // Warnings win over the calm states.
-    set('bad', 'failed', "Shield's record is shorter than it was",
-      `It held ${shorter.was} sealed entries and now holds ${shorter.now}. Something deleted or reset it.`)
+    showShorter(shorter)
     el('accept').hidden = false
     el('help').hidden = false
     primary.textContent = 'Check again'
@@ -408,8 +409,7 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts }, app) {
   if (state === 'protecting' || state === 'away') {
     // status set above
   } else if (shorter) {
-    set('bad', 'failed', "Shield's record is shorter than it was",
-      `It held ${shorter.was} sealed entries and now holds ${shorter.now}. Something deleted or reset it.`)
+    showShorter(shorter)
     el('accept').hidden = false
   } else if (v.incidents && v.incidents.length) {
     set('bad', 'failed', 'The record was reset',
