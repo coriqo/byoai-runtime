@@ -97,8 +97,10 @@ def test_adapter_still_accepts_the_rows(proxy, path):
     proxy.response(flow)
     req, resp = _rows(proxy)
     (req_env,) = adapt_row(req)
-    assert req_env["model"].get("name") == fx["expect"]["model"] if fx["expect"]["model"] else \
-        req_env["model"] == {"identification": "unknown"}
+    if fx["expect"]["model"]:
+        assert req_env["model"].get("name") == fx["expect"]["model"]
+    else:  # no model in the body: the host's provider is inferred, never a model name
+        assert req_env["model"] == {"identification": "inferred", "provider": req["provider"]}
     envs = adapt_row(resp)
     tools = [e["tool"]["name"] for e in envs if e["ai_event_type"] == "ai.tool_call.requested"]
     assert tools == fx["expect"]["tools"]

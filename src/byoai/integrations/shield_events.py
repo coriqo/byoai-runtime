@@ -114,9 +114,21 @@ _FIXED = {  # kind -> (ai_event_type, collector)
 
 
 def _model(row: Mapping[str, Any], source: str) -> dict[str, str]:
+    """The envelope ``model`` object. The schema has no top-level ``provider`` or
+    ``deployment``: a provider rides in ``model.provider`` and ``deployment`` is dropped.
+    A provider without a model name read from the payload is ``inferred`` (a host says
+    who the provider is, never which model); ``unknown`` is never recorded as a provider."""
     name = row.get("model")
+    raw = row.get("provider")
+    provider = raw if isinstance(raw, str) and raw != "unknown" and _PROVIDER.fullmatch(raw) \
+        else None
     if isinstance(name, str) and _MODEL.fullmatch(name):
-        return {"identification": "observed", "name": name, "source": source}
+        out = {"identification": "observed", "name": name, "source": source}
+        if provider:
+            out["provider"] = provider
+        return out
+    if provider:
+        return {"identification": "inferred", "provider": provider}
     return {"identification": "unknown"}
 
 
@@ -265,6 +277,20 @@ def adapt_row(row: Mapping[str, Any],
         env["tool"] = _tool(row.get("tool"), "requested" if kind == "tool.call" else "result",
                             row.get("call_id"))
     out = [env]
+    if kind == "desktop.chat.response" and row.get("mcp") is True:
+        # The proxy's MCP detector (shield_mcp_detect) saw tools/call requests, not a
+        # model reply: only the derived tool_call.requested rows go out, never a response.
+        # No valid tool name left: fail closed as seen-not-inspected, never silently [].
+        out = []
+        tools = row.get("tools")
+        if not (isinstance(tools, list)
+                and any(isinstance(t, str) and _TOOL.fullmatch(t) for t in tools)):
+            meta = {k: env[k] for k in ("app", "target", "wall_clock") if k in env}
+            return [{**meta, "kind": "desktop.meta", "envelope_version": 1,
+                     "ai_event_type": "ai.app.discovered",
+                     "evidence_level": "unobservable_payload", "collector": "desktop_proxy",
+                     "policy_action": "none", "outcome": "not_applicable",
+                     "not_covered": "mcp tools unreadable"}]
 
     if kind in ("browser.chat.reply", "desktop.chat.response"):
         # Schema: any row with a non-empty tools[] is a tool_call.requested row,

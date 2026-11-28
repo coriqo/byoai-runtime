@@ -107,10 +107,14 @@ SIGNATURE_PATHS = (
 # coming back, and MCP tool traffic on the chat wire.
 INTERESTING = (
     re.compile(r"/chat_conversations/.+/completion"),   # claude.ai chat send
-    re.compile(r"/api/organizations/[^/]+/mcp"),        # MCP aggregation endpoints
+    re.compile(r"/api/organizations/[^/]+/mcp(?:/|$)"),  # MCP aggregation endpoints
     re.compile(r"/backend-api/(f/)?conversation$"),     # chatgpt.com chat send
     *SIGNATURE_PATHS,                                   # model-API wire formats
 )
+# MCP JSON-RPC over HTTP: bodies go through shield_mcp_detect as well.
+# The exact /mcp segment: /mcp_servers is not MCP traffic.
+MCP_PATH = re.compile(r"/api/organizations/[^/]+/mcp(?:/|$)")
+MCP_TOOLS_PER_ROW = 12  # the envelope's tools[] limit
 # The envelope's tool-name rule (shield_events._TOOL): this charset, 1-48 chars.
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,48}")
 UNNAMED_TOOL = "unnamed_tool"
@@ -447,6 +451,7 @@ class ShieldProxy:
         self._policy_at = 0.0
         self._unmatched: dict[str, list[float]] = {}   # host -> send-looking POSTs
         self._inspected: dict[str, float] = {}         # host -> last inspected send
+        self._mcp_pending: dict = {}  # shield_mcp_detect request-id correlation (bounded)
         self._noted: set[str] = set()                  # uncovered hosts already logged
 
     # -- plumbing ---------------------------------------------------------
@@ -635,6 +640,9 @@ class ShieldProxy:
             self._canary(flow, app, host)
             return
         self._inspected[host] = time.time()
+        is_mcp = MCP_PATH.search(_path(flow)) is not None
+        if is_mcp:
+            self._mcp(flow.request, app, host, "request")
         policy = self.policy()
         mode = policy["mode"]
         raw = flow.request.get_text(strict=False) or ""
@@ -664,6 +672,11 @@ class ShieldProxy:
                       **sig, **facts_for_row())
             _refuse(flow, "Stopped on this Mac: " + ", ".join(stopped))
             return
+        if is_mcp:
+            # MCP traffic keeps the block check it had on main (the whole body is
+            # walked), but is recorded only as MCP rows, never as a chat request.
+            # Redaction rewrites chat message fields, which a JSON-RPC body has none of.
+            return
 
         redactions: list[str] = []
         if action in ("redact", "warn"):  # warn has no UI here: it redacts
@@ -680,9 +693,45 @@ class ShieldProxy:
         if sig:
             flow.metadata["shield_sig"] = {k: sig[k] for k in ("provider", "deployment")}
 
+    def _mcp(self, message, app: str, host: str, direction: str) -> None:
+        """Ledger rows for what shield_mcp_detect saw in one MCP body.
+
+        A ``tools/call`` is recorded as a request (a ``desktop.chat.response``
+        marked ``mcp``, which the envelope adapter turns into
+        ``ai.tool_call.requested`` rows only). A body the detector could not
+        read in full is a ``desktop.meta`` row with ``not_covered``. A result is
+        never recorded as an execution."""
+        from .shield_mcp_detect import detect_mcp
+
+        try:
+            body = message.get_text(strict=False) or ""
+        except ValueError:
+            body = None
+        headers = getattr(message, "headers", None)
+        ctype = headers.get("content-type") if headers is not None else None
+        if body is None:
+            self._log("meta", target=host, app=app, not_covered="undecodable body")
+            return
+        det = detect_mcp(body, direction, ctype, host=host, pending=self._mcp_pending)
+        tools: list[str] = []
+        for row in det.rows:
+            if row.get("ai_event_type") == "ai.tool_call.requested":
+                tools.append(row.get("tool", {}).get("name") or UNNAMED_TOOL)
+            elif row.get("evidence_level") == "unobservable_payload":
+                self._log("meta", target=host, app=app,
+                          not_covered=row.get("not_covered") or "not inspected")
+            else:  # tools/list: the server was reached, nothing more
+                self._log("meta", target=host, app=app, path="/mcp/tools/list")
+        for i in range(0, len(tools), MCP_TOOLS_PER_ROW):
+            self._log("chat.response", target=host, app=app, mcp=True,
+                      tools=tools[i:i + MCP_TOOLS_PER_ROW])
+
     def response(self, flow) -> None:
         app = flow.metadata.get("shield_app")
         if app is None or flow.response is None:
+            return
+        if MCP_PATH.search(_path(flow)):
+            self._mcp(flow.response, app, flow.request.pretty_host or "", "response")
             return
         try:
             raw = flow.response.get_text(strict=False) or ""
