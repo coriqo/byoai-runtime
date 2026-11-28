@@ -1555,3 +1555,18 @@ def test_poll_reads_only_appended_rows_and_matches_a_full_read(tmp_path):
     assert feed.seals.height == ref.seals.height == 9
     assert [i["verb"] for i in feed.items] == [i["verb"] for i in ref.items]
     assert feed.seals.verify_chain()["tamper_evident"] is True
+
+
+def test_clean_browser_row_keeps_only_schema_evidence_levels():
+    reply = {"kind": "browser.chat.reply", "app": "claude", "tools": ["web_search"]}
+    assert clean_browser_row({**reply, "evidence_level": "observed_requested"})[
+        "evidence_level"] == "observed_requested"
+    # A label stronger than the row, or one a browser row may never carry, is dropped.
+    for bad in ("verified", "inferred", "unobservable_payload", "unattested", "x", 1, None):
+        assert "evidence_level" not in clean_browser_row({**reply, "evidence_level": bad})
+    # observed_requested needs a reply that still has a valid tool name.
+    no_tools = {**reply, "tools": ["bad name!"], "evidence_level": "observed_requested"}
+    assert "evidence_level" not in clean_browser_row(no_tools)
+    req = {"kind": "browser.chat.request", "app": "claude"}
+    assert "evidence_level" not in clean_browser_row({**req, "evidence_level": "observed_requested"})
+    assert clean_browser_row({**req, "evidence_level": "observed"})["evidence_level"] == "observed"

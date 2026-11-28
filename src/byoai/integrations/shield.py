@@ -2614,6 +2614,14 @@ def clean_browser_row(row: object) -> dict | None:
         out["ok"] = row["ok"]
     if isinstance(row.get("status"), int) and not isinstance(row.get("status"), bool):
         out["status"] = row["status"]
+    # The extension's evidence label (content.js sends observed_requested on a
+    # reply with tool names). Only what the envelope schema allows a browser row
+    # is kept: observed_requested on a reply that still has tools, observed on
+    # any browser row. Anything stronger (verified, inferred, ...) is dropped.
+    level = row.get("evidence_level")
+    if level == "observed" or (level == "observed_requested"
+                               and row["kind"] == "browser.chat.reply" and out.get("tools")):
+        out["evidence_level"] = level
     return out
 
 

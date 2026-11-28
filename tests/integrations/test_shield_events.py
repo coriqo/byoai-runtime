@@ -239,3 +239,22 @@ def test_tool_error_that_is_not_a_denial_is_a_failure():
     e = adapt_row({"kind": "tool.error", "tool": "t", "error_type": "timeout"})[0]
     assert (e["policy_action"], e["outcome"]) == ("none", "failed")
     _check([e])
+
+
+def test_provider_goes_into_model_and_deployment_is_dropped():
+    # The proxy's signature_fields put provider/deployment on desktop rows. The frozen
+    # schema has model.provider only: a provider without a payload model is inferred.
+    req = adapt_row({"kind": "desktop.chat.request", "provider": "mistral",
+                     "deployment": "vendor_api", "model": "mistral-large"})[0]
+    _check([req])
+    assert req["model"] == {"identification": "observed", "name": "mistral-large",
+                            "source": "request_field", "provider": "mistral"}
+    assert "deployment" not in req and "provider" not in req
+    resp = adapt_row({"kind": "desktop.chat.response", "provider": "openai",
+                      "deployment": "vendor_api"})[0]
+    _check([resp])
+    assert resp["model"] == {"identification": "inferred", "provider": "openai"}
+    for bad in ("unknown", "Not A Provider", 7, None):
+        e = adapt_row({"kind": "desktop.chat.request", "provider": bad})[0]
+        _check([e])
+        assert e["model"] == {"identification": "unknown"}
