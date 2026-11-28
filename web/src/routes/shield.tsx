@@ -10,6 +10,7 @@ import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useState } from 'react'
 import { fetchPolicy, fetchVerify } from '@/api/shield'
+import { Applications } from '@/components/shield/Applications'
 import { Ledger } from '@/components/shield/Ledger'
 import { Settings } from '@/components/shield/Settings'
 import { Sheet } from '@/components/shield/Sheet'
@@ -18,10 +19,10 @@ import { Trust } from '@/components/shield/Trust'
 import { HashChip, NEED_OPTIONS, NoticeStrip, PAGE_SIZES, SealMark, WHEN_OPTIONS } from '@/components/shield/shared'
 import type { Item, Need, When } from '@/components/shield/shared'
 
-const TABS = ['trust', 'ledger', 'timeline', 'settings'] as const
+const TABS = ['trust', 'ledger', 'timeline', 'applications', 'settings'] as const
 type Tab = (typeof TABS)[number]
 const TAB_LABEL: Record<Tab, string> = {
-  trust: 'Trust', ledger: 'Ledger', timeline: 'Timeline', settings: 'Settings',
+  trust: 'Trust', ledger: 'Ledger', timeline: 'Timeline', applications: 'Applications', settings: 'Settings',
 }
 
 export interface ShieldSearch {
@@ -129,6 +130,7 @@ function ShieldPage() {
         {tab === 'timeline' && (
           <Timeline search={search} patch={patch} onOpen={setSheet} />
         )}
+        {tab === 'applications' && <Applications />}
         {tab === 'settings' && <Settings />}
       </div>
 

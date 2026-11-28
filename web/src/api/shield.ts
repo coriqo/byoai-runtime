@@ -360,3 +360,36 @@ export function scrubStoredText() {
 
 
 export type ShieldVerify = z.infer<typeof ShieldVerify>
+
+/* ------------------------------------------------------------ applications */
+
+/** One AI app this Mac's Shield has seen. ``evidence`` is the weakest level among
+ * the rows behind it, never stronger; ``catalog_id`` is null in the unclassified list. */
+export const ShieldApp = z.object({
+  key: z.string(),
+  name: z.string(),
+  catalog_id: z.string().nullable(),
+  vendor: z.string().nullable(),
+  category: z.string().nullable(),
+  nature: z.string().nullable(),
+  tier: z.string().nullable(),
+  verified: z.boolean(),
+  evidence: z.string(),
+  evidence_levels: z.array(z.string()),
+  collectors: z.array(z.string()),
+  events: z.number().int().nonnegative(),
+  first_seen: z.string().nullable(),
+  last_seen: z.string().nullable(),
+})
+export type ShieldApp = z.infer<typeof ShieldApp>
+
+export const ShieldApps = z.object({
+  apps: z.array(ShieldApp),
+  unclassified: z.array(ShieldApp),
+  catalog_error: z.string().nullable(),
+})
+export type ShieldApps = z.infer<typeof ShieldApps>
+
+export function fetchSeenApps() {
+  return get('/seen-apps', ShieldApps)
+}
