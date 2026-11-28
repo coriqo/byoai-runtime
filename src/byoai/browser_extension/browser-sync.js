@@ -1,0 +1,311 @@
+/**
+ * Daily counts to Coriqo from the extension alone (no desktop Shield on this
+ * computer). Pure functions, no chrome.* calls, so the same file runs in the
+ * service worker and under node in the tests.
+ *
+ * What leaves, and only when the person connected this browser to a Coriqo
+ * workspace and left "Share daily counts" ticked: per app, per day, how many
+ * messages were checked, how many secrets were stopped, how many personal
+ * details were replaced, and how often each rule matched (by rule name). That
+ * is Coriqo's closed `DailyIn` row and nothing else: never message text, never
+ * a replaced value, never a URL, never the warned count.
+ *
+ * Coriqo adds every daily row it accepts to its total, so what is sent is the
+ * increase since the last acknowledged batch (`sent`), and a batch that may
+ * have landed is resent unchanged (same rows, same `batch_id`) until Coriqo
+ * acknowledges it: a lost reply can then only produce a duplicate, which
+ * Coriqo drops, never a count added twice.
+ */
+;(function (root) {
+  'use strict'
+
+  // The shipped ruleset's tiers, mapped onto the tiers Coriqo's contract names
+  // (byoai.integrations.shield._TIER_TO_CONTRACT). A rule in any other tier is
+  // dropped, not guessed.
+  const TIER_TO_CONTRACT = { secret: 'high', pii: 'pii', flag: 'agent' }
+  const APPS = ['claude', 'chatgpt', 'gemini', 'copilot']
+  const RULE = /^[a-z0-9_]{1,40}$/
+  const DAY = /^\d{4}-\d{2}-\d{2}$/
+  const MAX_ROWS = 400 // Coriqo's MAX_DAILY_ROWS
+  const MAX_N = 10_000_000 // Coriqo's NonNegInt ceiling
+  const LINK_PROOF_CONTEXT = 'coriqo-shield-link-v1'
+  const NONCE = /^[0-9]{1,12}\.[0-9a-f]{8,64}\.[0-9a-f]{64}$/
+  const TENANT = /^[a-z0-9][a-z0-9_-]{0,62}$/
+  const HEX_KEY = /^[0-9a-f]{64}$/
+
+  /*
+   * RFC 8785 canonical JSON for the values these bodies hold (objects, arrays,
+   * strings, integers, booleans, null): keys sorted by UTF-16 code units, no
+   * whitespace, strings escaped as JSON.stringify does. Byte-identical to
+   * byoai.recorder.canonical.canonicalize for the same input; anything it
+   * cannot promise that for (a fraction, NaN, undefined) is refused.
+   */
+  function canonicalJson(value) {
+    if (value === null || typeof value === 'boolean') return JSON.stringify(value)
+    if (typeof value === 'string') return JSON.stringify(value)
+    if (typeof value === 'number') {
+      if (!Number.isSafeInteger(value)) throw new Error('canonical: integers only')
+      return String(value)
+    }
+    if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+    if (typeof value === 'object') {
+      const keys = Object.keys(value).filter((k) => value[k] !== undefined).sort()
+      return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`
+    }
+    throw new Error('canonical: unsupported value')
+  }
+
+  /* The exact bytes Coriqo's shield_proof.signed_message builds. */
+  function proofMessage(nonce, tenantSlug, publicKeyHex) {
+    if (typeof nonce !== 'string' || !NONCE.test(nonce)) throw new Error('bad_nonce')
+    if (typeof tenantSlug !== 'string' || !TENANT.test(tenantSlug)) throw new Error('bad_tenant')
+    if (typeof publicKeyHex !== 'string' || !HEX_KEY.test(publicKeyHex)) throw new Error('bad_key')
+    return new TextEncoder().encode(`${LINK_PROOF_CONTEXT}\n${nonce}\n${tenantSlug}\n${publicKeyHex}`)
+  }
+
+  /* { <rule name>: <contract tier> } from the shipped ruleset (shield-rules.js). */
+  function tierMap(rules) {
+    const out = {}
+    for (const [tier, contract] of Object.entries(TIER_TO_CONTRACT)) {
+      const list = rules && Array.isArray(rules[tier]) ? rules[tier] : []
+      for (const r of list) {
+        const name = Array.isArray(r) ? r[0] : null
+        if (typeof name === 'string' && RULE.test(name) && !(name in out)) out[name] = contract
+      }
+    }
+    return out
+  }
+
+  /*
+   * Who decides whether counts are shared. The administrator's managed
+   * `coriqo_browser_sync`: "daily" forces it on (the box shows ticked and
+   * cannot be changed), "off" forces it off (the box is hidden). Unset or any
+   * other value: the person's choice, ticked by default.
+   */
+  function sharePolicy(managedValue, choice) {
+    if (managedValue === 'off') return { visible: false, locked: true, on: false }
+    if (managedValue === 'daily') return { visible: true, locked: true, on: true }
+    const on = choice && typeof choice === 'object' && typeof choice.on === 'boolean' ? choice.on : true
+    return { visible: true, locked: false, on }
+  }
+
+  const n = (v) => (Number.isSafeInteger(v) && v > 0 ? Math.min(v, MAX_N) : 0)
+
+  /*
+   * Today's totals in DailyIn's terms, per day and app, from `local_counts`
+   * (shield-stats.js): messages = checked, blocked = secrets stopped,
+   * redacted = personal details replaced, flags = rule matches keyed
+   * "tier:rule". `warned` has no field and is never read.
+   */
+  function totalsOf(localCounts, tiers) {
+    const out = {}
+    const days = localCounts && typeof localCounts === 'object' && localCounts.days && typeof localCounts.days === 'object'
+      ? localCounts.days : {}
+    for (const day of Object.keys(days).sort()) {
+      if (!DAY.test(day) || !days[day] || typeof days[day] !== 'object') continue
+      for (const app of APPS) {
+        const c = days[day][app]
+        if (!c || typeof c !== 'object') continue
+        const flags = {}
+        for (const [rule, count] of Object.entries(c.rules && typeof c.rules === 'object' ? c.rules : {})) {
+          const tier = tiers[rule]
+          if (!tier || !RULE.test(rule) || !n(count)) continue
+          flags[`${tier}:${rule}`] = n(count)
+        }
+        ;(out[day] ||= {})[app] = { messages: n(c.checked), redacted: n(c.personal), blocked: n(c.secrets), flags }
+      }
+    }
+    return out
+  }
+
+  /* The DailyIn rows for what grew since `sent`, oldest day first. Empty when nothing did. */
+  function deltaRows(localCounts, sent, tiers) {
+    const now = totalsOf(localCounts, tiers)
+    const before = sent && typeof sent === 'object' ? sent : {}
+    const rows = []
+    for (const day of Object.keys(now).sort()) {
+      for (const app of APPS) {
+        const cur = now[day][app]
+        if (!cur) continue
+        const was = before[day]?.[app] || {}
+        const d = (k) => Math.max(0, cur[k] - n(was[k]))
+        const flags = {}
+        for (const [key, count] of Object.entries(cur.flags)) {
+          const grew = count - n(was.flags?.[key])
+          if (grew > 0) flags[key] = grew
+        }
+        const row = { date: day, app, messages: d('messages'), flags, redacted: d('redacted'), blocked: d('blocked') }
+        if (row.messages || row.redacted || row.blocked || Object.keys(flags).length) rows.push(row)
+      }
+    }
+    return rows.slice(0, MAX_ROWS)
+  }
+
+  /* `sent` after Coriqo acknowledged `rows`. Days no longer kept locally are forgotten. */
+  function applySent(sent, rows, keepDays) {
+    const out = JSON.parse(JSON.stringify(sent && typeof sent === 'object' ? sent : {}))
+    for (const r of rows) {
+      const was = ((out[r.date] ||= {})[r.app] ||= { messages: 0, redacted: 0, blocked: 0, flags: {} })
+      was.messages = n(was.messages) + r.messages
+      was.redacted = n(was.redacted) + r.redacted
+      was.blocked = n(was.blocked) + r.blocked
+      was.flags ||= {}
+      for (const [k, v] of Object.entries(r.flags)) was.flags[k] = n(was.flags[k]) + v
+    }
+    if (Array.isArray(keepDays)) {
+      const keep = new Set(keepDays)
+      for (const day of Object.keys(out)) if (!keep.has(day)) delete out[day]
+    }
+    return out
+  }
+
+  /* Everything counted so far, as a `sent` state: nothing from before sharing began is ever sent. */
+  function snapshot(localCounts, tiers) {
+    return applySent({}, deltaRows(localCounts, {}, tiers))
+  }
+
+  const toHex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('')
+
+  /*
+   * sha256(device | rows | the `sent` state they grow from), 64 hex. The same
+   * batch always gets the same id, so a retry is a duplicate Coriqo drops; the
+   * same increase made again later grows from a different `sent`, so it is a
+   * new batch and is counted.
+   */
+  async function batchId({ deviceId, rows, sent, subtle }) {
+    const basis = {}
+    for (const r of rows) {
+      const was = sent?.[r.date]?.[r.app]
+      if (was) (basis[r.date] ||= {})[r.app] = was
+    }
+    const text = `${deviceId}|${canonicalJson(rows)}|${canonicalJson(basis)}`
+    return toHex(await subtle.digest('SHA-256', new TextEncoder().encode(text)))
+  }
+
+  // RFC 3339 UTC to the second, which Coriqo's sent_at check reads.
+  const isoNow = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
+
+  /* BatchIn, field for field: nothing that model does not name. */
+  function batchBody({ deviceId, batchId: id, rows, now }) {
+    return { device_id: deviceId, sent_at: isoNow(now), level: 'daily', batch_id: id, daily: rows }
+  }
+
+  function policyBody({ now, haveVersion }) {
+    const body = { sent_at: isoNow(now) }
+    if (Number.isSafeInteger(haveVersion)) body.have_version = haveVersion
+    return body
+  }
+
+  /*
+   * What a Coriqo answer means for the uploader:
+   *   ok            accepted (or a duplicate of one already accepted)
+   *   admin_off     409 level_mismatch, assigned "seal": the administrator turned sharing off; stop
+   *   unsupported   409 level_mismatch, any other level: this browser can only send daily counts; stop
+   *   disconnected  the device was removed or refused (401/403/404): stop
+   *   clock         refused as stale or future-dated: retry later, and say so
+   *   rejected      422: Coriqo refused the shape; that batch is dropped, never retried
+   *   retry         anything else (offline, 5xx, 429): keep the batch, try again later
+   */
+  function classify(status, body) {
+    if (status >= 200 && status < 300) return 'ok'
+    if (status === 409 && body && body.error === 'level_mismatch') return body.assigned === 'seal' ? 'admin_off' : 'unsupported'
+    const detail = body && typeof body.detail === 'string' ? body.detail : ''
+    if (status === 401 && /stale|future/i.test(detail)) return 'clock'
+    if (status === 401 || status === 403 || status === 404) return 'disconnected'
+    if (status === 422) return 'rejected'
+    return 'retry'
+  }
+
+  /*
+   * POST `body` to a device-signed Coriqo route the way byoai's Python shipper
+   * does (recorder/shipper.py post_signed_batch): the canonical JSON is signed
+   * with the device key, sent as is (Coriqo also accepts it uncompressed), with
+   * x-coriqo-device and x-coriqo-signature. No cookies, no redirects.
+   */
+  async function postSigned({ fetchImpl, base, path, deviceId, body, sign }) {
+    const text = canonicalJson(body)
+    const signature = await sign(new TextEncoder().encode(text))
+    let res
+    try {
+      res = await fetchImpl(`${base}${path}`, {
+        method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
+        headers: { 'content-type': 'application/json', 'x-coriqo-device': deviceId, 'x-coriqo-signature': signature },
+        body: text,
+      })
+    } catch { return { status: 0, body: null } }
+    let parsed = null
+    try { parsed = await res.json() } catch { /* not JSON */ }
+    return { status: res.status, body: parsed }
+  }
+
+  const POLICY_PATH = '/v1/shield/policy'
+  const EVENTS_PATH = '/v1/shield/events'
+  const STOPS = ['admin_off', 'unsupported', 'disconnected']
+
+  /*
+   * One upload round. The signed policy is fetched once before the first
+   * upload (Coriqo gives a browser device its sync level there). Then the
+   * batch waiting for an answer is resent unchanged, or a new one is built
+   * from what grew. `save(state)` is called before a new batch goes out, so a
+   * worker that dies mid-request resends that same batch, never a new one.
+   * Returns { state, outcome } where outcome is a classify() word, 'nothing'
+   * or 'stopped'.
+   */
+  async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {} }) {
+    const state = { ...(was || {}) }
+    if (state.stopped) return { state, outcome: 'stopped' }
+    const call = (path, body) => postSigned({ fetchImpl, base: device.base, path, deviceId: device.device_id, body, sign })
+    const settle = (outcome) => {
+      if (STOPS.includes(outcome)) { state.stopped = outcome; state.inflight = null }
+      state.last_error = outcome === 'ok' ? null : outcome
+      return { state, outcome }
+    }
+    if (!state.policy_at) {
+      const r = await call(POLICY_PATH, policyBody({ now, haveVersion: state.policy_version }))
+      const c = r.status === 0 ? 'retry' : classify(r.status, r.body)
+      if (c !== 'ok') return settle(c)
+      state.policy_at = now
+      const v = r.body?.version ?? r.body?.envelope?.document?.version
+      state.policy_version = Number.isSafeInteger(v) ? v : null
+    }
+    if (!state.inflight) {
+      const rows = deltaRows(localCounts, state.sent, tiers)
+      if (!rows.length) { state.last_error = null; return { state, outcome: 'nothing' } }
+      state.inflight = { batch_id: await batchId({ deviceId: device.device_id, rows, sent: state.sent, subtle }), rows }
+      await save(state)
+    }
+    const { batch_id: id, rows } = state.inflight
+    const r = await call(EVENTS_PATH, batchBody({ deviceId: device.device_id, batchId: id, rows, now }))
+    const c = r.status === 0 ? 'retry' : classify(r.status, r.body)
+    if (c === 'ok' || c === 'rejected') {
+      // A refused shape is dropped (and its counts with it): resending it would be refused forever.
+      const keep = localCounts?.days && typeof localCounts.days === 'object' ? Object.keys(localCounts.days) : null
+      state.sent = applySent(state.sent, rows, keep)
+      state.inflight = null
+      if (c === 'ok') state.last_ok_at = now
+    }
+    return settle(c)
+  }
+
+  /* Redeem the one-time token for this browser's key on Coriqo's unchanged POST /v1/enroll. */
+  async function redeem({ fetchImpl, base, token, publicKeyHex }) {
+    if (typeof token !== 'string' || !token || token.length > 512) throw new Error('bad_token')
+    if (!HEX_KEY.test(String(publicKeyHex))) throw new Error('bad_key')
+    const res = await fetchImpl(`${base}/v1/enroll`, {
+      method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ public_key: publicKeyHex, token }),
+    })
+    if (!res.ok) throw new Error(`http:${res.status}`)
+    let b = null
+    try { b = await res.json() } catch { /* below */ }
+    const id = b?.device_id
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) throw new Error('bad_enroll_reply')
+    return { device_id: id, tenant_slug: typeof b.tenant_slug === 'string' ? b.tenant_slug : null }
+  }
+
+  const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
+    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, POLICY_PATH, EVENTS_PATH }
+  root.BrowserSync = api
+  if (typeof module !== 'undefined' && module.exports) module.exports = api
+})(typeof globalThis !== 'undefined' ? globalThis : this)

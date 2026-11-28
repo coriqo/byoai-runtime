@@ -26,6 +26,15 @@
       "title": "Coriqo address",
       "description": "The exact https origin of the Coriqo server, such as https://app.coriqo.io. When set it overrides the person's setting and cannot be changed. Any other value turns linking off.",
       "type": "string"
+    },
+    "coriqo_browser_sync": {
+      "title": "Share daily counts from a browser linked without the Shield app",
+      "description": "For a browser connected to Coriqo on its own (no Shield app on the computer). \"daily\" always shares the daily counts (how many messages were checked, blocked or masked, per app; never message text) and the person cannot untick it; \"off\" never shares them and hides the choice. Unset: the person chooses, ticked by default. Has no effect when the Shield app is on the computer: Shield's own policy decides then.",
+      "type": "string",
+      "enum": [
+        "daily",
+        "off"
+      ]
     }
   }
 }
