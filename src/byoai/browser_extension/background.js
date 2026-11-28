@@ -757,15 +757,21 @@ async function browserSyncTick({ force = false } = {}) {
     if (!consentOn) return 'off' // the extension's own checks are off, so it has counted nothing
     if (!force && Date.now() - (state.last_attempt_at || 0) < BROWSER_SYNC_EVERY_MS) return 'later'
     if (await desktopShieldPresent()) return 'shield'
-    const save = (s) => chrome.storage.local.set({ [BROWSER_STATE_KEY]: s })
+    // The share toggle bumps `gen`. A save from a tick that started before it is dropped, so a baseline the toggle
+    // reset is never overwritten and nothing counted while sharing was off is sent later.
+    const gen = state.gen || 0
+    const stillCurrent = async () => {
+      const cur = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_STATE_KEY])
+      return cur[BROWSER_DEVICE_KEY]?.device_id === device.device_id && ((cur[BROWSER_STATE_KEY] || {}).gen || 0) === gen
+    }
+    const save = async (s) => { if (await stillCurrent()) await chrome.storage.local.set({ [BROWSER_STATE_KEY]: { ...s, gen } }) }
     const { state: next, outcome } = await S.uploadOnce({
       fetchImpl: fetch, sign: (bytes) => globalThis.BrowserKey.sign(bytes), subtle: crypto.subtle,
       device, state: { ...state, last_attempt_at: Date.now() }, localCounts: store[STATS.KEY], tiers: RULE_TIERS,
       now: Date.now(), save,
     })
-    // Turned off or disconnected while the request was out: that choice wins over this answer.
-    const now = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY])
-    if (now[BROWSER_DEVICE_KEY]?.device_id !== device.device_id) return 'off'
+    // Toggled or disconnected while the request was out: that choice wins over this answer.
+    if (!(await stillCurrent())) return 'off'
     await save(next)
     return outcome
   } catch { return 'retry' } finally { browserSyncBusy = false }
@@ -820,12 +826,12 @@ async function handleBrowserLink(msg) {
     case 'agent.browserSetShare': {
       if (S.sharePolicy(managed, null).locked) return { error: 'set by your administrator' }
       const on = msg.on === true
-      const patch = { [BROWSER_SHARE_KEY]: { on } }
+      const patch = { [BROWSER_SHARE_KEY]: { on }, [BROWSER_STATE_KEY]: { ...state, gen: (state.gen || 0) + 1 } }
       if (on && device) {
         // Turned back on: nothing from while it was off is sent, and a stop by the admin is asked again.
         const counts = (await chrome.storage.local.get(STATS.KEY))[STATS.KEY]
         const stopped = state.stopped === 'disconnected' ? 'disconnected' : null
-        patch[BROWSER_STATE_KEY] = { ...state, sent: S.snapshot(counts, RULE_TIERS), inflight: null, stopped, last_attempt_at: 0 }
+        patch[BROWSER_STATE_KEY] = { ...patch[BROWSER_STATE_KEY], sent: S.snapshot(counts, RULE_TIERS), inflight: null, stopped, last_attempt_at: 0 }
       }
       await chrome.storage.local.set(patch)
       return { ok: true }
