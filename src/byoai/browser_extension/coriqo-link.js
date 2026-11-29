@@ -14,7 +14,7 @@
  */
 ;(function (root) {
   const SCOPE = 'devices:link' // the only thing the extension asks for
-  const CLIENT_ID = 'coriqo-shield-extension' // the default; the `coriqo_client_id` setting overrides it
+  const CLIENT_ID = 'https://app.coriqo.io/oauth/clients/shield.json' // the address Coriqo knows this extension by; the default; the `coriqo_client_id` setting overrides it
   const DEFAULT_BASE = 'https://app.coriqo.io'
 
   function b64url(bytes) {
@@ -52,7 +52,7 @@
     return { verifier, challenge: b64url(new Uint8Array(digest)), state: rand(16) }
   }
 
-  function buildAuthorizeUrl({ base, clientId = CLIENT_ID, redirectUri, challenge, state, tenant }) {
+  function buildAuthorizeUrl({ base, clientId = CLIENT_ID, redirectUri, challenge, state, tenant, region }) {
     const u = new URL('/oauth/authorize', checkBase(base))
     u.searchParams.set('response_type', 'code')
     u.searchParams.set('client_id', checkClientId(clientId))
@@ -61,7 +61,10 @@
     u.searchParams.set('code_challenge_method', 'S256')
     u.searchParams.set('state', state)
     u.searchParams.set('scope', SCOPE)
-    if (tenant) u.searchParams.set('tenant', tenant)
+    // Hints only, so sign-in can start at the right workspace. A tenant must look like a slug, a region
+    // must be one we know; anything else is left off.
+    if (typeof tenant === 'string' && isTenantSlug(tenant)) u.searchParams.set('tenant', tenant)
+    else if (typeof region === 'string' && JOIN_REGIONS.includes(region)) u.searchParams.set('region', region)
     return u.toString()
   }
 
@@ -306,7 +309,8 @@
 
   // Where the user probably is, from the browser's own time zone first (a default
   // en-US browser in Berlin is still in Berlin) and its language second.
-  // Read here and used here: nothing about it is sent anywhere.
+  // Read here. Only the coarse region name (usa, uk, eu, ca, au) is ever sent, at sign-in and joining, so Coriqo
+  // can choose the workspace; never the time zone or language themselves.
   const TZ_EU = new Set(['Amsterdam', 'Berlin', 'Brussels', 'Paris', 'Madrid', 'Rome', 'Vienna', 'Lisbon', 'Dublin',
     'Stockholm', 'Copenhagen', 'Helsinki', 'Warsaw', 'Prague', 'Budapest', 'Athens', 'Bucharest', 'Sofia', 'Zagreb',
     'Bratislava', 'Ljubljana', 'Tallinn', 'Riga', 'Vilnius', 'Luxembourg', 'Malta', 'Nicosia'])
@@ -354,6 +358,7 @@
   const STATE_RE = /^[0-9a-f]{64}$/
   const TENANT_RE = /^[a-z][a-z0-9_]{0,50}$/
   const JOIN_REGIONS = Object.keys(REGIONS)
+  const isTenantSlug = (v) => typeof v === 'string' && TENANT_RE.test(v)
   function makeJoinState(cryptoImpl = globalThis.crypto) {
     const b = cryptoImpl.getRandomValues(new Uint8Array(32))
     return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')
@@ -412,7 +417,7 @@
     } catch { return null } finally { clearTimeout(timer) }
   }
 
-  const api = { parseJoinOffer, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
+  const api = { parseJoinOffer, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
     requestEnrolGrant, requestProofNonce, requestDeviceProof, linkLocalShield, verifiedShieldKey }
   root.CoriqoLink = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api

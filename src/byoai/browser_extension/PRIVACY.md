@@ -321,7 +321,11 @@ daily counts described below.
 
 ## If you sign in to Coriqo
 
-Signing in is optional and separate from capture. Choosing *Connect this
+Signing in is optional and separate from capture. When you press *Sign in
+with Coriqo*, the sign-in address carries the workspace this browser used last,
+or, if there is none, only a coarse region name (such as `uk`) guessed on this
+device from your language and time zone, so Coriqo can open the right
+workspace. Your language and time zone themselves are not sent. Choosing *Connect this
 computer* sends Coriqo your sign-in token, the workspace you chose, this
 computer's Shield public key (the half that is not secret), a label such as
 `MacIntel`, and the extension version, so Coriqo can count devices. Once the
