@@ -33,10 +33,10 @@
     ]
   },
   "expect": {
-    "provider": "unknown",
-    "deployment": "unknown",
-    "model": null,
-    "response_model": null,
+    "provider": "azure_openai",
+    "deployment": "cloud_tenant",
+    "model": "gpt-4o",
+    "response_model": "gpt-4o",
     "tools": [
       "lookup"
     ]

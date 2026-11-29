@@ -159,9 +159,10 @@
       "groq",
       "openrouter",
       "together",
-      "gemini_api"
+      "gemini_api",
+      "azure_openai"
     ],
-    "rules_version": "c223d35432be"
+    "rules_version": "f4ba24ac0603"
   }
   Object.defineProperty(window, '__shieldRules', { value: Object.freeze(rules) })
 })()

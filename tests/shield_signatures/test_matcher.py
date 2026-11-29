@@ -108,7 +108,9 @@ def test_model_absent_in_payload_is_never_invented(host, path):
 @pytest.mark.parametrize(
     ("host", "path"),
     [
-        ("myco.openai.azure.com", "/openai/deployments/prod-gpt/chat/completions"),
+        ("myco.openai.azure.com.evil.example", "/openai/deployments/prod-gpt/chat/completions"),
+        ("evilopenai.azure.com", "/openai/v1/chat/completions"),
+        ("azure.com", "/openai/v1/chat/completions"),
         ("gateway.internal.example.com", "/v1/chat/completions"),
         ("gateway.internal.example.com", "/v1/messages"),
         ("api.openai.com.evil.example", "/v1/chat/completions"),
@@ -289,6 +291,14 @@ def test_entry_expiring_after_load_stops_matching():
     cat = load_catalog_text(json.dumps(doc), now="2026-11-27T12:00:00Z")
     assert cat.match("api.openai.com", "/v1/chat/completions", now="2026-11-27T13:00:00Z").rule_id
     assert cat.match("api.openai.com", "/v1/chat/completions", now="2026-11-28T00:00:01Z").provider == "unknown"
+
+
+def test_azure_openai_is_matched_and_a_deployment_name_is_never_the_model():
+    m = CATALOG.match("myco.openai.azure.com", "/openai/deployments/prod-gpt/chat/completions?api-version=1", {"messages": []})
+    assert (m.provider, m.deployment, m.model) == ("azure_openai", "cloud_tenant", None)
+    m = CATALOG.match("myco.cognitiveservices.azure.com", "/openai/v1/chat/completions", {"model": "gpt-4o"})
+    assert (m.provider, m.model, m.model_source) == ("azure_openai", "gpt-4o", "request_field")
+    assert CATALOG.match("myco.services.ai.azure.com", "/openai/v1/responses").provider == "azure_openai"
 
 
 @pytest.mark.parametrize("ts", ["2027-11-27T::::Z", "9999-99-99T99:99:99Z", "2027-13-01T00:00:00Z", "2027-01-01T25:00:00Z"])

@@ -31,7 +31,7 @@ export const RULE_LABEL: Record<string, string> = {
 export const APP_NAME: Record<string, string> = {
   claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini', copilot: 'Copilot',
   github_copilot: 'GitHub Copilot', mistral: 'Mistral', deepseek: 'DeepSeek', groq: 'Groq',
-  openrouter: 'OpenRouter', together: 'Together', gemini_api: 'Gemini API',
+  openrouter: 'OpenRouter', together: 'Together', gemini_api: 'Gemini API', azure_openai: 'Azure OpenAI',
 }
 
 /** A stored code read as words: "api_tool.run" becomes "Api tool run". */

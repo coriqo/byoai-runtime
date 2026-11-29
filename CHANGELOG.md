@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Shield desktop proxy covers Azure OpenAI (`azure_openai`, off by default): the
+  `*.openai.azure.com`, `*.cognitiveservices.azure.com` and `*.services.ai.azure.com`
+  suffixes, deployments and `/openai/v1/` chat paths, OpenAI chat parsing. A new
+  signature, `model.azure-openai.chat`, reports provider `azure_openai`; the model
+  comes only from the body's `model` field, never from the deployment name in the path.
 - Shield base app catalog grows from 15 to 1,150 entries, built by
   `scripts/import_shield_catalog.py`. A sidecar,
   `shield_catalog_apps_meta.json`, records each entry's category, AI-native or

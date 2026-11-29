@@ -28,7 +28,7 @@
         "host_match",
         "path_match"
       ],
-      "false_positive_notes": "Only api.openai.com matches. Azure OpenAI hosts and OpenAI-compatible gateways use the same paths and are reported as unknown provider and deployment. A request without a model field leaves the model unknown.",
+      "false_positive_notes": "Only api.openai.com matches. Azure OpenAI is a separate entry (model.azure-openai.chat). OpenAI-compatible gateways use the same paths and are reported as unknown provider and deployment. A request without a model field leaves the model unknown.",
       "source": {
         "name": "Vendor API reference",
         "url": "https://platform.openai.com/docs/api-reference",
@@ -100,6 +100,42 @@
         "name": "Vendor API reference",
         "url": "https://ai.google.dev/api",
         "licence": "CC0-1.0"
+      },
+      "first_seen": "2026-11-27T00:00:00Z",
+      "last_verified": "2026-11-27T00:00:00Z",
+      "version": 1,
+      "expires_at": "2027-05-27T00:00:00Z"
+    },
+    {
+      "id": "model.azure-openai.chat",
+      "type": "model_endpoint",
+      "match": {
+        "hosts": [
+          "*.openai.azure.com",
+          "*.cognitiveservices.azure.com",
+          "*.services.ai.azure.com"
+        ],
+        "paths": [
+          "/openai/deployments/*/chat/completions",
+          "/openai/v1/chat/completions",
+          "/openai/v1/responses"
+        ],
+        "body_fields": [
+          "model"
+        ]
+      },
+      "vendor": "Azure OpenAI",
+      "technology": "Azure OpenAI chat completions and responses API",
+      "confidence": "possible",
+      "evidence_required": [
+        "host_match",
+        "path_match"
+      ],
+      "false_positive_notes": "Only the three Azure resource host suffixes match, one label deep (a resource name), never a bare azure.com. The deployment name in the path is the customer's own label, not a model name, and is never recorded as one; a request without a model field leaves the model unknown. The row's deployment is cloud_tenant.",
+      "source": {
+        "name": "Azure OpenAI REST API reference",
+        "url": "https://learn.microsoft.com/en-us/azure/ai-services/openai/reference",
+        "licence": "LicenseRef-Vendor-Public-Info"
       },
       "first_seen": "2026-11-27T00:00:00Z",
       "last_verified": "2026-11-27T00:00:00Z",

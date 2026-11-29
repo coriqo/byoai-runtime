@@ -1,0 +1,18 @@
+{
+  "host": "contoso-eastus.openai.azure.com",
+  "path": "/openai/deployments/prod-gpt4o/chat/completions?api-version=2024-10-21",
+  "_note": "fixture from public API docs, not a live capture; the deployments form has no model field",
+  "body": {
+    "stream": true,
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are a helpful assistant."
+      },
+      {
+        "role": "user",
+        "content": "Summarise this for me. Contact: jane.doe@example.com"
+      }
+    ]
+  }
+}

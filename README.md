@@ -654,8 +654,8 @@ To settle "that isn't the file I sent", run `byoai shield check-file <path>`
 **Which apps are covered?** Browser: Claude and ChatGPT are checked at input
 and on the network; Gemini and Copilot are checked at input (when turned on). Desktop proxy: Claude, ChatGPT, and (off by
 default) GitHub Copilot chat, Mistral, DeepSeek, Groq, OpenRouter, Together
-and the Gemini API. Those last seven are built from public API docs and are
-untested against live traffic. Cursor, Windsurf and Perplexity are not covered.
+the Gemini API and Azure OpenAI. Those last eight are built from public API docs
+and are untested against live traffic. Cursor, Windsurf and Perplexity are not covered.
 Hosts match exactly or on a dot boundary (`*.example.com`), so
 `evil-openai.com` does not count as OpenAI.
 
