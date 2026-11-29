@@ -42,6 +42,7 @@ const isGranted = (value) => value?.version === CONSENT_VERSION
 let consentOn = false
 const hasConsent = async () => { await restore(); return consentOn }
 importScripts('extra-sites.js', 'shield-optional.js', 'shield-stats.js')
+importScripts('work-scope.js')
 importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js', 'shield-account-store.js')
 // The shipped ruleset is written for the page world (it sets window.__shieldRules). The worker reads
 // only each rule's name and tier from it, for the daily counts' "tier:rule" keys.
@@ -51,6 +52,7 @@ delete globalThis.window
 const RULE_TIERS = globalThis.BrowserSync.tierMap(globalThis.__shieldRules)
 const STATS = globalThis.ShieldStats
 const EXTRA = globalThis.SHIELD_EXTRA_SITES
+const WORK = globalThis.SHIELD_WORK_SCOPE
 const EXTRA_STATUS_KEY = 'extra_sites_status'
 const TODAY_KEY = 'today'
 // app -> when Shield last saw chat traffic it does not recognise (the canary).
@@ -144,7 +146,9 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
     // Admin-added sites: only curated hosts survive, at most MAX_SITES.
     const extra_sites = EXTRA.cleanExtraSites(p?.extra_sites, globalThis.SHIELD_OPTIONAL_SITES)
     await chrome.storage.local.set({
-      [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites, at: Date.now() },
+      [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites,
+        work_domains: WORK.cleanDomains(p?.work_domains), work_tenant_ids: WORK.cleanTenantIds(p?.work_tenant_ids),
+        discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), at: Date.now() },
     })
     syncExtraSites(extra_sites)
   } catch { /* unreachable: keep what was saved */ }

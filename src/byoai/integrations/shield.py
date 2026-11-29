@@ -47,6 +47,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from byoai.integrations.shield_work_scope import (
+    clean_discovery_mode, clean_work_domains, clean_work_tenant_ids,
+    validate_discovery_mode, validate_work_domains, validate_work_tenant_ids,
+)
 from byoai.integrations.shield_extra_sites import (
     clean_extra_sites,
     removed_hosts,
@@ -1344,6 +1348,11 @@ def default_policy() -> dict:
         # Curated AI sites an admin switched on (see shield_extra_sites):
         # none until someone adds one.
         "extra_sites": [],
+        # Set by an admin: domains and tenant ids that count as work, and
+        # whether unknown AI hosts are looked for (see shield_work_scope).
+        "work_domains": [],
+        "work_tenant_ids": [],
+        "discovery_mode": "proxy",
     }
 
 
@@ -1353,6 +1362,9 @@ def merge_policy(disc: dict) -> dict:
     p["actions"] = clean_actions(disc.get("actions"))
     p["files"] = clean_files(disc.get("files"))
     p["extra_sites"] = clean_extra_sites(disc.get("extra_sites"))
+    p["work_domains"] = clean_work_domains(disc.get("work_domains"))
+    p["work_tenant_ids"] = clean_work_tenant_ids(disc.get("work_tenant_ids"))
+    p["discovery_mode"] = clean_discovery_mode(disc.get("discovery_mode"))
     return p
 
 
@@ -1382,6 +1394,13 @@ def load_policy(cfg: ShieldConfig) -> dict:
             # Locked means the signed policy decides, and a policy that lists
             # none means none: the device's own list is not added to it.
             out[key] = clean_extra_sites(policy.get(key))
+        elif key == "work_domains":
+            out[key] = clean_work_domains(policy.get(key))
+        elif key == "work_tenant_ids":
+            out[key] = clean_work_tenant_ids(policy.get(key))
+        elif key == "discovery_mode" and "discovery_mode" in policy:
+            # A lock that names no value leaves the device's own setting alone, so it cannot switch discovery on.
+            out[key] = clean_discovery_mode(policy[key])
         elif key in policy:
             out[key] = policy[key]
     return out
@@ -1401,10 +1420,11 @@ def load_policy(cfg: ShieldConfig) -> dict:
 # The settings a managed policy is validated for (see _validate_managed_policy).
 # It is a reference list, not a gate: load_policy applies every key a signed
 # document names in ``locked``, and Coriqo's own list (shield_server.policy)
-# offers mode, apps, keep_text, retention_days and notice. ``actions`` and
-# ``files`` are not lockable yet.
+# offers mode, apps, keep_text, retention_days, notice, sync, extra_sites and the
+# three work-scope keys. ``actions`` and ``files`` are not lockable yet.
 MANAGED_LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice",
-                         "sync", "extra_sites")
+                         "sync", "extra_sites", "work_domains", "work_tenant_ids",
+                         "discovery_mode")
 
 
 def load_managed_policy(path: Path | None = None) -> dict | None:
@@ -1457,6 +1477,12 @@ def _validate_managed_policy(policy: dict) -> None:
             raise ValueError(f"{key} must be true or false")
     if "extra_sites" in policy:
         validate_extra_sites(policy["extra_sites"])
+    if "work_domains" in policy:
+        validate_work_domains(policy["work_domains"])
+    if "work_tenant_ids" in policy:
+        validate_work_tenant_ids(policy["work_tenant_ids"])
+    if "discovery_mode" in policy:
+        validate_discovery_mode(policy["discovery_mode"])
     if "sync" in policy and policy["sync"] not in SYNC_LEVELS:
         raise ValueError("sync must be " + ", ".join(SYNC_LEVELS[:-1])
                          + " or " + SYNC_LEVELS[-1])
@@ -1702,6 +1728,12 @@ def apply_policy_update(policy: dict, payload: dict) -> dict:
         new_sites = validate_extra_sites(payload["extra_sites"])
         removing_site = bool(removed_hosts(policy.get("extra_sites"), new_sites))
         out["extra_sites"] = new_sites
+    if "work_domains" in payload:
+        out["work_domains"] = validate_work_domains(payload["work_domains"])
+    if "work_tenant_ids" in payload:
+        out["work_tenant_ids"] = validate_work_tenant_ids(payload["work_tenant_ids"])
+    if "discovery_mode" in payload:
+        out["discovery_mode"] = validate_discovery_mode(payload["discovery_mode"])
     for key in ("keep_text", "notice"):
         if key in payload:
             if not isinstance(payload[key], bool):

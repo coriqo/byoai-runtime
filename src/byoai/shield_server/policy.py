@@ -33,6 +33,9 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from byoai.integrations.shield_extra_sites import validate_extra_sites
+from byoai.integrations.shield_work_scope import (
+    validate_discovery_mode, validate_work_domains, validate_work_tenant_ids,
+)
 from byoai.recorder.canonical import canonicalize
 from byoai.shield_server.store import PolicyRow, ServerStore
 
@@ -55,7 +58,8 @@ __all__ = [
 
 MODES = {"observe", "redact", "block"}
 RETENTION_DAYS = {7, 30, 90, 365}
-LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice", "extra_sites")
+LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice", "extra_sites",
+                 "work_domains", "work_tenant_ids", "discovery_mode")
 
 
 class PolicyValidationError(ValueError):
@@ -103,6 +107,14 @@ def validate_policy(policy: dict[str, Any]) -> dict[str, Any]:
             normalized["extra_sites"] = validate_extra_sites(policy["extra_sites"])
         except ValueError as exc:
             raise PolicyValidationError(str(exc)) from exc
+    for key, fn in (("work_domains", validate_work_domains),
+                    ("work_tenant_ids", validate_work_tenant_ids),
+                    ("discovery_mode", validate_discovery_mode)):
+        if key in policy:
+            try:
+                normalized[key] = fn(policy[key])
+            except ValueError as exc:
+                raise PolicyValidationError(str(exc)) from exc
     return normalized
 
 
