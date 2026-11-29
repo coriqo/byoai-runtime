@@ -1578,16 +1578,10 @@ def proxy_alive_path(ledger: Path) -> Path:
 
 
 def _pid_running(pid: int) -> bool:
-    import os
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True  # exists, owned by someone else
-    except OSError:
-        return False
-    return True
+    # Never os.kill(pid, 0) directly: on Windows that ends the process.
+    from byoai._proc import pid_alive
+
+    return pid_alive(pid)
 
 
 def _port_open(port: int) -> bool:
