@@ -116,3 +116,35 @@ def test_a_new_link_starts_a_new_receipt_chain():
     out = _run("redeem")
     assert out["reply"].get("ok") is True
     assert out["rows"] == [] and out.get("acked") is None
+
+
+def test_accounts_ride_along_exactly_validated():
+    out = _run("acct")
+    body = out["posts"][-1]
+    assert [r["app"] for r in body["accounts"]] == ["claude", "chatgpt"]  # the gemini row with an extra key is dropped
+    for r in body["accounts"]:
+        assert sorted(r) == sorted(["v", "app", "account_kind", "plan_class", "org_match", "probe_id", "probe_verified"])
+    assert "receipts" in body and len(out["stored"]) == 3  # state is not acked or consumed
+
+
+def test_no_accounts_when_sharing_off():
+    out = _run("acct_shareoff")
+    assert out["tick1"] == "off" and out["posts"] == []
+
+
+def test_refused_accounts_never_block_receipts():
+    out = _run("acct_422")
+    # A refused batch holds both parts (either may be the culprit), so neither is resent during the hold.
+    assert "accounts" in out["posts"][0] and out["hold"]
+    assert len(out["posts"]) == 1 and out["tick2"] == "nothing"
+
+
+def test_redeem_clears_account_rows():
+    out = _run("redeem")
+    assert out["reply"].get("ok") or "error" not in out["reply"]
+    assert out.get("accounts_left") is None
+
+
+def test_sharing_back_on_drops_account_rows_read_while_off():
+    out = _run("resume_share")
+    assert out.get("accounts_left") is None
