@@ -474,6 +474,10 @@ function wire() {
     chrome.tabs.create({ url: chrome.runtime.getURL('login.html') })
     window.close()
   })
+  el('open-dashboard').addEventListener('click', () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') })
+    window.close()
+  })
   el('open-shield').addEventListener('click', async (ev) => {
     if (ev.currentTarget.dataset.welcome) {
       chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') })

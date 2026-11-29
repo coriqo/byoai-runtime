@@ -241,3 +241,75 @@ describe('service worker', () => {
     })
   })
 })
+
+describe('dashboard views: series / byApp / topRules', () => {
+  const build = () => {
+    // Oldest first, as real use adds them: add() drops anything newer than the time it is given.
+    let s = null
+    s = S.add(s, S.factsOf(req({}), 'gemini.google.com'), NOW - 10 * DAY) // outside 7 days
+    s = S.add(s, S.factsOf(req({ flags: ['pii:email'], redactions: ['email'] }), 'chatgpt.com'), NOW - 3 * DAY)
+    s = S.add(s, S.factsOf(req({ flags: ['secret:aws_key'], verdict: 'blocked' }), 'claude.ai'), NOW - DAY)
+    s = S.add(s, S.factsOf(req({ flags: ['pii:email', 'pii:phone'], redactions: ['email', 'phone'] }), 'chatgpt.com'), NOW)
+    return s
+  }
+  it('series has one row per day, oldest first, ending today, with daily totals', () => {
+    const rows = S.series(build(), NOW, 7)
+    expect(rows).toHaveLength(7)
+    expect(rows[6].day).toBe(S.dayKey(NOW))
+    expect(rows[6]).toMatchObject({ checked: 1, personal: 2, secrets: 0 })
+    expect(rows[5]).toMatchObject({ checked: 1, secrets: 1 })
+    expect(rows.reduce((n, r) => n + r.checked, 0)).toBe(3)
+  })
+  it('byApp lists only apps with checks in the period, in the fixed order', () => {
+    expect(S.byApp(build(), NOW, 7).map((a) => [a.name, a.checked])).toEqual([['Claude', 1], ['ChatGPT', 2]])
+    expect(S.byApp(build(), NOW, 30).map((a) => a.app)).toEqual(['claude', 'chatgpt', 'gemini'])
+  })
+  it('topRules counts rule matches, most first, and is empty with no data', () => {
+    expect(S.topRules(build(), NOW, 7)).toEqual([
+      { rule: 'email', count: 2 }, { rule: 'aws_key', count: 1 }, { rule: 'phone', count: 1 },
+    ])
+    expect(S.topRules(null, NOW, 7)).toEqual([])
+    expect(S.series({ days: { junk: 1 } }, NOW, 7).every((r) => r.checked === 0)).toBe(true)
+  })
+  it('the dashboard page sets text with textContent only and loads the consent version', () => {
+    const js = read('dashboard.js')
+    expect(js).not.toMatch(/innerHTML|insertAdjacentHTML|document\.write|eval\(/)
+    expect(read('dashboard.html')).toMatch(/consent\.js[\s\S]*shield-stats\.js[\s\S]*dashboard\.js/)
+    expect(read('popup.js')).toMatch(/getURL\('dashboard\.html'\)/)
+    expect(js).toMatch(/PAGE_SIZE = 25/)
+    expect(read('dashboard.html')).toMatch(/id="prev"[\s\S]*id="next"/)
+  })
+})
+
+describe('activity log: logEntry / appendLog / cleanLog', () => {
+  it('an entry holds facts only: time, app, length, outcome, rule names with tier', () => {
+    const row = req({ flags: ['pii:email', 'secret:aws_key', 'flag:x', 'pii:Bad Name'], redactions: ['email', 'aws_key'], verdict: 'redact', text: 'secret words' })
+    const e = S.logEntry(row, S.factsOf(row, 'chatgpt.com'), NOW)
+    expect(e).toEqual({ at: NOW, app: 'chatgpt', chars: 120, outcome: 'replaced',
+      rules: [{ rule: 'email', tier: 'pii' }, { rule: 'aws_key', tier: 'secret' }] })
+    expect(JSON.stringify(e)).not.toMatch(/secret words/)
+    const blocked = req({ flags: ['secret:aws_key'], verdict: 'blocked' })
+    expect(S.logEntry(blocked, S.factsOf(blocked, 'claude.ai'), NOW).outcome).toBe('stopped')
+    const plain = req({})
+    expect(S.logEntry(plain, S.factsOf(plain, 'claude.ai'), NOW).outcome).toBe('checked')
+    expect(S.logEntry(plain, null, NOW)).toBeNull()
+  })
+  it('keeps the newest 200 within 30 days and drops anything malformed', () => {
+    let log = null
+    for (let i = 0; i < 250; i++) log = S.appendLog(log, { at: NOW - (250 - i) * 1000, app: 'claude', chars: i, outcome: 'checked', rules: [] }, NOW)
+    expect(log.entries).toHaveLength(S.LOG_MAX)
+    expect(log.entries.at(-1).chars).toBe(249)
+    const dirty = { entries: [
+      { at: NOW - 40 * DAY, app: 'claude', chars: 1, outcome: 'checked', rules: [] },
+      { at: NOW, app: 'evil', chars: 1, outcome: 'checked', rules: [] },
+      { at: NOW, app: 'claude', chars: 1, outcome: '<b>', rules: [] },
+      { at: NOW, app: 'claude', chars: -5, outcome: 'warned', rules: [{ rule: 'x y', tier: 'pii' }, { rule: 'email', tier: 'pii', text: 'a@b.c' }] },
+    ] }
+    expect(S.cleanLog(dirty, NOW).entries).toEqual([{ at: NOW, app: 'claude', chars: 0, outcome: 'warned', rules: [{ rule: 'email', tier: 'pii' }] }])
+  })
+  it('the worker writes the log with the counts and clears it with capture off', () => {
+    const bg = read('background.js')
+    expect(bg).toMatch(/\[STATS\.LOG_KEY\]: STATS\.appendLog\(/)
+    expect(bg).toMatch(/remove\(\[[^\]]*STATS\.KEY, STATS\.LOG_KEY\]\)/)
+  })
+})
