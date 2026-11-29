@@ -96,13 +96,17 @@ async function onOAuth() {
     const clientId = await getClientId()
     const redirectUri = chrome.identity.getRedirectURL()
     const pkce = await L.makePkce(crypto)
-    const url = L.buildAuthorizeUrl({ base, clientId, redirectUri, challenge: pkce.challenge, state: pkce.state })
+    const linked = await new Promise((r) => chrome.storage.local.get(LINK_KEY, (v) => r(v[LINK_KEY] || null)))
+    const regionHint = L.detectRegion({ language: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }) || undefined
+    // A hint only: the workspace used last (a valid slug, from an unexpired session or the link), else just the
+    // region and Coriqo picks. The workspace list after sign-in is still there to change it.
+    const tenantHint = [linked?.tenant, (await getSession())?.tenant_slug].find((t) => typeof t === 'string' && L.isTenantSlug(t))
+    const url = L.buildAuthorizeUrl({ base, clientId, redirectUri, challenge: pkce.challenge, state: pkce.state, tenant: tenantHint, region: regionHint })
     const returned = await chrome.identity.launchWebAuthFlow({ url, interactive: true })
     const code = L.parseRedirect(returned, { redirectUri, state: pkce.state })
     const t = await L.exchangeCode({ fetchImpl: fetch, base, clientId, redirectUri, code, verifier: pkce.verifier })
     const list = t.tenants.length ? t.tenants : (t.tenant_slug ? [t.tenant_slug] : [])
-    const tenant = L.pickTenant(list, L.detectRegion({ language: navigator.language,
-      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }), t.tenant_slug)
+    const tenant = L.pickTenant(list, regionHint, t.tenant_slug)
     if (!tenant) {
       showStep('join'); setMsg('request-msg', '')
       setMsg('join-msg', 'This account has no workspace yet. If you just paid, give it a minute and sign in again. Otherwise choose Join Coriqo.', 'bad')

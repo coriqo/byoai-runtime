@@ -2456,7 +2456,7 @@ read from `chrome.storage.managed` like `shield_port`):
 The Shield-side gate `BYOAI_CORIQO_LINK_HOSTS` still applies on top of these.
 
 1. **Sign-in:** OAuth 2.0 authorization code with PKCE (S256, no client
-   secret), client id `coriqo-shield-extension` by default (extension setting
+   secret), client id `https://app.coriqo.io/oauth/clients/shield.json` by default, the address of its metadata document, which Coriqo trusts without fetching (extension setting
    `coriqo_client_id` overrides it: a short name such as `coriqo-shield-extension`,
    or the https address of a client metadata document, which some authorization
    servers require; anything else is refused, and the value is trusted

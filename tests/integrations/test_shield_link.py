@@ -313,7 +313,7 @@ console.log(JSON.stringify({
     g = json.loads(done.stdout)
     assert g["name"] == "my-client" and g["meta"] == "https://c.test/.well-known/shield-client.json"
     assert {g[k] for k in ("http", "space", "js", "empty", "long", "userinfo")} == {"bad_client_id"}
-    assert g["dflt"] == "coriqo-shield-extension" and g["custom"] == "https://c.test/m.json"
+    assert g["dflt"] == "https://app.coriqo.io/oauth/clients/shield.json" and g["custom"] == "https://c.test/m.json"
     assert g["builderBad"] == "bad_client_id"      # the builders check it themselves, not only the caller
 
 
@@ -422,3 +422,17 @@ def test_extension_pages_drop_the_token_after_link_and_honour_the_policy():
     assert "if (coriqoOff) return" in popup
     schema = json.loads((ext / "managed_schema.json").read_text())["properties"]
     assert schema["coriqo_link"]["enum"] == ["enabled", "disabled"] and "coriqo_api_base" in schema
+
+
+def test_sign_in_link_carries_a_workspace_or_region_hint_and_drops_bad_ones():
+    node = shutil.which("node")
+    code = """
+const L=require(process.argv[1]);
+const q=(o)=>new URL(L.buildAuthorizeUrl({base:'https://c.test',redirectUri:'https://x.chromiumapp.org/',challenge:'c',state:'s',...o})).searchParams;
+const g=(o)=>{const p=q(o);return [p.get('tenant'),p.get('region')]};
+console.log(JSON.stringify({both:g({tenant:'acme_eu',region:'uk'}),region:g({region:'uk'}),bad:g({tenant:'Bad Slug',region:'zz'}),none:g({})}))
+"""
+    done = subprocess.run([node, "-e", code, str(Path(__file__).parents[2] / "src/byoai/browser_extension/coriqo-link.js")],
+                          capture_output=True, text=True, timeout=20)
+    g = json.loads(done.stdout)
+    assert g == {"both": ["acme_eu", None], "region": [None, "uk"], "bad": [None, None], "none": [None, None]}
