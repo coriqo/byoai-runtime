@@ -20,7 +20,11 @@ MAX_DEPTH = 32
 MAX_LIST = 10_000
 MAX_NODES = 200_000
 
-_MODEL = re.compile(r"^[A-Za-z0-9._:/-]{1,64}$")
+def _no_constant(_name: str):
+    raise ValueError("NaN and Infinity are not JSON")
+
+
+_MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,64}")  # used with fullmatch: "$" would also accept a trailing newline
 _ROLES = frozenset({"system", "user", "assistant", "tool", "developer", "function", "model"})
 _CALLERS = frozenset({"user", "system", "developer"})
 
@@ -47,7 +51,7 @@ def _bounded(obj: Any) -> bool:
 
 def _model(doc: dict[str, Any]) -> str | None:
     m = doc.get("model")
-    return m if isinstance(m, str) and _MODEL.match(m) else None
+    return m if isinstance(m, str) and _MODEL.fullmatch(m) else None
 
 
 def _is_chat(msgs: Any) -> bool:
@@ -115,7 +119,7 @@ def _sse(response_head: Any) -> dict[str, Any] | None:
         if not payload or payload == "[DONE]":
             continue
         try:
-            doc = json.loads(payload)
+            doc = json.loads(payload, parse_constant=_no_constant)
         except (ValueError, RecursionError):
             continue
         if not isinstance(doc, dict) or not _bounded(doc):
@@ -150,7 +154,7 @@ def detect_shape(
         if not body_bytes or len(body_bytes) > MAX_BODY_BYTES:
             return None
         try:
-            doc = json.loads(bytes(body_bytes))
+            doc = json.loads(bytes(body_bytes), parse_constant=_no_constant)
         except (ValueError, RecursionError):
             return None
         if not isinstance(doc, dict) or not _bounded(doc):
