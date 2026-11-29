@@ -38,6 +38,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from byoai.integrations.shield_ai_shapes import detect_shape
 from byoai.integrations.shield import (
     _MIME,
     COVERED_APPS,
@@ -103,6 +104,8 @@ SIGNATURE_PATHS = (
     re.compile(r"/v1/responses"),
     re.compile(r":(?:stream)?[gG]enerateContent$"),
 )
+_DISCOVERED_MAX = 500  # unknown hosts reported per run; a bound, not a quota
+
 # Paths that ARE the product: the user's chat going out, the model's reply
 # coming back, and MCP tool traffic on the chat wire.
 INTERESTING = (
@@ -453,6 +456,7 @@ class ShieldProxy:
         self._inspected: dict[str, float] = {}         # host -> last inspected send
         self._mcp_pending: dict = {}  # shield_mcp_detect request-id correlation (bounded)
         self._noted: set[str] = set()                  # uncovered hosts already logged
+        self._discovered: set[str] = set()             # unknown hosts already reported as AI-shaped (bounded)
 
     # -- plumbing ---------------------------------------------------------
     def policy(self) -> dict:
@@ -621,6 +625,27 @@ class ShieldProxy:
         return True
 
     # -- mitmproxy hooks --------------------------------------------------
+    def _discover(self, flow, clean: str) -> None:
+        """An unknown host whose request looks like a model API call: say so once. Observe only. The row holds the
+        host, the shape name and a short model name when the request states one, never the body or the path.
+        Nothing here may raise into the request path."""
+        try:
+            if (not clean or clean in self._discovered or len(self._discovered) >= _DISCOVERED_MAX
+                    or self.policy().get("discovery_mode") == "off"):
+                return
+            req = flow.request
+            found = detect_shape(req.method, req.headers.get("content-type", ""), req.content or b"")
+            if not found:
+                return
+            self._discovered.add(clean)
+            fields: dict[str, object] = {"v": 1, "host": clean, "shape": found["shape"],
+                                         "first_seen": int(time.time() * 1000)}
+            if found.get("model"):
+                fields["model"] = found["model"]
+            self._log("ai.discovered", **fields)
+        except Exception:
+            return
+
     def request(self, flow) -> None:
         app = self._governed(flow)
         if app is None:
@@ -629,6 +654,8 @@ class ShieldProxy:
             if reason and _clean_host(host) not in self._noted:
                 self._noted.add(_clean_host(host))
                 self._log("meta", target=host, app=None, not_covered=reason)
+            elif not reason and app_for_host(host) is None:
+                self._discover(flow, _clean_host(host))
             return
         host = flow.request.pretty_host or ""
         if _match(flow, MEANS):
