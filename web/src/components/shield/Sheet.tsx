@@ -4,7 +4,7 @@
  * Activity, the Ledger or the Timeline.
  */
 import { useEffect, useRef } from 'react'
-import { Banner, FileEvidence, HashChip, Icon, ReceiptButton, flagTagClass, ruleLabel, tierLabel, tierTagClass, toolLabel, useFocusTrap } from './shared'
+import { Banner, FileEvidence, HashChip, Icon, ModelChip, hasModel, modelLabel, ReceiptButton, flagTagClass, ruleLabel, tierLabel, tierTagClass, toolLabel, useFocusTrap } from './shared'
 import { ToolStages } from './shared'
 import type { Item } from './shared'
 
@@ -52,6 +52,17 @@ export function Sheet({ item, onClose, onOpenTimeline }: {
           {item.chars != null && ` · ${item.chars.toLocaleString()} characters`}
         </p>
         <p className="sheet-line">{verb}</p>
+        {hasModel(item) && (<>
+          <h3 className="label">Model</h3>
+          <p><ModelChip item={item} /></p>
+          <p className="muted">
+            {modelLabel(item) === 'Not identified'
+              ? 'The traffic did not show which model answered. That is not the same as no model being used.'
+              : modelLabel(item).startsWith('Provider only')
+                ? 'Only the provider is known, from the app or host. The traffic did not name the model.'
+                : 'Read from the traffic itself.'}
+          </p>
+        </>)}
         <Banner tone={item.tier === 'ok' ? 'info' : item.tier === 'bad' ? 'bad' : 'warn'}>
           {item.unreadable
             ? <span><b>Not shown.</b> This entry is still in the ledger, but this window cannot read its details. Update Shield to see it.</span>

@@ -13,7 +13,7 @@ import type { ShieldSearch } from '@/routes/shield'
 import { FeedError, NewRows, usePagedFeed } from './paging'
 import type { PatchSearch } from './paging'
 import {
-  Banner, DEFAULT_PAGE_SIZE, HashChip, NeedFilter, Pager, SectionHead, StatusSeal, WhenFilter, flagTagClass, humanize,
+  Banner, DEFAULT_PAGE_SIZE, HashChip, ModelChip, NeedFilter, Pager, SectionHead, StatusSeal, WhenFilter, flagTagClass, humanize,
   plural, ruleLabel, toolLabel, ToolStages, whenStart,
 } from './shared'
 import type { Item, Need, When } from './shared'
@@ -159,7 +159,7 @@ export function Row({ item, onOpen }: { item: Item; onOpen: () => void }) {
   return (
     <button className="shield-row" data-tier={item.tier} onClick={onOpen}>
       <span className="row-body">
-        <span className="app-name">{item.surface}</span>
+        <span className="app-name">{item.surface} <ModelChip item={item} /></span>
         <span className="what">{item.verb}</span>
         <span className="row-meta">
           {item.source === 'mcp' && <span className="tag info">Tool call</span>}
