@@ -313,6 +313,21 @@ identifier is added; Coriqo learns which workspace it came from from the key.
 The key is never printed or logged. Coriqo stores the report as an unverified
 sighting, not as evidence. Without `--send`, nothing leaves the computer.
 
+## The app list and policy outcomes on this computer
+
+Shield's local screen has an Applications view and a Policy column. Both are worked out on
+your computer from the entries Shield already keeps (app, time, collector, rule names,
+verdict). They add no new collection and read no message text. Nothing in them is sent
+anywhere: `GET /api/seen-apps` and the policy fields on `/api/feed` are answered by the
+local Shield to the local screen, and the answer holds app and vendor names, first and last
+seen times, counts, approval status and an outcome with short reason codes, never a message,
+a file name, a path or a host list. The approval list is a file you write
+(`app_approval.json` beside the ledger). The apps a `byoai-shield discover` scan found are
+shown only if you saved its report as `discover.json` there; the scan's file paths are not
+shown. Each entry gets one of three outcomes: `violation`, `no_violation_observed` or
+`insufficient_evidence` (Shield could not look). Shield never says an app or a message is
+compliant.
+
 ## The record Shield keeps
 
 Shield seals each entry into a Merkle chain signed with a key that stays on your

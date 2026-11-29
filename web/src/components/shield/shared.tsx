@@ -199,6 +199,32 @@ export function tierLabel(it: Item) {
   return it.tier === 'bad' ? 'High risk' : it.tier === 'warn' ? 'Flagged' : 'No exception'
 }
 
+/** The three policy outcomes, in plain words. There is no "compliant": Shield says what it
+ * saw, and "insufficient evidence" when it could not look. */
+export const OUTCOME_LABEL: Record<string, string> = {
+  violation: 'Violation',
+  no_violation_observed: 'No violation observed',
+  insufficient_evidence: 'Insufficient evidence',
+}
+export const OUTCOME_CLASS: Record<string, string> = {
+  violation: 'bad', no_violation_observed: 'info', insufficient_evidence: 'warn',
+}
+const REASON_LABEL: Record<string, string> = {
+  enforced_rule_fired: 'an enforced rule fired',
+  restricted_app: 'the app is marked unapproved',
+  app_not_covered: 'Shield cannot read this app',
+  payload_not_read: 'the message could not be read',
+  rule_hit_not_enforced: 'a rule matched but policy only logs it',
+  not_seen_in_traffic: 'installed, not seen in traffic',
+}
+export const reasonLabel = (r: string) => REASON_LABEL[r] ?? humanize(r)
+
+export function OutcomeTag({ item }: { item: { outcome?: string; outcome_reasons?: string[] } }) {
+  if (!item.outcome) return <>—</>
+  const why = (item.outcome_reasons ?? []).map(reasonLabel).join('; ')
+  return <span className={`tag ${OUTCOME_CLASS[item.outcome] ?? 'warn'}`} title={why || undefined}>{OUTCOME_LABEL[item.outcome] ?? humanize(item.outcome)}</span>
+}
+
 export function tierTagClass(tier: Tier) {
   return tier === 'bad' ? 'bad' : tier === 'warn' ? 'warn' : 'ok'
 }

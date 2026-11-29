@@ -80,7 +80,9 @@ def test_no_prompt_text_or_wording_leaks(tmp_path):
 
 
 def test_missing_ledger_is_empty(tmp_path):
-    assert apps_view(tmp_path / "none.jsonl") == {"apps": [], "unclassified": [], "catalog_error": None}
+    v = apps_view(tmp_path / "none.jsonl")
+    assert v["apps"] == [] and v["unclassified"] == [] and v["installed_only"] == []
+    assert v["catalog_error"] is None
 
 
 def test_view_is_cached_until_the_ledger_changes(tmp_path):

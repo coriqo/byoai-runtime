@@ -62,6 +62,10 @@ export const ShieldItem = z.object({
   file: ShieldFile.nullish(),
   /** Set by this window, never by the server: the row could not be read. */
   unreadable: z.boolean().optional(),
+  /** Policy outcome. Never "compliant": see OUTCOME_LABEL. Absent from an older Shield. */
+  outcome: z.enum(['violation', 'no_violation_observed', 'insufficient_evidence']).optional(),
+  outcome_reasons: z.array(z.string()).optional(),
+  approval: z.enum(['approved', 'unapproved', 'unreviewed']).optional(),
 })
 
 export const UNREADABLE_VERB = 'An entry from an older Shield version that this window cannot show'
@@ -101,6 +105,7 @@ export const ShieldFeed = z.object({
   newest_id: z.string().nullish(),
   /** Exact counts over every row held since `summary_since` (asked for by the Trust tab). */
   summary: z.object({
+    outcomes: z.record(z.number().int().nonnegative()).optional(),
     checked: z.number().int().nonnegative(),
     flagged: z.number().int().nonnegative(),
     high_risk: z.number().int().nonnegative(),
@@ -251,13 +256,15 @@ export interface FeedQuery {
   sealed?: boolean
   /** Text search over a row's words, app and rule names; filters before paging. */
   q?: string
+  /** Only rows with this policy outcome; filters before paging. */
+  outcome?: string
   /** Ask for exact counts over every row since this local date ("" = all time). */
   summarySince?: string
 }
 
 export function fetchFeedPage(q: FeedQuery) {
   const p = new URLSearchParams({ limit: String(Math.min(q.limit, 200)), offset: String(q.offset) })
-  for (const k of ['need', 'since', 'anchor', 'focus'] as const) {
+  for (const k of ['need', 'since', 'anchor', 'focus', 'outcome'] as const) {
     const v = q[k]
     if (v && !(k === 'need' && v === 'all')) p.set(k, v)
   }
@@ -378,18 +385,41 @@ export const ShieldApp = z.object({
   evidence_levels: z.array(z.string()),
   collectors: z.array(z.string()),
   events: z.number().int().nonnegative(),
-  first_seen: z.string().nullable(),
-  last_seen: z.string().nullable(),
+  first_seen: z.string().nullable().optional(),
+  last_seen: z.string().nullable().optional(),
+  /** Requests seen (a message each); ``events`` also counts replies and tool calls. */
+  messages: z.number().int().nonnegative().optional(),
+  approval: z.enum(['approved', 'unapproved', 'unreviewed']).optional(),
+  installed: z.boolean().optional(),
+  coverage: z.object({ covered: z.boolean(), gaps: z.array(z.string()) }).optional(),
+  policy: z.object({
+    outcome: z.enum(['violation', 'no_violation_observed', 'insufficient_evidence']),
+    reasons: z.array(z.string()),
+    enforced_events: z.number().int().nonnegative(),
+    unreadable_events: z.number().int().nonnegative(),
+  }).optional(),
+  /** Installed-only rows: found by `byoai-shield discover`, not seen in traffic. */
+  status: z.string().optional(),
+  found_at: z.string().nullable().optional(),
 })
 export type ShieldApp = z.infer<typeof ShieldApp>
 
 export const ShieldApps = z.object({
   apps: z.array(ShieldApp),
   unclassified: z.array(ShieldApp),
+  installed_only: z.array(ShieldApp).optional(),
   catalog_error: z.string().nullable(),
+  approval_error: z.string().nullable().optional(),
+  approvals_configured: z.boolean().optional(),
+  org_filters: z.string().optional(),
 })
 export type ShieldApps = z.infer<typeof ShieldApps>
 
-export function fetchSeenApps() {
-  return get('/seen-apps', ShieldApps)
+export interface SeenAppsQuery { app?: string; vendor?: string; approval?: string; since?: string; until?: string }
+
+export function fetchSeenApps(q: SeenAppsQuery = {}) {
+  const p = new URLSearchParams()
+  for (const [k, v] of Object.entries(q)) if (v) p.set(k, v)
+  const qs = p.toString()
+  return get(`/seen-apps${qs ? `?${qs}` : ''}`, ShieldApps)
 }

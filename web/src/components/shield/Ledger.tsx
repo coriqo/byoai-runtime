@@ -14,7 +14,7 @@ import type { ShieldSearch } from '@/routes/shield'
 import { FeedError, NewRows, usePagedFeed } from './paging'
 import type { PatchSearch } from './paging'
 import {
-  Banner, DEFAULT_PAGE_SIZE, FileEvidence, HashChip, NeedFilter, Pager, ReceiptButton, SectionHead, WhenFilter, downloadBlob, humanize, plural, tierLabel, tierTagClass, whenStart,
+  Banner, DEFAULT_PAGE_SIZE, FileEvidence, HashChip, NeedFilter, OutcomeTag, Pager, ReceiptButton, SectionHead, WhenFilter, downloadBlob, humanize, plural, tierLabel, tierTagClass, whenStart,
 } from './shared'
 import type { Item, Need, When } from './shared'
 
@@ -88,7 +88,7 @@ export function Ledger({ search, patch, onOpen }: {
         <div className={`table-scroll${feed.isPlaceholderData ? ' tl-busy' : ''}`} aria-busy={feed.isFetching}>
           <table className="shield-table">
             <thead>
-              <tr><th>When</th><th>App</th><th>What happened</th><th>Result</th><th>Seal</th><th aria-label="Receipt" /></tr>
+              <tr><th>When</th><th>App</th><th>What happened</th><th>Result</th><th>Policy</th><th>Seal</th><th aria-label="Receipt" /></tr>
             </thead>
             <tbody>
               {sealed.map(it => (
@@ -97,6 +97,7 @@ export function Ledger({ search, patch, onOpen }: {
                   <td>{it.surface.split(' ·')[0]}</td>
                   <td className="verb-cell">{it.verb}{it.file && <><br /><FileEvidence item={it} /></>}</td>
                   <td><span className={`tag ${tierTagClass(it.tier)}`}>{tierLabel(it)}</span></td>
+                  <td><OutcomeTag item={it} /></td>
                   <td><span className="hash" title={it.seal}>{it.seal.slice(0, 16)}</span></td>
                   <td onClick={e => e.stopPropagation()}><ReceiptButton seal={it.seal} /></td>
                 </tr>

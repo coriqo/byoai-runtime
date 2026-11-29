@@ -492,7 +492,8 @@ then shows as set by your organisation.
 API: `/api/feed` (limit/offset pagination, `need`/`since`/`sealed`/`q` filters applied before paging, `summary_since` for exact counts, `anchor` for a stable page), `/api/verify`, `/api/policy`
 GET+POST (validated; a bad value is a 400 that names the field),
 `/api/privacy` (what the ledger holds right now), `POST /api/privacy/scrub`,
-`/api/seen-apps` (read-only: the AI apps this device has seen, each with its weakest evidence level and the collector that saw it, matched to the app catalog; unmatched ones listed as unclassified),
+`/api/seen-apps` (read-only: the AI apps this device has seen, each with its vendor from the app catalog, first and last seen, message count, the collectors that saw it, its weakest evidence level, an approval status from the local `app_approval.json` (`approved`/`unapproved`/`unreviewed`; default unreviewed) and a policy outcome; apps found by `byoai-shield discover` (if its report is saved as `discover.json` beside the ledger) are listed apart as "found installed, not seen in traffic"; filters `app`, `vendor`, `approval`, `since`, `until`; unmatched apps are listed as unclassified; employee, department and device filters are org-level and live in Coriqo),
+every `/api/feed` row also carries `outcome` (`violation`, `no_violation_observed` or `insufficient_evidence`, never "compliant"), `outcome_reasons` and `approval`, and the feed takes `outcome` and `app` filters,
 and `/api/receipt/<seal>`, plus `POST /api/browser` for the Chrome
 extension (bulk rows: length and rule names, never text) — and the read-only fleet-console API
 `/v1/console/fleet`, `/fleet/devices`, `/fleet/findings`, `/fleet/coverage`,
