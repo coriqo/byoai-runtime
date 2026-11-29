@@ -153,7 +153,7 @@ function chromeStub(cfg) {
     window.chrome = {
       runtime: {
         id: 'jbbongpiablbbmfflcaafjbeejeododc', lastError: undefined,
-        getManifest: () => ({ version: '0.11.2' }), getURL: (f) => f,
+        getManifest: () => ({ version: '0.11.3' }), getURL: (f) => f,
         sendMessage: (msg, cb) => { const r = reply(msg); if (typeof cb === 'function') { setTimeout(() => cb(r), 0); return } return Promise.resolve(r) },
       },
       storage: { local: { get: async (k) => {

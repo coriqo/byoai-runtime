@@ -32,7 +32,7 @@
   } catch { /* cross-origin parent: this frame is its own page */ }
   window.__shieldCapturePatched = true
   // Which build this tab runs (a tab opened before a reload keeps old code).
-  try { Object.defineProperty(window, '__shieldVersion', { value: '0.11.2' }) } catch { /* already set */ }
+  try { Object.defineProperty(window, '__shieldVersion', { value: '0.11.3' }) } catch { /* already set */ }
 
   // Which app this host is: from the generated shield-sites.js (sites.json).
   const site = ((window.__shieldSites && window.__shieldSites.sites) || [])
@@ -134,6 +134,18 @@
     return ''
   }
 
+  /*
+   * The last message as it leaves the page: after in-page redaction this is
+   * the placeholder text, the same bytes the desktop proxy sees and hashes,
+   * so the two text_hmacs match (and the typed details are never hashed).
+   */
+  function sentText(raw) {
+    try {
+      const body = JSON.parse(raw)
+      return body && typeof body === 'object' && !Array.isArray(body) ? messageText(body) : ''
+    } catch { return '' }
+  }
+
   function messageText(body) {
     if (typeof body.prompt === 'string') return body.prompt
     const messages = body.messages
@@ -200,6 +212,8 @@
    * action is warn). Otherwise the body is redacted per the hits' actions.
    */
   const redactable = (h) => h.tier !== 'flag' && (h.action === 'redact' || h.action === 'warn')
+  // The length of the text that goes out, so it matches the hash.
+  const sentChars = (red) => { const t = sentText(red); return t ? { chars: t.length } : {} }
   function inspect(raw) {
     let body = null
     try { body = JSON.parse(raw) } catch { /* not JSON: length only */ }
@@ -236,7 +250,10 @@
     if (names.size) ({ raw: out, rules: redactions } = redactJsonBody(raw, names))
     facts.redactions = redactions
     facts.verdict = redactions.length ? `redacted(${redactions.length})` : config.mode
-    return { text: hashable, facts, raw: out }
+    // Hash and length both describe the text that actually goes out.
+    const sent = out === raw ? hashable : (hashable && sentText(out))
+    if (sent) facts.chars = sent.length
+    return { text: sent, facts, raw: out }
   }
 
   /*
@@ -284,7 +301,7 @@
   let gate = null
   const GATE_MS = 10_000
   /*
-   * `text` (a request's last message, unredacted) never goes on the event:
+   * `text` (a request's last message as sent, after any redaction) never goes on the event:
    * it travels only over the private port, so the relay can have Shield
    * hash it with the proxy's key. The row and the event hold no text.
    */
@@ -337,11 +354,11 @@
         const extra = choice === 'no_relay' ? { reason: 'no_relay' } : {}
         if (choice === 'sent') {
           const { raw: red, rules } = redactJsonBody(raw, warn.keep)
-          emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192sent' }, text)
+          emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192sent', ...sentChars(red) }, text && sentText(red))
           return go(self, input, init, raw, red, facts, sendId)
         }
         const { raw: red, rules } = redactJsonBody(raw, warn.names)
-        emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192redacted', ...extra }, text)
+        emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192redacted', ...extra, ...sentChars(red) }, text && sentText(red))
         return go(self, input, init, raw, red, facts, sendId)
       })
     }
