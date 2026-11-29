@@ -123,6 +123,10 @@ def _group(groups: dict[str, dict[str, Any]], cat: AppCatalog, tag: str | None,
            host: str | None) -> dict[str, Any]:
     entry = classify(cat, tag, host)
     key = entry.id if entry else f"unclassified:{tag or host}"
+    from_model_list = entry is not None and entry.id in _MODEL_FILE_IDS
+    if from_model_list:
+        # Per-tenant hosts: one group per host, so one approval cannot cover every tenant.
+        key = f"{entry.id}:{host or tag}"
     g = groups.setdefault(key, {
         "key": key, "name": tag or host, "catalog_id": None, "vendor": None,
         "category": None, "nature": None, "tier": None, "verified": False,
@@ -133,7 +137,9 @@ def _group(groups: dict[str, dict[str, Any]], cat: AppCatalog, tag: str | None,
     if entry:
         g.update(name=_slug(entry), catalog_id=entry.id, vendor=entry.vendor,
                  category=entry.category, nature=entry.nature, tier=entry.tier,
-                 verified=entry.verified, _slug=_slug(entry))
+                 verified=entry.verified, _slug=None if from_model_list else _slug(entry))
+        if from_model_list:
+            g["name"] = host or tag
     return g
 
 

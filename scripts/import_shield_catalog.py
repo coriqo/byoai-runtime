@@ -330,7 +330,7 @@ def build(shadow, tio, autotune, *, popular, seed, seed_meta, today, popular_all
         "schema_version": 1,
         "format": "coriqo.shield.signatures",
         "kind": "base",
-        "file_version": 2,
+        "file_version": 3,
         "generated_at": _ts(today),
         "publisher": "byoai-runtime",
         "signatures": seeds + rest,
@@ -338,7 +338,7 @@ def build(shadow, tio, autotune, *, popular, seed, seed_meta, today, popular_all
     meta = {
         "schema_version": 1,
         "format": "coriqo.shield.catalog-meta",
-        "file_version": 2,
+        "file_version": 3,
         "entries": dict(sorted(meta_entries.items())),
     }
     return catalog, meta, {"rejected": rejected}

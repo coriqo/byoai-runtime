@@ -363,7 +363,7 @@ def model_host_entry(host: Any = None, tag: Any = None) -> AppEntry | None:
         for e in cat.entries:
             if e.expires_at <= clock:
                 continue
-            if (h and any(_host_ok(p, h) for p in e.hosts)) or (not h and prov and e.provider == prov):
+            if (h and any(_host_ok(p, h) for p in e.hosts)) or (host is None and prov and e.provider == prov):
                 return AppEntry(e.id, e.hosts, e.vendor, "probable" if e.confidence != "possible"
                                 else "possible", "listed", "ai-native", "model_hub", "seed", True)
     except Exception:  # noqa: BLE001

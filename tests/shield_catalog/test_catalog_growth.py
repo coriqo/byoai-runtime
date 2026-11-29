@@ -166,3 +166,29 @@ def test_unknown_domain_in_traffic_is_unclassified_and_never_promoted():
     assert classify(CAT, None, "chat.brand-new-ai.example") is None
     assert (SRC / FILES[0]).read_bytes() == before  # read only
     assert load_catalog().error is None
+
+
+# --- review fixes: per-tenant grouping, tag never rescues a junk host, importer version ---
+
+def _row(tag, host):
+    return {"kind": "desktop.chat.request", "wall_clock": "2026-11-29 10:00:00", "app": tag, "target": host}
+
+
+def test_one_azure_approval_does_not_cover_other_tenants():
+    rows = [_row(None, "personal-tenant.openai.azure.com"), _row(None, "speech1.cognitiveservices.azure.com"),
+            _row(None, "api.openai.com")]
+    out = build_apps(rows, CAT, approvals={"azure_openai": "approved", "openai": "approved"})
+    assert len(out["apps"]) == 3
+    assert all(a["approval"] != "approved" for a in out["apps"])
+
+
+@pytest.mark.parametrize("tag,host", [("azure_openai", "[::1]"), ("azure_openai", "x:99999"),
+                                      ("gemini_api", "not a host!")])
+def test_tag_does_not_classify_a_junk_host(tag, host):
+    assert model_host_entry(host, tag) is None
+
+
+def test_importer_keeps_file_version_in_step():
+    text = (ROOT / "scripts" / "import_shield_catalog.py").read_text()
+    v = json.loads((SRC / FILES[0]).read_text())["file_version"]
+    assert text.count(f'"file_version": {v}') == 2
