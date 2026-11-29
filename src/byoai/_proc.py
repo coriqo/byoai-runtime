@@ -22,7 +22,7 @@ def _pid_alive_windows(pid: int) -> bool:
     handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
     if not handle:
         # ERROR_ACCESS_DENIED: it exists but belongs to someone else.
-        return ctypes.get_last_error() == 5
+        return ctypes.get_last_error() == 5  # pyright: ignore[reportAttributeAccessIssue]  # Windows-only
     try:
         code = wintypes.DWORD()
         if not k32.GetExitCodeProcess(handle, ctypes.byref(code)):
