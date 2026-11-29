@@ -55,6 +55,7 @@ from byoai.integrations.shield_extra_sites import (
 from byoai.integrations.shield_sync import SYNC_LEVELS, level_words, sync_level
 from byoai.recorder.keys import load_or_create_device_key
 from byoai.recorder.merkle import MerkleTree, checkpoint_leaf_hash
+from byoai.shield_signatures import APP_PROVIDER, model_view
 
 
 def _port_from_env(default: int = 17831) -> int:
@@ -2198,7 +2199,8 @@ class Feed:
                       verb=verb, date=date, flags_box=flags_box,
                       status="blocked" if blocked else "answered",
                       verdict=r.get("verdict"), text_hmac=r.get("text_hmac"),
-                      chars=chars, redactions=r.get("redactions"))
+                      chars=chars, redactions=r.get("redactions"),
+                      model=model_view(r.get("provider"), r.get("model"), app=app))
         elif kind == "desktop.chat.response":
             self._attach_reply(r)
         elif kind in BROWSER_KINDS:
@@ -2255,7 +2257,8 @@ class Feed:
                       verb=verb, date=date, flags_box=flags_box,
                       status="blocked" if blocked else status,
                       verdict=r.get("verdict"), text_hmac=r.get("text_hmac"),
-                      chars=r.get("chars"), redactions=r.get("redactions"))
+                      chars=r.get("chars"), redactions=r.get("redactions"),
+                      model=model_view(None, r.get("model"), app=app))
             self.items[0]["ts"], self.items[0]["date"] = shown_ts, shown_date
             self.items[0]["_send_id"] = r.get("send_id")
         elif kind == "desktop.chat.attachment":
@@ -2317,7 +2320,7 @@ class Feed:
 
     def _add(self, *, source, surface, ts, verb, date, status="answered",
              tool=None, identity=None, flags_box, verdict=None, text_hmac=None,
-             chars=None, redactions=None, file=None):
+             chars=None, redactions=None, file=None, model=None):
         item = {
             "id": self._current_id, "source": source, "surface": surface,
             "ts": ts, "date": date, "verb": redact(verb), "status": status,
@@ -2327,6 +2330,7 @@ class Feed:
             "verdict": verdict, "chars": chars,
             "redactions": _as_list(redactions), "reply": None,
             "tools": [], "sources": None,
+            "model": model or model_view(),
         }
         if file:
             item["file"] = file
@@ -2348,6 +2352,8 @@ class Feed:
         }
         if file:
             item["_seal_payload"]["file"] = file
+        if item["model"]["identification"] != "unknown":
+            item["_seal_payload"]["model"] = item["model"]  # absent when unknown: old seals unchanged
         if self._policy.get("keep_text"):
             item["_seal_payload"]["text_redacted"] = item["verb"][:400]
         item["seal"] = (self.seals.stamp(item["_seal_payload"])
@@ -2425,6 +2431,12 @@ class Feed:
                 continue
             it["reply"] = f"Reply · {_chars(r.get('chars'))}" if r.get("chars") \
                 else "Reply received"
+            # A reply can name the model the request did not (Gemini: modelVersion).
+            seen = model_view(r.get("provider") or it["model"]["provider"], r.get("model"))
+            if seen["identification"] == "observed" and it["model"]["identification"] != "observed":
+                it["model"] = seen
+                it["_seal_payload"]["model"] = seen
+                it["seal"] = self.seals.stamp(it["_seal_payload"])
             if flags:
                 seen = {f["rule"] for f in it["flags"]}
                 it["flags"] += [{"tier": t, "rule": ru} for t, ru, _ in flags
@@ -2797,9 +2809,15 @@ def clean_browser_row(row: object) -> dict | None:
         out["chars"] = chars
     # The model name the page's own request body stated (extension 0.11.4),
     # request rows only; shield_events turns it into envelope `model`.
+    # A model must fit the provider the app's host implies (a page claiming another
+    # vendor's model is a forgery or a mix-up and is dropped, the row stays "provider
+    # only"). The provider itself is never stored on a browser row: it is derived from
+    # the app when shown. A ``provider`` the page sends is ignored.
     model = row.get("model")
     if (row["kind"] == "browser.chat.request" and isinstance(model, str)
-            and _BROWSER_MODEL.fullmatch(model)):
+            and _BROWSER_MODEL.fullmatch(model) and out.get("app") in APP_PROVIDER
+            and model_view(APP_PROVIDER.get(out.get("app", "")), model)["identification"]
+            == "observed"):
         out["model"] = model
     for key, limit in (("wire", 60), ("sent_at", 40)):
         if isinstance(row.get(key), str):
