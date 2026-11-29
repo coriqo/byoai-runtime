@@ -84,15 +84,6 @@ def test_seal_vectors_script_matches_doc() -> None:
     assert not diff, "vectors script and doc section 16 differ:\n" + "\n".join(diff)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "docs/seal-format.md s16 vector 0 shows the U+2028 sample differently from the "
-        "script: the Python repr line has a raw U+2028 (script prints the escape \\u2028), "
-        "and the canonical-bytes text line has a plain space (script prints raw U+2028). "
-        "Display only; hex and sha256 lines match. Owner decides which side to update."
-    ),
-)
 def test_seal_vectors_doc_is_verbatim() -> None:
     doc, out = _split()
     assert not _diff(doc, out)
