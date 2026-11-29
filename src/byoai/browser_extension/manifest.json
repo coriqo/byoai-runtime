@@ -80,6 +80,25 @@
         "content-relay.js"
       ],
       "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://claude.ai/*",
+        "https://chatgpt.com/*",
+        "https://chat.openai.com/*",
+        "https://gemini.google.com/*",
+        "https://copilot.microsoft.com/*",
+        "https://copilot.com/*",
+        "https://copilot.cloud.microsoft/*",
+        "https://m365.cloud.microsoft/chat",
+        "https://m365.cloud.microsoft/chat/*"
+      ],
+      "js": [
+        "shield-accounts.js",
+        "account-probes.js",
+        "shield-account-reader.js"
+      ],
+      "run_at": "document_idle"
     }
   ],
   "icons": {
