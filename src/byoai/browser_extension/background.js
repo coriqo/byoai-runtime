@@ -518,7 +518,12 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           .then(() => { getEndpoint().then((e) => refreshPolicy(e)) })
         : chrome.storage.local.remove([CONSENT_KEY, LAST_CAPTURE_KEY, TODAY_KEY, POLICY_KEY, HEALTH_KEY, STATS.KEY, STATS.LOG_KEY,
           // Unsent receipts go too: "turn it off" removes anything waiting to be sent. The next one starts a new chain.
-          globalThis.ShieldReceipts?.KEY, 'receipts_acked'].filter(Boolean))
+          globalThis.ShieldReceipts?.KEY, RECEIPT_KEY].filter(Boolean))
+          .then(async () => {
+            // A batch already built for upload holds receipts too; drop it, and what was learned about the last upload.
+            const st = (await chrome.storage.local.get(BROWSER_STATE_KEY))[BROWSER_STATE_KEY]
+            if (st) await chrome.storage.local.set({ [BROWSER_STATE_KEY]: { ...st, inflight: null, receipts_acked: null, receipts_hold_until: null, receipts_rejected: null } })
+          })
           .then(() => syncExtraSites([])) // withdrawn: admin-added sites stop too
       return done
     }).then(() => reply?.({ ok: true }), () => reply?.({ error: 'failed' }))
@@ -640,6 +645,14 @@ function receiptKind(verdict) {
   if (verdict === 'warned\u2192redacted' || /^redacted\(\d+\)$/.test(verdict)) return 'redact'
   return null
 }
+// Every ShieldReceipts call goes through these deps: the write re-checks consent at the last moment, so a withdrawal
+// that lands in between cannot be undone, and the cap logic can see what Coriqo already holds.
+function receiptDeps() {
+  return {
+    set: async (rows) => { if (consentOn) await chrome.storage.local.set({ [globalThis.ShieldReceipts.KEY]: rows }) },
+    acked: async () => (await chrome.storage.local.get(RECEIPT_KEY))[RECEIPT_KEY],
+  }
+}
 function noteReceipt(url, row) {
   noteChain = noteChain.then(() => recordReceipt(url, row))
   return noteChain
@@ -660,7 +673,7 @@ async function recordReceipt(url, row) {
       if (tier) tiers.add(tier)
     }
     const tier = ['secret', 'pii', 'flag'].find((t) => tiers.has(t)) || 'unknown'
-    await globalThis.ShieldReceipts.record({ kind, app, rule_ids: ids, tier, chars: typeof row.chars === 'number' ? row.chars : 0 })
+    await globalThis.ShieldReceipts.record({ kind, app, rule_ids: ids, tier, chars: typeof row.chars === 'number' ? row.chars : 0 }, receiptDeps())
   } catch { /* a record, not a dependency */ }
 }
 
@@ -986,6 +999,9 @@ async function handleBrowserLink(msg) {
       const got = await S.redeem({ fetchImpl: fetch, base, token: msg.token, publicKeyHex: hex })
       await restore()
       const counts = (await chrome.storage.local.get(STATS.KEY))[STATS.KEY]
+      // A new link starts a new receipt chain: nothing decided before it is sent, and Coriqo sees seq 0.
+      await globalThis.ShieldReceipts.reset(receiptDeps())
+      await chrome.storage.local.remove([RECEIPT_KEY])
       await chrome.storage.local.set({
         [BROWSER_DEVICE_KEY]: { base, device_id: got.device_id, tenant: got.tenant_slug || String(msg.tenant || ''), public_key_hex: hex, at: Date.now() },
         [BROWSER_SHARE_KEY]: { on: msg.share === true }, // only a box the person saw ticked; the administrator's setting, if any, still wins
@@ -1004,6 +1020,13 @@ async function handleBrowserLink(msg) {
         // Turned back on: nothing from while it was off is sent, and a stop by the admin is asked again.
         const counts = (await chrome.storage.local.get(STATS.KEY))[STATS.KEY]
         const stopped = state.stopped === 'disconnected' ? 'disconnected' : null
+        // Receipts made while sharing was off are folded into one gap, so none of them is sent and the chain continues.
+        try {
+          // A batch that was in flight may have been stored by Coriqo without the answer arriving: keep those rows unfolded.
+          const a = (await chrome.storage.local.get(RECEIPT_KEY))[RECEIPT_KEY]
+          const inflight = state.inflight && Array.isArray(state.inflight.receipts) && state.inflight.receipts.length ? state.inflight.receipts[state.inflight.receipts.length - 1].seq : -1
+          await globalThis.ShieldReceipts.foldUnsent(Math.max(Number.isSafeInteger(a) ? a : -1, Number.isSafeInteger(inflight) ? inflight : -1), receiptDeps())
+        } catch { /* a record, not a dependency */ }
         patch[BROWSER_STATE_KEY] = { ...patch[BROWSER_STATE_KEY], sent: S.snapshot(counts, RULE_TIERS), inflight: null, stopped, last_attempt_at: 0 }
       }
       await chrome.storage.local.set(patch)

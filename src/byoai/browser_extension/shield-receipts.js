@@ -100,6 +100,8 @@
         try { return root.chrome.runtime.getManifest().version } catch { return '0' }
       }),
       subtle: deps.subtle || root.crypto.subtle,
+      acked: deps.acked || (async () => -1),
+      clear: deps.clear || (async () => { await chromeLocal.remove([KEY]) }),
       max: deps.max || MAX_RECEIPTS,
     }
   }
@@ -111,7 +113,7 @@
     return Array.from(bin, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')
   }
 
-  async function build(d, base, rows, deps, forcePrev) {
+  async function build(d, base, rows, deps, forcePrev, forceSeq) {
     const pk = await deps.publicKeyHex()
     const raw = Uint8Array.from(pk.match(/../g), (h) => parseInt(h, 16))
     const ver = String(deps.extVersion())
@@ -127,7 +129,7 @@
       policy_hash: d.policy_hash,
       ext_version: VERSION.test(ver) ? ver : '0',
       browser_key_id: 'bk_' + (await sha256Hex(raw, deps.subtle)).slice(0, 16),
-      seq: last ? last.seq + 1 : base,
+      seq: Number.isSafeInteger(forceSeq) ? forceSeq : last ? last.seq + 1 : base,
       prev: forcePrev || (last ? await sha256Hex(signedBytes(last), deps.subtle) : GENESIS),
     }
     const sig = hexOfSig(await deps.sign(signedBytes(body)))
@@ -137,6 +139,30 @@
   let queue = Promise.resolve()
 
   /* Add one receipt. Calls run one at a time, so no two share a seq. Resolves to the receipt. */
+  /*
+   * Replace every row above `floor` (not yet sent) with one signed gap, and keep the rows at or below it. The gap
+   * covers exactly the seqs it replaces (a gap row among them counts for what it covered), takes the prev of the
+   * first row it replaces, and carries only how many there were. When it covers seq 0 onward it is the start of the
+   * chain and carries the genesis prev, because it takes the prev of the first row, which already is that.
+   */
+  async function foldRows(rows, floor, dep) {
+    const unsent = rows.filter((r) => r && Number.isSafeInteger(r.seq) && r.seq > floor)
+    if (!unsent.length) return rows
+    const kept = rows.filter((r) => r && Number.isSafeInteger(r.seq) && r.seq <= floor)
+    const first = unsent[0]
+    const start = first.seq - (first.kind === 'gap' && Number.isSafeInteger(first.chars) ? first.chars : 0)
+    const lastSeq = unsent[unsent.length - 1].seq
+    const gap = await build(
+      { kind: 'gap', app: 'none', tier: 'none', rule_ids: [], chars: lastSeq + 1 - start, policy_hash: 'default' },
+      0, kept, dep, first.prev, lastSeq + 1)
+    return kept.concat([gap])
+  }
+
+  const ackedFloor = async (dep) => {
+    try { const a = await dep.acked(); return Number.isSafeInteger(a) ? a : -1 } catch { return -1 }
+  }
+
+  /* Add one receipt. Calls run one at a time, so no two share a seq. Resolves to the receipt. */
   function record(decision, deps) {
     const run = async () => {
       const d = clean(decision)
@@ -144,13 +170,12 @@
       let rows = await dep.get()
       rows = Array.isArray(rows) ? rows.slice() : []
       if (rows.length >= dep.max) {
-        // The gap covers the rows it replaces. When that range starts at seq 0 the gap IS the start of the chain, and
-        // the verifier wants the genesis prev there; later folds keep pointing at the last folded row.
-        const startsAtZero = rows[rows.length - 1].seq + 1 - rows.length === 0
-        const gap = await build(
-          { kind: 'gap', app: 'none', tier: 'none', rule_ids: [], chars: rows.length, policy_hash: 'default' },
-          0, rows, dep, startsAtZero ? GENESIS : undefined)
-        rows = [gap]
+        // Full. Receipts Coriqo already holds are dropped first (the last one stays as the chain's anchor). Only when
+        // the ones not yet sent fill the store alone are they folded into a gap, so nothing is lost without a mark.
+        const floor = await ackedFloor(dep)
+        const anchor = rows.filter((r) => r && r.seq <= floor).slice(-1)
+        rows = anchor.concat(rows.filter((r) => !(r && r.seq <= floor)))
+        if (rows.length >= dep.max) rows = await foldRows(rows, floor, dep)
       }
       const receipt = await build(d, 0, rows, dep)
       rows.push(receipt)
@@ -162,13 +187,41 @@
     return p
   }
 
+  /*
+   * Fold every receipt not yet sent (seq above `acked`) into one signed gap, so nothing made before a link or before
+   * sharing was switched back on is ever sent, and the chain still continues for Coriqo.
+   */
+  function foldUnsent(acked, deps) {
+    const run = async () => {
+      const dep = defaults(deps)
+      const rows = await dep.get()
+      if (!Array.isArray(rows) || !rows.length) return null
+      const floor = Number.isSafeInteger(acked) ? acked : -1
+      const out = await foldRows(rows, floor, dep)
+      if (out === rows) return null
+      await dep.set(out)
+      return out[out.length - 1]
+    }
+    const p = queue.then(run, run)
+    queue = p.catch(() => {})
+    return p
+  }
+
+  /* Forget every receipt: a new link starts a new chain. Runs in the same queue as record(), so none comes back. */
+  function reset(deps) {
+    const run = async () => { await defaults(deps).clear() }
+    const p = queue.then(run, run)
+    queue = p.catch(() => {})
+    return p
+  }
+
   /* The stored chain, for export. */
   async function list(deps) {
     const rows = await defaults(deps).get()
     return Array.isArray(rows) ? rows : []
   }
 
-  const api = { record, list, canon, signedBytes, KEY, MAX_RECEIPTS }
+  const api = { record, list, foldUnsent, reset, canon, signedBytes, KEY, MAX_RECEIPTS }
   root.ShieldReceipts = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

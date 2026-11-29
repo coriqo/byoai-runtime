@@ -101,3 +101,18 @@ def test_failed_upload_keeps_data_and_retries():
 def test_withdrawing_consent_clears_unsent_receipts():
     out = _run("withdraw")
     assert out["before"] == 1 and out["after"] == 0 and out.get("acked") is None
+    # A batch already built for upload held receipts too: it goes with them.
+    assert out["state"]["inflight"] is None and out["state"].get("receipts_acked") is None
+
+
+def test_turning_sharing_back_on_folds_what_was_decided_while_it_was_off():
+    out = _run("resume_share")
+    assert out["reply"] == {"ok": True}
+    kinds = [r["kind"] for r in out["rows"]]
+    assert kinds == ["gap"] and out["rows"][0]["chars"] == 3  # nothing about the three decisions is left, only a count
+
+
+def test_a_new_link_starts_a_new_receipt_chain():
+    out = _run("redeem")
+    assert out["reply"].get("ok") is True
+    assert out["rows"] == [] and out.get("acked") is None
