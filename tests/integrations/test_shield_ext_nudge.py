@@ -11,7 +11,10 @@ from pathlib import Path
 import pytest
 
 from byoai.integrations import shield
-from byoai.integrations.shield_work_scope import clean_on_personal_account, validate_on_personal_account
+from byoai.integrations.shield_work_scope import (
+    clean_on_personal_account,
+    validate_on_personal_account,
+)
 from byoai.shield_server.policy import LOCKABLE_KEYS, PolicyValidationError, validate_policy
 
 ROOT = Path(__file__).resolve().parents[2]

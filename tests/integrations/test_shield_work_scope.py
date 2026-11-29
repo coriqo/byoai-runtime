@@ -12,8 +12,12 @@ import pytest
 
 from byoai.integrations import shield
 from byoai.integrations.shield_work_scope import (
-    clean_discovery_mode, clean_work_domains, clean_work_tenant_ids,
-    validate_discovery_mode, validate_work_domains, validate_work_tenant_ids,
+    clean_discovery_mode,
+    clean_work_domains,
+    clean_work_tenant_ids,
+    validate_discovery_mode,
+    validate_work_domains,
+    validate_work_tenant_ids,
 )
 from byoai.shield_server.policy import LOCKABLE_KEYS, PolicyValidationError, validate_policy
 
@@ -36,7 +40,7 @@ def test_domains():
     with pytest.raises(ValueError):
         validate_work_domains(["a.com", "a.com"])
     with pytest.raises(ValueError):
-        validate_work_domains(["a%d.com" % i for i in range(1001)])
+        validate_work_domains([f"a{i}.com" for i in range(1001)])
     with pytest.raises(ValueError):
         validate_work_domains("a.com")
     assert clean_work_domains(["a.com", "A.com", "a.com", "b.com"]) == ["a.com", "b.com"]
@@ -100,6 +104,7 @@ def test_extension_matches_server():
 
 def test_lock_without_a_discovery_value_keeps_the_local_one(tmp_path):
     import json
+
     from byoai.integrations.shield import ShieldConfig, load_policy
     local = tmp_path / "policy.json"
     local.write_text(json.dumps({"discovery_mode": "off"}))

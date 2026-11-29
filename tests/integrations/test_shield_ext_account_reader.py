@@ -20,7 +20,7 @@ EMAIL, ORG, SECRET = "jane.doe@acme.com", "org-acme-123", "cookie-secret-value"
 POLICY = {"work_domains": ["acme.com"], "work_tenant_ids": [ORG]}
 
 DRIVER = r"""
-const sc = JSON.parse(process.argv[1]);
+const sc = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const sent = [], logs = [], fetched = [];
 for (const k of ['log','info','warn','error','debug']) console[k] = (...a) => logs.push(a);
 const origin = 'https://' + sc.host;
@@ -45,10 +45,10 @@ globalThis.fetch = (url, opts) => {
   if (r.hang) return new Promise(() => {});
   return Promise.resolve({ ok: true, headers: { get: () => r.len == null ? null : String(r.len) }, text: async () => r.body });
 };
-globalThis.__shieldAccounts = require(process.argv[2] + '/shield-accounts.js');
+globalThis.__shieldAccounts = require(process.argv[1] + '/shield-accounts.js');
 const origST = setTimeout;
 globalThis.setTimeout = (f, ms) => origST(f, ms > 1000 ? 20 : ms);  // shrink the 5s timeout
-const rd = require(process.argv[2] + '/shield-account-reader.js');
+const rd = require(process.argv[1] + '/shield-account-reader.js');
 (async () => {
   await rd.run();
   if (sc.again) { location.hostname = sc.again; await rd.run(); await rd.run(); }
@@ -60,7 +60,7 @@ const rd = require(process.argv[2] + '/shield-account-reader.js');
 def run(**sc):
     sc.setdefault("probes", PROBES)
     sc.setdefault("policy", POLICY)
-    out = subprocess.run(["node", "-e", DRIVER, json.dumps(sc), str(EXT)], capture_output=True, text=True, timeout=30)
+    out = subprocess.run(["node", "-e", DRIVER, str(EXT)], input=json.dumps(sc), capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
 

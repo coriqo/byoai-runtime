@@ -34,7 +34,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 from byoai.integrations.shield_extra_sites import validate_extra_sites
 from byoai.integrations.shield_work_scope import (
-    validate_discovery_mode, validate_on_personal_account, validate_work_domains,
+    validate_discovery_mode,
+    validate_on_personal_account,
+    validate_work_domains,
     validate_work_tenant_ids,
 )
 from byoai.recorder.canonical import canonicalize

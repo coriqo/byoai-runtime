@@ -11,16 +11,32 @@ from pathlib import Path
 import pytest
 
 DIR = Path(__file__).parent / "fixtures" / "coriqo_contract"
-HEX = lambda n: re.compile(rf"^[0-9a-f]{{{n}}}$")  # compiled per use; tiny fixture set
+def HEX(n):  # noqa: N802 - compiled per use; tiny fixture set
+    return re.compile(rf"^[0-9a-f]{{{n}}}$")
+
+
 # Identifiers are short and use a closed charset, so a row cannot carry a sentence. Hosts are DNS labels, no paths.
 IDENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$")
 HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$")
-INT = lambda x: isinstance(x, int) and not isinstance(x, bool)
-STR = lambda x: isinstance(x, str) and bool(IDENT.match(x))
-BOOL = lambda x: isinstance(x, bool)
+def INT(x):  # noqa: N802
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+def STR(x):  # noqa: N802
+    return isinstance(x, str) and bool(IDENT.match(x))
+
+
+def BOOL(x):  # noqa: N802
+    return isinstance(x, bool)
+
+
 # Same type and value: True and 1.0 are not the integer 1, and a string enum never matches a number.
-ENUM = lambda *v: (lambda x: any(type(x) is type(i) and x == i for i in v))
-LIST = lambda f: (lambda x: isinstance(x, list) and all(f(i) for i in x))
+def ENUM(*v):  # noqa: N802
+    return lambda x: any(type(x) is type(i) and x == i for i in v)
+
+
+def LIST(f):  # noqa: N802
+    return lambda x: isinstance(x, list) and all(f(i) for i in x)
 
 SPECS = {
     "browser.receipt": {

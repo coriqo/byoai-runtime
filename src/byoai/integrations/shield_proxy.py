@@ -38,7 +38,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-from byoai.integrations.shield_ai_shapes import MAX_BODY_BYTES, detect_shape
 from byoai.integrations.shield import (
     _MIME,
     COVERED_APPS,
@@ -56,6 +55,7 @@ from byoai.integrations.shield import (
     read_policy,
     redact_json_body,
 )
+from byoai.integrations.shield_ai_shapes import MAX_BODY_BYTES, detect_shape
 
 # Host -> (app, wire format). A pattern is an exact host, or ``*.example.com``
 # for any subdomain (matched on a dot boundary, so "evil-openai.com.attacker"
