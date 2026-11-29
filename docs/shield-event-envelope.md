@@ -109,7 +109,9 @@ other browser kind with it, is invalid. Every other row stays exactly v1.
 The value is the proxy's own fingerprint: `"hmac-sha256:" +
 HMAC-SHA256(key, utf8(text))`, with `key` the device's
 `~/.byoai/shield/fingerprint.key` and `text` the last user message as
-extracted (no trimming or normalisation). The extension never holds the key:
+extracted (no trimming or normalisation) from the body that leaves the page: after
+in-page redaction that is the text with placeholders, the same bytes the proxy
+sees, so both collectors hash the same message. The extension never holds the key:
 its service worker posts the text once to the paired local Shield
 (`POST /api/browser/hmac`, extension origin plus the pairing secret from
 `POST /api/browser/pair`, rate-limited, and only to a Shield pinned before
