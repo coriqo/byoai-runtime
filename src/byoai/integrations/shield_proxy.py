@@ -86,6 +86,16 @@ HOSTS: tuple[dict, ...] = (
     {"host": "api.together.xyz", "app": "together", "format": "openai", "verified": False},  # verified: False
     {"host": "generativelanguage.googleapis.com", "app": "gemini_api", "format": "gemini",
      "verified": False},  # verified: False
+    # Azure OpenAI: one host per resource, so only these exact suffixes (never a
+    # bare azure.com), exactly one label deep (one_label), as the model catalog
+    # matches them. The body is the OpenAI chat shape. Foundry's /models/...
+    # routes can serve non-OpenAI models, so their rows keep provider unknown.
+    {"host": "*.openai.azure.com", "app": "azure_openai", "format": "openai", "verified": False,
+     "one_label": True},  # verified: False
+    {"host": "*.cognitiveservices.azure.com", "app": "azure_openai", "format": "openai",
+     "verified": False, "one_label": True},  # verified: False
+    {"host": "*.services.ai.azure.com", "app": "azure_openai", "format": "openai",
+     "verified": False, "one_label": True},  # verified: False
 )
 # Seen but never inspected: pinned certificates or binary protocols, or a
 # proprietary format nobody has captured. One meta row per host, no bodies.
@@ -161,6 +171,8 @@ def app_for_host(host: str | None) -> str | None:
         return None
     for entry in HOSTS:
         if _host_matches(entry["host"], host):
+            if entry.get("one_label") and "." in host[: -len(entry["host"]) + 1]:
+                continue  # deeper than <resource>.<suffix>
             return entry["app"]
     return None
 

@@ -37,7 +37,8 @@ def proxy(tmp_path, monkeypatch):
 FIXTURES = sorted((Path(__file__).resolve().parents[1] / "fixtures" / "proxy").glob("sig_*.json"))
 IDS = [p.stem for p in FIXTURES]
 # Hosts the proxy governs: the others only go through the pure helpers.
-GOVERNED = {"api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com"}
+GOVERNED = {"api.anthropic.com", "api.openai.com", "generativelanguage.googleapis.com",
+            "contoso-prod.openai.azure.com"}
 
 REQ_KEYS = {"kind", "wall_clock", "target", "app", "verdict", "redactions", "flags", "chars",
             "text_hmac", "action", "provider", "deployment", "model"}

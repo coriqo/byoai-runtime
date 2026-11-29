@@ -39,8 +39,16 @@ _MODEL_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
     "openai": (("model", "request_field"),),
     "anthropic": (("model", "request_field"),),
     "google": (("modelVersion", "response_field"), ("model", "request_field")),
+    # The deployments form has no model field: the deployment name in the path is
+    # never read as a model.
+    "azure_openai": (("model", "request_field"),),
 }
-_PROVIDERS = {"openai": "openai", "anthropic": "anthropic", "google": "google"}
+_PROVIDERS = {"openai": "openai", "anthropic": "anthropic", "google": "google",
+              "azure openai": "azure_openai"}
+
+
+#: Row ``deployment`` (how the model is reached) when it is not the vendor's own API.
+_DEPLOYMENT = {"azure_openai": "cloud_tenant"}
 
 
 @dataclass(frozen=True)
@@ -100,7 +108,7 @@ class Catalog:
                 model, src = _read_model(e.provider, body)
                 return ModelMatch(
                     provider=e.provider,
-                    deployment="vendor_api",
+                    deployment=_DEPLOYMENT.get(e.provider, "vendor_api"),
                     model=model,
                     model_source=src,
                     rule_id=e.id,

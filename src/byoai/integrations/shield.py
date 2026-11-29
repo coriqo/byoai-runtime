@@ -379,12 +379,13 @@ APP_LABEL = {"claude": "Claude", "chatgpt": "ChatGPT", "gemini": "Gemini",
              # in shield_proxy.py). All off until an admin turns them on.
              "github_copilot": "GitHub Copilot", "mistral": "Mistral",
              "deepseek": "DeepSeek", "groq": "Groq", "openrouter": "OpenRouter",
-             "together": "Together", "gemini_api": "Gemini API"}
+             "together": "Together", "gemini_api": "Gemini API",
+             "azure_openai": "Azure OpenAI"}
 # Apps whose chat traffic the capture proxy can read and redact. Gemini's web
 # client sends form-encoded batch RPC and Copilot talks over a websocket, so
 # neither can be governed yet; their toggles stay off and say why.
 COVERED_APPS = ("claude", "chatgpt", "github_copilot", "mistral", "deepseek",
-                "groq", "openrouter", "together", "gemini_api")
+                "groq", "openrouter", "together", "gemini_api", "azure_openai")
 # Apps whose traffic Shield can't read, but whose messages and files the
 # extension's input gate checks as the user hands them to the page. They can
 # be turned on; the network backstop and the desktop proxy still can't read them.
@@ -1325,7 +1326,8 @@ def default_policy() -> dict:
         "apps": {"claude": True, "chatgpt": False, "gemini": False,
                  "copilot": False, "github_copilot": False, "mistral": False,
                  "deepseek": False, "groq": False, "openrouter": False,
-                 "together": False, "gemini_api": False},
+                 "together": False, "gemini_api": False,
+                 "azure_openai": False},
         "keep_text": False,
         "retention_days": 30,
         "notice": True,

@@ -19,7 +19,7 @@ from .test_shield_proxy import _Flow, _rows  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "proxy"
 NEW_APPS = ["github_copilot", "mistral", "deepseek", "groq", "openrouter",
-            "together", "gemini_api"]
+            "together", "gemini_api", "azure_openai"]
 
 
 @pytest.fixture
@@ -40,6 +40,8 @@ def _enable(proxy, **extra):
     ("api.anthropic.com", "claude"), ("API.Anthropic.com.", "claude"),
     ("api.githubcopilot.com", "github_copilot"), ("x.y.githubcopilot.com", "github_copilot"),
     ("api.mistral.ai", "mistral"), ("generativelanguage.googleapis.com", "gemini_api"),
+    ("contoso.openai.azure.com", "azure_openai"), ("Contoso.OpenAI.Azure.com.", "azure_openai"),
+    ("r1.cognitiveservices.azure.com", "azure_openai"), ("r1.services.ai.azure.com", "azure_openai"),
 ])
 def test_hosts_match_exactly_or_on_a_dot_boundary(host, app):
     assert app_for_host(host) == app
@@ -49,6 +51,8 @@ def test_hosts_match_exactly_or_on_a_dot_boundary(host, app):
     "evil-openai.com.attacker", "openai.com.attacker.io", "notopenai.com",
     "evilanthropic.com", "claude.ai.evil.example", "fakechatgpt.com",
     "githubcopilot.com.evil.io", "xgithubcopilot.com", "api.mistral.ai.evil.io", "", None,
+    "openai.azure.com.evil.com", "evilopenai.azure.com", "openai.azure.com", "azure.com",
+    "contoso.azure.com", "evilcognitiveservices.azure.com", "services.ai.azure.com.evil.io",
 ])
 def test_lookalike_hosts_are_not_governed(host):
     assert app_for_host(host) is None
@@ -226,3 +230,37 @@ def test_claude_wiggle_upload_multipart(proxy):
     assert row["kind"] == "desktop.chat.attachment" and row["scanned"] is True
     assert row["sha256"] == "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03"
     assert "hello.txt" not in json.dumps(row)
+
+
+@pytest.mark.parametrize("host,path,body,model", [
+    ("contoso.openai.azure.com", "/openai/deployments/prod-gpt4o/chat/completions?api-version=2024-10-21",
+     {"messages": [{"role": "user", "content": "hi"}]}, None),
+    ("contoso.openai.azure.com", "/openai/v1/chat/completions",
+     {"model": "gpt-4o", "messages": [{"role": "user", "content": "hi"}]}, "gpt-4o"),
+])
+def test_azure_openai_row_has_provider_and_never_a_deployment_name_as_model(proxy, host, path, body, model):
+    _enable(proxy, apps={"azure_openai": True})
+    proxy.request(_Flow(host, path, json.dumps(body)))
+    (row,) = _rows(proxy)
+    assert row["app"] == "azure_openai" and row["provider"] == "azure_openai"
+    assert row.get("model") == model            # the body's field only
+    assert "prod-gpt4o" not in json.dumps(row)
+
+
+def test_azure_lookalike_is_never_inspected_even_when_the_app_is_on(proxy):
+    _enable(proxy, apps={"azure_openai": True})
+    for host in ("openai.azure.com.evil.com", "evilopenai.azure.com"):
+        flow = _Flow(host, "/openai/v1/chat/completions",
+                     json.dumps({"messages": [{"role": "user", "content": "a@x.co"}]}))
+        proxy.request(flow)
+        assert "a@x.co" in flow.request.get_text()
+    assert not proxy.ledger.exists()
+
+
+def test_azure_hosts_match_exactly_one_label_deep():
+    from byoai.integrations.shield_proxy import app_for_host
+
+    assert app_for_host("res.openai.azure.com") == "azure_openai"
+    assert app_for_host("res.services.ai.azure.com") == "azure_openai"
+    for deep in ("a.b.openai.azure.com", "x.res.cognitiveservices.azure.com", "a.b.services.ai.azure.com"):
+        assert app_for_host(deep) is None

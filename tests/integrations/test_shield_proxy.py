@@ -16,7 +16,7 @@ class _Req:
     def __init__(self, host, path, body):
         self.pretty_host = host
         self.path = path
-        self.path_components = tuple(p for p in path.split("/") if p)
+        self.path_components = tuple(p for p in path.split("?")[0].split("/") if p)  # no query, as mitmproxy
         self.pretty_url = f"https://{host}{path}"
         self._body = body
 

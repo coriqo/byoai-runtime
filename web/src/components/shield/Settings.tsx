@@ -35,7 +35,7 @@ const FILE_LABEL: Record<ShieldFileAction, string> = {
 const FILE_STRICT: ShieldFileAction[] = ['allow', 'warn', 'block']
 const DEFAULT_ACTIONS = { secret: 'block', pii: 'redact', flag: 'log' } as const
 // Apps only the desktop proxy sees, through their public API.
-const API_APPS = new Set(['github_copilot', 'mistral', 'deepseek', 'groq', 'openrouter', 'together', 'gemini_api'])
+const API_APPS = new Set(['github_copilot', 'mistral', 'deepseek', 'groq', 'openrouter', 'together', 'gemini_api', 'azure_openai'])
 
 export function Settings() {
   const qc = useQueryClient()
