@@ -124,6 +124,14 @@ Implemented in `src/byoai/integrations/shield_console.py` beside the rules
 it follows; `byoai.console.router` is the fleet-server side of the same
 contract.
 
+### Shield tool lifecycle (no setting)
+
+There is nothing to configure. The feed marks each tool row `requested`, `executed` or
+`result` (`tool_stages`). Rows from browser replies and from the desktop proxy (model
+replies and MCP `tools/call` on the wire) are always `requested` only; `allowed` appears only for calls
+the `coriqo-mcp` interposer allowed; `executed` and `result` stay false until a
+collector sees the tool answer, and a refused call never shows `allowed`. See the README section "Shield tool lifecycle".
+
 ### Shield policy `actions` and desktop app toggles
 
 `GET|POST /api/policy` on `byoai-shield` (and a managed policy from a server) carry an `actions` map. The global `mode` stays the master switch: `observe` logs every hit, and `redact` and `block` both use the table.
