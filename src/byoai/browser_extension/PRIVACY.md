@@ -37,6 +37,7 @@ Per message you send:
 | `kind` | `browser.chat.request` | what happened |
 | `app` | `chatgpt` | which app |
 | `chars` | `42` | message length only |
+| `model` | `gpt-4o` | (0.11.4) the model name, only when the page's own request states it as a top-level `model` value of plain id characters (letters, digits, `. _ : / -`, at most 100); otherwise left out. It is a name, never message text, and is recorded only after you consent. |
 | `wire` | `/backend-api/conversation` | truncated endpoint path |
 | `sent_at` | ISO timestamp | when |
 | `flags` | `["pii:emails"]` | names of the Shield rules the message matched, never the matched text |

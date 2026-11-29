@@ -89,7 +89,7 @@ A desktop `warn` has no user prompt (it behaves as redact, see the `shield_proxy
 | `observed` | required | `request_field`, `response_field` or `event_field` (the name was in the payload or in `AgentEvent.model`) |
 | `inferred` | absent (`provider` required) | absent. A host says who the provider is, never which model |
 
-Browser chat rows normally cannot carry a model: use `{"identification": "unknown"}`. A desktop row for a provider API (for example Mistral) may carry the model only when the request body had a `model` field and the adapter read it.
+A browser chat request row carries a model when the extension (0.11.4+) read a top-level `model` string from the page's own request body (it starts with a letter or digit and passes `[A-Za-z0-9._:/-]{1,100}`; longer names are left out, never cut); otherwise, and for every other browser row, use `{"identification": "unknown"}`. A desktop row for a provider API (for example Mistral) may carry the model only when the request body had a `model` field and the adapter read it.
 
 `agent` follows the same rule: with `identification: unknown` there is no `id` and no `name`, and `agent.name` is a label with no spaces, never free text. `detection.confidence` is never `confirmed` when the collector is `scanner` or the evidence is `unattested` or `inferred`.
 
