@@ -81,5 +81,11 @@ missing fields, non-object rows) gives `ok=False` with reasons.
   Its first `prev` cannot be checked without the earlier rows, so the caller
   should verify it together with the rows before it when it has them.
 - Without `expect_head`, a missing tail is not detected.
+- A browser that clears its extension storage starts a new chain at seq 0 with the genesis `prev`, and nothing in the
+  receipts marks the reset. Only the receiver can catch it: Coriqo keeps the latest head and seq it saw for each
+  browser key and verifies each new batch with `expect_head` and `expect_first_seq` set from that. A chain that
+  restarts at seq 0 after the receiver has seen a higher seq is a reset, and is reported as one.
+- When the local store reaches its cap, all stored receipts fold into one signed `gap` receipt. If the gap covers
+  seq 0 onward it carries the genesis `prev`; a later fold carries the hash of the last folded row.
 - The `browser_key_id` is 64 bits of the key hash. It names the key; the
   signature check against the pinned key is what binds a receipt to it.
