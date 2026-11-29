@@ -77,6 +77,9 @@
       "js": [
         "shield-iso.js",
         "consent.js",
+        "work-scope.js",
+        "shield-account-store.js",
+        "shield-nudge.js",
         "content-relay.js"
       ],
       "run_at": "document_start"

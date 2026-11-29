@@ -89,3 +89,32 @@ missing fields, non-object rows) gives `ok=False` with reasons.
   seq 0 onward it carries the genesis `prev`; a later fold carries the hash of the last folded row.
 - The `browser_key_id` is 64 bits of the key hash. It names the key; the
   signature check against the pinned key is what binds a receipt to it.
+
+## Account state in the upload
+
+When sharing is on, each upload also carries the latest account row per app (at most four): account kind (work,
+personal or unknown) and plan class, plus whether the app matched the work org and the probe result. It never contains
+an email address, a domain or an org id. These rows are current state, not a log: they are resent with each upload and
+never acknowledged, and a refused `accounts` part is held back for an hour without affecting counts or receipts.
+Turning sharing off, withdrawing consent, disconnecting or linking again stops them and clears the stored rows.
+
+## Checking receipts from a file
+
+`byoai-verify receipts` (the same command as `coriqo-verify receipts`) checks a JSON file of receipts: either a list of
+receipts, or an object with a `receipts` list. It runs `verify_receipts` with the key pinned.
+
+```
+byoai-verify receipts receipts.json --pub <64 hex characters> [--expect-first-seq N] [--expect-head HEX]
+```
+
+`--pub` is the browser's public key as 64 hex characters (the extension's `public_key_hex`); base64 is accepted too.
+It prints `OK: <n> receipts verify` and exits 0, or `FAIL: first failing seq <n> (row <i>): <reason>` and exits 1.
+A chain that does not verify, including bad receipt data, exits 1. A file that cannot be read, a bad key, bad usage and `--help` print a message and exit 2, because nothing was verified; the command never raises. Pass
+`--expect-first-seq` when the file does not start at seq 0, and `--expect-head` (the hash of the newest receipt) to catch
+a cut-off tail. Chain rules 1 to 6 above apply unchanged.
+
+## What the extension holds locally
+
+Receipts are kept in the extension's local storage (at most 500; a full store folds into one signed `gap` receipt) and
+upload with the daily counts only while *Share daily counts* is on. Turning capture off removes them and the next one
+starts a new chain at seq 0. Receipts made while sharing was off are folded into a single `gap` so none is uploaded.

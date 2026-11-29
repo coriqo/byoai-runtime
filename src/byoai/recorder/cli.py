@@ -4,6 +4,7 @@ Usage::
 
     coriqo-verify <ledger.db> [--pubkey B64] [--json]
     coriqo-verify receipt <file> --pubkey KEY [--json]
+    coriqo-verify receipts <file.json> --pub HEX [--expect-first-seq N] [--expect-head HEX]
 
 Exit code 0 means the record verified clean. Exit code 1 means the record
 cannot be relied upon and the reasons are printed. Exit code 2 means the input
@@ -513,8 +514,73 @@ def _bundle_main(argv: list[str]) -> int:
     return _EXIT_OK if report.ok else _EXIT_FAILED
 
 
+def _receipts_main(argv: list[str]) -> int:
+    """Check a JSON file of browser receipts. Prints ok or fail; exit 0 verified, 1 failed, 2 not readable or bad usage; never raises."""
+    try:
+        return _receipts_run(argv)
+    except SystemExit:  # usage error or --help: nothing was verified, so never 0
+        return _EXIT_UNREADABLE
+    except Exception as exc:  # noqa: BLE001 - fail closed, say why
+        print(f"FAIL: could not check the receipts ({type(exc).__name__})")
+        return _EXIT_FAILED
+
+
+def _receipts_run(argv: list[str]) -> int:
+    from byoai.recorder.receipts_verify import verify_receipts
+
+    ap = argparse.ArgumentParser(
+        prog="coriqo-verify receipts",
+        description="Check a browser's signed receipts offline.",
+    )
+    ap.add_argument("file", help="JSON file: a list of receipts, or an object with a 'receipts' list")
+    ap.add_argument("--pub", required=True, help="the browser's public key, 64 hex characters (or base64)")
+    ap.add_argument("--expect-first-seq", type=int, default=None, dest="first_seq",
+                    help="the seq the chain must start at (needed when it does not start at 0)")
+    ap.add_argument("--expect-head", default=None, dest="head",
+                    help="hash of the newest receipt, to catch a cut-off tail")
+    args = ap.parse_args(argv)
+    try:
+        with open(args.file, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError) as exc:
+        print(f"FAIL: cannot read {args.file}: {type(exc).__name__}")
+        return _EXIT_UNREADABLE
+    try:
+        from byoai.recorder.verify import _pubkey_b64
+
+        pinned = _pubkey_b64(args.pub)
+    except ValueError as exc:
+        print(f"FAIL: {exc}")
+        return _EXIT_UNREADABLE
+    if isinstance(data, dict) and "receipts" in data:
+        data = data["receipts"]
+    res = verify_receipts(
+        data, pinned_key=pinned, require_pinned=True,
+        expect_first_seq=args.first_seq, expect_head=args.head,
+    )
+    if res.ok:
+        print(f"OK: {res.count} receipts verify (head {res.head})")
+        return _EXIT_OK
+    import re
+
+    reason = res.reasons[0] if res.reasons else "unknown"
+    where = ""
+    m = re.match(r"row (\d+):", reason)
+    if m and isinstance(data, list) and int(m.group(1)) < len(data):
+        row = data[int(m.group(1))]
+        seq = row.get("seq") if isinstance(row, dict) else None
+        if type(seq) is int:
+            where = f"first failing seq {seq} (row {m.group(1)}): "
+    print(f"FAIL: {where}{reason}")
+    for extra in res.reasons[1:5]:
+        print(f"  also: {extra}")
+    return _EXIT_FAILED
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "receipts":
+        return _receipts_main(argv[1:])
     # A ledger file named "receipt" is still reachable as ./receipt.
     if argv and argv[0] == "receipt":
         return _receipt_main(argv[1:])

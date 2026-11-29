@@ -42,7 +42,8 @@ const isGranted = (value) => value?.version === CONSENT_VERSION
 let consentOn = false
 const hasConsent = async () => { await restore(); return consentOn }
 importScripts('extra-sites.js', 'shield-optional.js', 'shield-stats.js')
-importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js')
+importScripts('work-scope.js')
+importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js', 'shield-account-store.js')
 // The shipped ruleset is written for the page world (it sets window.__shieldRules). The worker reads
 // only each rule's name and tier from it, for the daily counts' "tier:rule" keys.
 globalThis.window = globalThis
@@ -51,6 +52,7 @@ delete globalThis.window
 const RULE_TIERS = globalThis.BrowserSync.tierMap(globalThis.__shieldRules)
 const STATS = globalThis.ShieldStats
 const EXTRA = globalThis.SHIELD_EXTRA_SITES
+const WORK = globalThis.SHIELD_WORK_SCOPE
 const EXTRA_STATUS_KEY = 'extra_sites_status'
 const TODAY_KEY = 'today'
 // app -> when Shield last saw chat traffic it does not recognise (the canary).
@@ -144,7 +146,9 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
     // Admin-added sites: only curated hosts survive, at most MAX_SITES.
     const extra_sites = EXTRA.cleanExtraSites(p?.extra_sites, globalThis.SHIELD_OPTIONAL_SITES)
     await chrome.storage.local.set({
-      [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites, at: Date.now() },
+      [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites,
+        work_domains: WORK.cleanDomains(p?.work_domains), work_tenant_ids: WORK.cleanTenantIds(p?.work_tenant_ids),
+        discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account), at: Date.now() },
     })
     syncExtraSites(extra_sites)
   } catch { /* unreachable: keep what was saved */ }
@@ -454,7 +458,27 @@ async function persist() {
   await store.set(data)
 }
 
+// Bumped whenever the account rows are cleared (link, share back on, consent change) so a read already in progress can't put them back.
+let accountEpoch = 0
+
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.type === 'account.row') {
+    // Only our own content scripts, only while capture is on; the row is re-validated and tied to the tab's site.
+    if (sender.id !== chrome.runtime.id || !sender.tab) { reply?.({ error: 'not allowed' }); return false }
+    const row = msg.row
+    const epoch = accountEpoch
+    restore().then(async () => {
+      if (!consentOn) { reply?.({ error: 'capture is off' }); return }
+      const AS = globalThis.ShieldAccountStore
+      const cur = (await chrome.storage.local.get(AS.KEY))[AS.KEY]
+      const next = AS.put(cur, row, sender.tab.url, Date.now())
+      if (!next) { reply?.({ error: 'bad row' }); return }
+      if (!consentOn || epoch !== accountEpoch) return // withdrawn, relinked or re-shared while reading
+      await chrome.storage.local.set({ [AS.KEY]: next })
+      reply?.({ ok: true })
+    }, () => reply?.({ error: 'failed' }))
+    return true
+  }
   if (msg?.type === 'agent.capture') {
     // First, for every row whatever its kind or shape: the message text
     // (hash_text) comes off, before anything is checked, counted, queued or
@@ -512,17 +536,18 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     // After restore(), so a late restore cannot overwrite the new choice with the old one.
     restore().then(() => {
       consentOn = msg.granted === true          // first, before any other await
+      accountEpoch++
       if (!consentOn) dropEverythingWaiting()
       const done = consentOn
         ? chrome.storage.local.set({ [CONSENT_KEY]: { version: CONSENT_VERSION, at: Date.now() } })
           .then(() => { getEndpoint().then((e) => refreshPolicy(e)) })
         : chrome.storage.local.remove([CONSENT_KEY, LAST_CAPTURE_KEY, TODAY_KEY, POLICY_KEY, HEALTH_KEY, STATS.KEY, STATS.LOG_KEY,
           // Unsent receipts go too: "turn it off" removes anything waiting to be sent. The next one starts a new chain.
-          globalThis.ShieldReceipts?.KEY, RECEIPT_KEY].filter(Boolean))
+          globalThis.ShieldReceipts?.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore?.KEY].filter(Boolean))
           .then(async () => {
             // A batch already built for upload holds receipts too; drop it, and what was learned about the last upload.
             const st = (await chrome.storage.local.get(BROWSER_STATE_KEY))[BROWSER_STATE_KEY]
-            if (st) await chrome.storage.local.set({ [BROWSER_STATE_KEY]: { ...st, inflight: null, receipts_acked: null, receipts_hold_until: null, receipts_rejected: null } })
+            if (st) await chrome.storage.local.set({ [BROWSER_STATE_KEY]: { ...st, inflight: null, receipts_acked: null, receipts_hold_until: null, receipts_rejected: null, accounts_hold_until: null } })
           })
           .then(() => syncExtraSites([])) // withdrawn: admin-added sites stop too
       return done
@@ -930,7 +955,7 @@ async function browserSyncTick({ force = false } = {}) {
   try {
     await restore()
     const S = globalThis.BrowserSync
-    const store = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY, BROWSER_STATE_KEY, STATS.KEY, globalThis.ShieldReceipts.KEY, RECEIPT_KEY])
+    const store = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY, BROWSER_STATE_KEY, STATS.KEY, globalThis.ShieldReceipts.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore.KEY])
     const device = store[BROWSER_DEVICE_KEY]
     if (!device?.base || !device?.device_id) return null
     const state = store[BROWSER_STATE_KEY] || {}
@@ -951,6 +976,7 @@ async function browserSyncTick({ force = false } = {}) {
       fetchImpl: fetch, sign: (bytes) => globalThis.BrowserKey.sign(bytes), subtle: crypto.subtle,
       device, state: { ...state, last_attempt_at: Date.now(), receipts_acked: store[RECEIPT_KEY] },
       receipts: { all: store[globalThis.ShieldReceipts.KEY], acked: store[RECEIPT_KEY], signedBytes: globalThis.ShieldReceipts.signedBytes }, localCounts: store[STATS.KEY], tiers: RULE_TIERS,
+      accountStore: store[globalThis.ShieldAccountStore.KEY], validateAccount: globalThis.ShieldAccountStore.validate,
       now: Date.now(), save,
     })
     // Toggled or disconnected while the request was out: that choice wins over this answer.
@@ -1001,7 +1027,9 @@ async function handleBrowserLink(msg) {
       const counts = (await chrome.storage.local.get(STATS.KEY))[STATS.KEY]
       // A new link starts a new receipt chain: nothing decided before it is sent, and Coriqo sees seq 0.
       await globalThis.ShieldReceipts.reset(receiptDeps())
-      await chrome.storage.local.remove([RECEIPT_KEY])
+      // A new link never sends the account rows read under the old one.
+      accountEpoch++
+      await chrome.storage.local.remove([RECEIPT_KEY, globalThis.ShieldAccountStore.KEY])
       await chrome.storage.local.set({
         [BROWSER_DEVICE_KEY]: { base, device_id: got.device_id, tenant: got.tenant_slug || String(msg.tenant || ''), public_key_hex: hex, at: Date.now() },
         [BROWSER_SHARE_KEY]: { on: msg.share === true }, // only a box the person saw ticked; the administrator's setting, if any, still wins
@@ -1020,6 +1048,9 @@ async function handleBrowserLink(msg) {
         // Turned back on: nothing from while it was off is sent, and a stop by the admin is asked again.
         const counts = (await chrome.storage.local.get(STATS.KEY))[STATS.KEY]
         const stopped = state.stopped === 'disconnected' ? 'disconnected' : null
+        // Account rows read while sharing was off are not sent either.
+        accountEpoch++
+        await chrome.storage.local.remove([globalThis.ShieldAccountStore.KEY])
         // Receipts made while sharing was off are folded into one gap, so none of them is sent and the chain continues.
         try {
           // A batch that was in flight may have been stored by Coriqo without the answer arriving: keep those rows unfolded.

@@ -53,6 +53,16 @@ from byoai.integrations.shield_extra_sites import (
     validate_extra_sites,
 )
 from byoai.integrations.shield_sync import SYNC_LEVELS, level_words, sync_level
+from byoai.integrations.shield_work_scope import (
+    clean_discovery_mode,
+    clean_on_personal_account,
+    clean_work_domains,
+    clean_work_tenant_ids,
+    validate_discovery_mode,
+    validate_on_personal_account,
+    validate_work_domains,
+    validate_work_tenant_ids,
+)
 from byoai.recorder.keys import load_or_create_device_key
 from byoai.recorder.merkle import MerkleTree, checkpoint_leaf_hash
 from byoai.shield_signatures import APP_PROVIDER, model_view
@@ -1345,6 +1355,14 @@ def default_policy() -> dict:
         # Curated AI sites an admin switched on (see shield_extra_sites):
         # none until someone adds one.
         "extra_sites": [],
+        # Set by an admin: domains and tenant ids that count as work, and
+        # whether unknown AI hosts are looked for (see shield_work_scope).
+        "work_domains": [],
+        "work_tenant_ids": [],
+        "discovery_mode": "proxy",
+        # {app: log|warn|block}: what the extension does when the account in
+        # use is a personal one. Today warn and block show a one-line note.
+        "on_personal_account": {},
     }
 
 
@@ -1354,6 +1372,10 @@ def merge_policy(disc: dict) -> dict:
     p["actions"] = clean_actions(disc.get("actions"))
     p["files"] = clean_files(disc.get("files"))
     p["extra_sites"] = clean_extra_sites(disc.get("extra_sites"))
+    p["work_domains"] = clean_work_domains(disc.get("work_domains"))
+    p["work_tenant_ids"] = clean_work_tenant_ids(disc.get("work_tenant_ids"))
+    p["discovery_mode"] = clean_discovery_mode(disc.get("discovery_mode"))
+    p["on_personal_account"] = clean_on_personal_account(disc.get("on_personal_account"))
     return p
 
 
@@ -1383,6 +1405,15 @@ def load_policy(cfg: ShieldConfig) -> dict:
             # Locked means the signed policy decides, and a policy that lists
             # none means none: the device's own list is not added to it.
             out[key] = clean_extra_sites(policy.get(key))
+        elif key == "work_domains":
+            out[key] = clean_work_domains(policy.get(key))
+        elif key == "work_tenant_ids":
+            out[key] = clean_work_tenant_ids(policy.get(key))
+        elif key == "on_personal_account":
+            out[key] = clean_on_personal_account(policy.get(key))
+        elif key == "discovery_mode" and "discovery_mode" in policy:
+            # A lock that names no value leaves the device's own setting alone, so it cannot switch discovery on.
+            out[key] = clean_discovery_mode(policy[key])
         elif key in policy:
             out[key] = policy[key]
     return out
@@ -1402,10 +1433,11 @@ def load_policy(cfg: ShieldConfig) -> dict:
 # The settings a managed policy is validated for (see _validate_managed_policy).
 # It is a reference list, not a gate: load_policy applies every key a signed
 # document names in ``locked``, and Coriqo's own list (shield_server.policy)
-# offers mode, apps, keep_text, retention_days and notice. ``actions`` and
-# ``files`` are not lockable yet.
+# offers mode, apps, keep_text, retention_days, notice, sync, extra_sites and the
+# three work-scope keys. ``actions`` and ``files`` are not lockable yet.
 MANAGED_LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice",
-                         "sync", "extra_sites")
+                         "sync", "extra_sites", "work_domains", "work_tenant_ids",
+                         "discovery_mode", "on_personal_account")
 
 
 def load_managed_policy(path: Path | None = None) -> dict | None:
@@ -1458,6 +1490,14 @@ def _validate_managed_policy(policy: dict) -> None:
             raise ValueError(f"{key} must be true or false")
     if "extra_sites" in policy:
         validate_extra_sites(policy["extra_sites"])
+    if "work_domains" in policy:
+        validate_work_domains(policy["work_domains"])
+    if "work_tenant_ids" in policy:
+        validate_work_tenant_ids(policy["work_tenant_ids"])
+    if "discovery_mode" in policy:
+        validate_discovery_mode(policy["discovery_mode"])
+    if "on_personal_account" in policy:
+        validate_on_personal_account(policy["on_personal_account"])
     if "sync" in policy and policy["sync"] not in SYNC_LEVELS:
         raise ValueError("sync must be " + ", ".join(SYNC_LEVELS[:-1])
                          + " or " + SYNC_LEVELS[-1])
@@ -1703,6 +1743,14 @@ def apply_policy_update(policy: dict, payload: dict) -> dict:
         new_sites = validate_extra_sites(payload["extra_sites"])
         removing_site = bool(removed_hosts(policy.get("extra_sites"), new_sites))
         out["extra_sites"] = new_sites
+    if "work_domains" in payload:
+        out["work_domains"] = validate_work_domains(payload["work_domains"])
+    if "work_tenant_ids" in payload:
+        out["work_tenant_ids"] = validate_work_tenant_ids(payload["work_tenant_ids"])
+    if "discovery_mode" in payload:
+        out["discovery_mode"] = validate_discovery_mode(payload["discovery_mode"])
+    if "on_personal_account" in payload:
+        out["on_personal_account"] = validate_on_personal_account(payload["on_personal_account"])
     for key in ("keep_text", "notice"):
         if key in payload:
             if not isinstance(payload[key], bool):
@@ -1948,7 +1996,7 @@ def _tool_stages(*, allowed: bool = False, executed: bool = False, result: bool 
             "reported": reported}
 
 
-def _summary(items, since: str, ctx: "_OutcomeCtx | None" = None) -> dict:
+def _summary(items, since: str, ctx: _OutcomeCtx | None = None) -> dict:
     """Exact figures for the rows dated ``since`` or later, over every row Shield
     holds (never one page): what the Trust screen's stat strip shows."""
     rows = [it for it in items if not since or (it.get("date") or "")[:10] >= since]
@@ -1977,7 +2025,7 @@ class _OutcomeCtx:
     """What the policy outcome of a feed row depends on: the local approval list (read once
     per request) and the app catalog. See ``shield_policy_outcome``."""
 
-    def __init__(self, cfg: "ShieldConfig") -> None:
+    def __init__(self, cfg: ShieldConfig) -> None:
         from byoai.integrations import shield_apps_view as av
         from byoai.integrations import shield_policy_outcome as po
         self.po, self.av = po, av
@@ -1998,7 +2046,7 @@ class _OutcomeCtx:
             uncovered_reason=it.get("_unmatched")), "approval": self.approval(tag)}
 
 
-def _public_item(it: dict, ctx: "_OutcomeCtx | None" = None) -> dict:
+def _public_item(it: dict, ctx: _OutcomeCtx | None = None) -> dict:
     """An item as the API serves it: private keys dropped, flag tiers in the
     contract vocabulary. Stored items and their seals keep the raw tiers.
     With ``ctx`` it also carries ``outcome`` (violation | no_violation_observed |
@@ -2612,13 +2660,13 @@ BROWSER_PAIR_PER_MINUTE = 5
 BROWSER_REJECTS_PER_MINUTE = 120
 
 
-def browser_pair_path(cfg: "ShieldConfig") -> Path:
+def browser_pair_path(cfg: ShieldConfig) -> Path:
     """The pairing record: the paired extension's origin and the sha256 of its
     secret (never the secret)."""
     return cfg.key_dir / "browser_pair.json"
 
 
-def browser_pair_record(cfg: "ShieldConfig") -> dict | None:
+def browser_pair_record(cfg: ShieldConfig) -> dict | None:
     """{origin, sha256} of the paired extension, or None when none is paired."""
     try:
         rec = json.loads(browser_pair_path(cfg).read_text())
@@ -2631,7 +2679,7 @@ def browser_pair_record(cfg: "ShieldConfig") -> dict | None:
     return rec
 
 
-def issue_browser_pair(cfg: "ShieldConfig", origin: str) -> str:
+def issue_browser_pair(cfg: ShieldConfig, origin: str) -> str:
     """Write a new secret for ``origin``; only the caller decides whether that's allowed."""
     import secrets
     secret = secrets.token_hex(32)
@@ -2641,7 +2689,7 @@ def issue_browser_pair(cfg: "ShieldConfig", origin: str) -> str:
     return secret
 
 
-def browser_pair_ok(cfg: "ShieldConfig", origin: object, presented: object) -> bool | None:
+def browser_pair_ok(cfg: ShieldConfig, origin: object, presented: object) -> bool | None:
     """None when no extension is paired; else whether this origin holds its secret."""
     import hmac
     rec = browser_pair_record(cfg)
@@ -2662,15 +2710,15 @@ def _extension_id(origin: str) -> str:
     return origin.split("://", 1)[1].rstrip("/") if "://" in origin else ""
 
 
-def browser_pending_path(cfg: "ShieldConfig") -> Path:
+def browser_pending_path(cfg: ShieldConfig) -> Path:
     return cfg.key_dir / "browser_pair_pending.json"
 
 
-def browser_approved_path(cfg: "ShieldConfig") -> Path:
+def browser_approved_path(cfg: ShieldConfig) -> Path:
     return cfg.key_dir / "browser_pair_approved.json"
 
 
-def _approved_origins(cfg: "ShieldConfig") -> list[str]:
+def _approved_origins(cfg: ShieldConfig) -> list[str]:
     try:
         got = json.loads(browser_approved_path(cfg).read_text())
     except (OSError, ValueError):
@@ -2679,7 +2727,7 @@ def _approved_origins(cfg: "ShieldConfig") -> list[str]:
         if isinstance(got, list) else []
 
 
-def browser_origin_trusted(cfg: "ShieldConfig", origin: str) -> bool:
+def browser_origin_trusted(cfg: ShieldConfig, origin: str) -> bool:
     """May this extension origin pair without asking: an official ID, one pinned
     by the admin in BYOAI_SHIELD_EXTENSION_IDS, or one the user approved."""
     import os
@@ -2697,7 +2745,7 @@ MAX_PENDING_BROWSERS = 10
 PENDING_BROWSER_TTL_S = 15 * 60
 
 
-def pending_browsers(cfg: "ShieldConfig", now: float | None = None) -> list[dict]:
+def pending_browsers(cfg: ShieldConfig, now: float | None = None) -> list[dict]:
     """Extensions waiting for approval and not expired, oldest first:
     [{origin, id, at, official}]. The origin (scheme included) is the identity;
     nothing the extension says about itself is shown."""
@@ -2720,13 +2768,13 @@ def pending_browsers(cfg: "ShieldConfig", now: float | None = None) -> list[dict
     return out
 
 
-def _write_pending(cfg: "ShieldConfig", entries: list[dict]) -> None:
+def _write_pending(cfg: ShieldConfig, entries: list[dict]) -> None:
     cfg.key_dir.mkdir(parents=True, exist_ok=True)
     atomic_write_private(browser_pending_path(cfg), json.dumps(
         [{"origin": e["origin"], "at": e["at"]} for e in entries]))
 
 
-def note_pending_browser(cfg: "ShieldConfig", origin: str, now: float | None = None) -> None:
+def note_pending_browser(cfg: ShieldConfig, origin: str, now: float | None = None) -> None:
     """Add an unknown extension to the waiting list. A listed origin keeps its entry
     (never overwritten by another); a full list drops its oldest entry."""
     now = time.time() if now is None else now
@@ -2737,7 +2785,7 @@ def note_pending_browser(cfg: "ShieldConfig", origin: str, now: float | None = N
     _write_pending(cfg, waiting[-MAX_PENDING_BROWSERS:])
 
 
-def clear_pending_browsers(cfg: "ShieldConfig") -> int:
+def clear_pending_browsers(cfg: ShieldConfig) -> int:
     """Empty the waiting list (`byoai-shield approve-browser --clear`). Returns how many."""
     n = len(pending_browsers(cfg))
     try:
@@ -2747,7 +2795,7 @@ def clear_pending_browsers(cfg: "ShieldConfig") -> int:
     return n
 
 
-def approve_browser(cfg: "ShieldConfig", origin: str) -> str | None:
+def approve_browser(cfg: ShieldConfig, origin: str) -> str | None:
     """The user's approval of one waiting extension, named by its full origin as
     listed (`byoai-shield approve-browser chrome-extension://<id>`), so a
     chrome-extension and a moz-extension with the same ID stay distinct. Only that
@@ -2764,7 +2812,7 @@ def approve_browser(cfg: "ShieldConfig", origin: str) -> str | None:
     return origin
 
 
-def unpair_browser(cfg: "ShieldConfig") -> bool:
+def unpair_browser(cfg: ShieldConfig) -> bool:
     """Forget the paired extension and the waiting list (the user's explicit action:
     `byoai-shield unpair-browser`). The next extension to pair becomes the paired one."""
     clear_pending_browsers(cfg)
@@ -2892,6 +2940,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 _PAYLOAD_HASH = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
 _MANDATE_VERDICTS = frozenset({"allowed", "flagged", "blocked", "pending_approval"})
 from byoai.integrations.shield_events import HMAC_RE as _NAME_HASH  # noqa: E402
+
 _RULES_VERSION = re.compile(r"[0-9a-f]{12}")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,48}")
 _CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
@@ -3637,7 +3686,7 @@ def default_paths(ledger: str | Path) -> ShieldConfig:
     )
 
 
-def run_approve_browser(argv: list[str], out=None, cfg: "ShieldConfig | None" = None) -> int:
+def run_approve_browser(argv: list[str], out=None, cfg: ShieldConfig | None = None) -> int:
     """CLI for approving a waiting browser extension. No origin lists and approves
     nothing; an origin must be given exactly as listed; --clear empties the list."""
     import argparse

@@ -145,12 +145,15 @@
       policy = v?.shield_policy ?? null
       settle(v?.consent)
       announce()
+      refreshNudge()
     })
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return
       if (changes.shield_policy) { policy = changes.shield_policy.newValue ?? null; tellPage() }
+      if (changes.shield_policy || changes.account_rows || changes.nudge_dismissed) refreshNudge()
       if (!changes.consent) return
       settle(changes.consent.newValue)
+      refreshNudge()
       announce() // so this tab's badge follows the choice without a reload
     })
   } catch { disable() }
@@ -978,6 +981,37 @@
       if (disabled || consented === false) return
       forward({ kind: 'browser.chat.request', app: location.host, chars: null, wire: 'input' })
     }, FETCH_WAIT_MS)
+  }
+
+  /*
+   * Approved-app nudge: one line in the same bar area when the policy asks for it and the account check
+   * says this app is a personal account. It never touches a message and sends nothing. Dismissing it
+   * hides it for this app until tomorrow (local day).
+   */
+  let nudgeCard = null
+  function refreshNudge() {
+    try {
+      const N = window.ShieldNudge
+      if (!N || disabled) return
+      chrome.storage.local.get(['shield_policy', 'account_rows', N.KEY, 'consent'], (v) => {
+        try {
+          void chrome.runtime.lastError
+          const today = N.dayOf(new Date())
+          const d = N.decide({ consented: consented === true, host: location.host, policy: v && v.shield_policy,
+            rows: v && v.account_rows, dismissed: v && v[N.KEY], today })
+          if (!d) { if (nudgeCard) { nudgeCard.row.remove(); nudgeCard = null } return }
+          if (nudgeCard) return
+          if (!barHost) onWarnHost()
+          const close = () => { try { card.row.remove(); nudgeCard = null; if (barBox && !barBox.children.length) { barHost.remove(); barHost = null; barBox = null } } catch { /* page gone */ } }
+          const card = buildCard({ role: 'status', tone: 'warn', title: d.text, actions: [{ label: 'Dismiss', fn: () => {
+            close()
+            try { chrome.storage.local.set({ [N.KEY]: N.dismiss(v && v[N.KEY], d.app, today) }) } catch { /* gone */ }
+          } }] })
+          nudgeCard = card
+          barBox.append(card.row)
+        } catch { /* the nudge is optional */ }
+      })
+    } catch { /* context gone */ }
   }
 
   document.addEventListener('keydown', onKey, true)

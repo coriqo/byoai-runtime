@@ -8,10 +8,11 @@ import pytest
 pytest.importorskip("mitmproxy")
 jsonschema = pytest.importorskip("jsonschema")
 
+from tests.integrations.test_shield_events import VALIDATOR  # noqa: E402
+from tests.integrations.test_shield_proxy import _Flow, _Resp  # noqa: E402
+
 from byoai.integrations.shield_events import adapt_row  # noqa: E402
 from byoai.integrations.shield_proxy import ShieldProxy  # noqa: E402
-from tests.integrations.test_shield_proxy import _Flow, _Resp  # noqa: E402
-from tests.integrations.test_shield_events import VALIDATOR  # noqa: E402
 
 MCP = "/api/organizations/o1/mcp/v2/bootstrap"
 

@@ -142,6 +142,59 @@ submit or ask: the tag, role, `aria-label`, `data-testid` and type, each cut to
 the permission the extension already has for the tab you opened the popup on, is
 not stored, and goes nowhere unless you paste it.
 
+## What the account check reads and sends
+
+On the four covered apps the extension can tell whether you are signed in with a work or a personal account. It runs
+in the page's isolated part, only after you agreed, and only on those sites. Depending on the check for that app, it
+reads one value: a field from a request the page makes to its own site (the same address, with your existing sign-in,
+never another site), or one attribute on the page, or only whether a cookie of a given name exists (never its value).
+Inside that one step it compares what it read with the work domains and organisation ids your administrator listed,
+then throws the raw values away.
+
+What is kept, and what can be sent, is only this per app: the kind (`work`, `personal` or `unknown`), the plan class
+(`enterprise`, `team`, `free`, `paid` or `unknown`), whether the app matched your organisation (yes or no), the name of
+the check, and whether that check has been confirmed against the live site. The email address, its domain, the
+organisation id and any cookie are never stored, logged or sent. `unknown` means the extension could not tell; it is
+never treated as personal.
+
+The shipped checks have not yet been confirmed against the live sites. Each is marked `verified: false`, and a row
+from one says so. Treat a row as a best-effort reading, not as proof of which account was used. Your administrator can
+add checks for internal tools in the signed policy; those use the same four possible sources.
+
+The rows stay in this browser. They are uploaded to Coriqo only from a browser you connected on its own, while *Share
+daily counts* is ticked, with each upload (the latest row per app, not a history).
+
+### Approved-app note
+
+If your administrator's policy asks for it (`on_personal_account` set to `warn` or `block` for an app) and the
+stored row for that app says `personal`, the extension shows one line in the same on-page bar: "This looks like a
+personal account; your organisation uses a work account for <app>." It never stops, changes or reads your message.
+Dismiss hides it for that app until the next day. `unknown` and `work` rows never show it. Nothing about the note is
+recorded or sent. `block` does not block anything yet; it shows the same note.
+
+## Receipts
+
+When the extension blocks a message, replaces details in it, or you answer its warning (send anyway or cancel), it
+writes a small signed record, a receipt. A receipt holds: the kind of decision, the app, the time, the names of the
+rules that matched, the tier, the message length in characters, a hash of the policy in force (or `default`), the
+extension version, the id of this browser's key, its position in a chain, the hash of the previous receipt and a
+signature. It never holds message text, replaced values, file names or addresses; the extension builds receipts from
+fixed fields and refuses any other. The format is in `docs/extension-receipts.md`.
+
+The signing key is this browser's own, made the first time it is needed; the private half cannot be read out. Receipts stay in `chrome.storage.local` (up to 500; when full, older ones fold into one signed gap record that
+says how many were folded). They leave the browser only in the same upload as the daily counts, under the same
+*Share daily counts* tick. A receipt shows that this browser recorded a decision; it does not show that nothing else
+was sent from another browser, app or device.
+
+## Consent and withdrawal
+
+- Nothing is checked, recorded, signed or read (including the account check) until you agree on the welcome page.
+- *Turn capture off* stops all of it and removes the stored receipts, the account rows, the counts, the log and the
+  saved policy, and drops any upload already prepared. Turning it on again starts a new receipt chain.
+- Unticking *Share daily counts* stops uploads of counts, receipts and account rows. Account rows read while it was off
+  are not sent later, and receipts made while it was off are folded into one gap record so none of them is sent.
+- Connecting to Coriqo again starts a new receipt chain and clears the stored account rows. Disconnecting stops uploads.
+
 ## What it changes
 
 On claude.ai and chatgpt.com (and chat.openai.com), when Shield's mode is
@@ -214,6 +267,9 @@ setting of Shield, off by default, not of this extension.
 | `chrome.storage.local` `last_capture` / `today` | one "last message noted" time per app, and today's message count | overwritten on each send; removed when you turn capture off |
 
 | `chrome.storage.local` `coriqo_browser_device` / `coriqo_browser_share` / `coriqo_browser_state` | only for a browser connected to Coriqo on its own: the Coriqo address, the device id Coriqo gave it, the workspace name and the public key; whether you share daily counts; and which counts Coriqo already acknowledged (the same numbers as `local_counts`), the batch waiting for an answer, and why sending stopped, if it did | until you connect again |
+| `chrome.storage.local` `account_rows` | the latest account check result for each of Claude, ChatGPT, Gemini and Copilot, at most four rows: the app, the kind (`work`, `personal` or `unknown`), the plan class (`enterprise`, `team`, `free`, `paid` or `unknown`), whether the app matched your organisation, the check's name and whether that check has been confirmed against the live site. No email address, domain, organisation id or cookie | until you turn capture off, share again or link again; replaced by the next check |
+| `chrome.storage.local` `local_receipts` | the signed receipts described under "Receipts" below, at most 500 | until you turn capture off or link again |
+| `chrome.storage.local` `nudge_dismissed` | for each app, the day you dismissed the personal-account note | pruned to today's date on the next dismissal |
 | IndexedDB `coriqo-browser-key` | only for a browser connected to Coriqo on its own: its Ed25519 key, created so that the private half cannot be read out, not even by the extension; only the service worker uses it, and web pages cannot reach it | until a new connection after this browser was removed from Coriqo |
 
 None of this contains message text. None of it leaves your computer, except the

@@ -52,7 +52,7 @@ def test_corpus_parity() -> None:
             "method": c.get("method"), "contentType": c.get("content_type"),
             "body": _raw_body(c), "responseHead": c.get("response_head")}})
     got = _node(jobs)
-    for p, c, g in zip(CORPUS, cases, got):
+    for p, c, g in zip(CORPUS, cases, got, strict=True):
         raw = _raw_body(c)
         want = detect_shape(
             c.get("method"), c.get("content_type"),
@@ -77,7 +77,7 @@ def test_edge_parity() -> None:
         (None, "application/json", "{}"),
     ]
     jobs = [{"fn": "detect", "arg": {"method": m, "contentType": c, "body": b}} for m, c, b in odd]
-    for g, (m, c, b) in zip(_node(jobs), odd):
+    for g, (m, c, b) in zip(_node(jobs), odd, strict=True):
         assert g == detect_shape(m, c, b.encode()), (m, c, b[:40])
 
 
@@ -98,7 +98,7 @@ def test_to_discovered_fixture() -> None:
     assert valid == fx["valid"]
     invalid = _node([{"fn": "disc", "arg": args(i["row"])} for i in fx["invalid"]])
     # "no text field" row only carries an extra key the builder never emits.
-    for i, g in zip(fx["invalid"], invalid):
+    for i, g in zip(fx["invalid"], invalid, strict=True):
         if "prompt" in i["row"]:
             assert g is not None and "prompt" not in g
         else:

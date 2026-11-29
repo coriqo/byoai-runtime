@@ -1,0 +1,27 @@
+Coriqo Shield checks what you send to AI chat apps before it leaves your browser. It never stores what you wrote.
+
+It works on Claude, ChatGPT, Gemini and Microsoft Copilot. When you press Enter, click send or attach a file, the extension checks the message and the file in the page, against rules that run on your computer:
+
+- Secrets stop the send. API keys and tokens, private keys and database passwords: the message stays in the box, a notice says what was found, and nothing goes to the AI.
+- Personal details are replaced on Claude and ChatGPT. Email addresses, phone numbers, card numbers, SSN-style numbers, IBANs and wallet addresses become labels such as [EMAIL_1] before the message leaves, so the AI can still help without seeing them.
+- On Gemini and Copilot the extension checks the message box when you send. It cannot rewrite the requests those sites make, so anything it cannot find or read is not checked, and the popup says so.
+- Or it asks first. An administrator can set any kind of match to show a bar with Send redacted, Send anyway or Cancel.
+- Files get a fingerprint. For each upload it notes the file's SHA-256, size and type, and checks text files up to 5 MB with the same rules. PDFs, images, Office files and larger files are noted as not scanned. The file itself is never kept.
+
+- Signed receipts. When the extension stops a message, replaces details or you answer its warning, it writes a small signed record with the app, the rule names and the message length. Never the message. Anyone with the browser's public key can check the records offline. They show what this browser recorded, not that nothing was sent another way.
+- Work or personal account. On Claude, ChatGPT, Gemini and Copilot the extension can note whether you appear to be signed in with a work or a personal account. It keeps only the kind and a plan class (free, paid, team or enterprise) for each app. It never keeps or sends your email address, its domain or an organisation id. These checks are best effort and have not yet been confirmed against every live site, so treat the result as a hint, not proof. If your administrator asks for it, a personal account on an app your organisation approves for work shows one line suggesting the work account. It never stops or changes your message, and you can dismiss it for the day.
+
+Works on its own, with nothing to install. The extension keeps text-free counts in this browser so the popup can show what it stopped and replaced. Optional extras:
+
+- The free, open-source Shield desktop app adds a sealed, tamper-evident record on your own computer (127.0.0.1) and covers apps outside the browser. On Claude and ChatGPT it also notes which tools the AI ran, never what they found.
+- Connect to a Coriqo workspace and, if you leave "Share daily counts" ticked, daily counts (messages checked, blocked or masked, per app) go to that workspace, together with the signed receipts and the account kind per app described above. Never your messages.
+
+What it cannot see: voice input, sites it does not cover, messages sent from another device or app, and page layouts it does not recognise (it says so in the popup instead of failing silently). It is a safety net for mistakes, not a guarantee against a determined user.
+
+- Asks before it starts. Nothing is checked or recorded until you agree on the welcome page.
+- No analytics. Message text never leaves your browser.
+- Checks that it is talking to your own desktop app and not another program on the same port.
+- Turn it off from the popup at any time; that also removes anything waiting to be sent.
+
+Privacy notice: https://github.com/coriqo/byoai-runtime/blob/main/src/byoai/browser_extension/PRIVACY.md
+Source: https://github.com/coriqo/byoai-runtime
