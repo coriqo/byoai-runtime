@@ -70,6 +70,8 @@ nav:
   - Recorder seal format: seal-format.md
   - Shield event envelope: shield-event-envelope.md
   - Shield signature files: shield-signatures.md
+  - Shield catalog submissions: shield-catalog-submissions.md
+  - Shield catalog candidates: shield-catalog-candidates.md
   - API Reference: reference/api.md
   - Configuration Reference: https://github.com/coriqo/byoai-runtime/blob/main/CONFIGURATION.md
   - Changelog: https://github.com/coriqo/byoai-runtime/blob/main/CHANGELOG.md

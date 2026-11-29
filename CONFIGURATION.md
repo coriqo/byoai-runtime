@@ -325,9 +325,14 @@ times with backoff. Step-by-step for Jamf and Intune: `docs/msp-zero-touch.md`.
 
 ### Shield base catalogs and `load_app_catalog`
 
-Two packaged base lists ship with the runtime: `shield_catalog_models.json` (model API
+Three packaged base lists ship with the runtime: `shield_catalog_models.json` (model API
 endpoints, read by `byoai.shield_signatures.load_catalog`) and `shield_catalog_apps.json`
-(AI application hosts) with its sidecar `shield_catalog_apps_meta.json`. No id or host is in both.
+(AI application hosts) with its sidecar `shield_catalog_apps_meta.json`, plus `shield_catalog_local.json`
+(MCP client config paths and local runtimes, read by `load_local_catalog`). No id or host is in two files.
+The Applications view names a model-API host (OpenAI, Anthropic, Gemini API, Azure OpenAI) from the
+models list when the app list has no entry, via `model_host_entry`; it reports `probable` at most and never a
+model. A host in no list stays "Unknown / unclassified" and is never added automatically. To propose an
+entry follow `docs/shield-catalog-submissions.md`; held hosts are in `docs/shield-catalog-candidates.md`.
 
 ```python
 from byoai.shield_signatures import load_app_catalog

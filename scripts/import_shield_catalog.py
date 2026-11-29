@@ -51,11 +51,16 @@ SEED_IDS = frozenset(
         "app.mistral.le-chat-web", "app.deepseek.chat-web", "app.huggingface.hub",
         "model.mistral.chat-completions",
         "model.deepseek.chat-completions", "model.huggingface.router-chat-completions",
+        "app.google.ai-studio-web", "app.google.vertex-ai-api-host", "app.openrouter.api-host",
+        "app.together.api-host", "app.xai.api-host",
+        "app.github.copilot-proxy",
     }
 )  # fmt: skip
 _SEED_CATEGORY = {
     "app.perplexity.web": "search", "app.perplexity.api-host": "search",
-    "app.huggingface.hub": "model_hub",
+    "app.huggingface.hub": "model_hub", "app.google.vertex-ai-api-host": "model_hub",
+    "app.openrouter.api-host": "model_hub", "app.together.api-host": "model_hub",
+    "app.xai.api-host": "model_hub", "app.github.copilot-proxy": "coding",
 }
 #: Seed apps that are general platforms with AI features, not AI-first.
 _SEED_AI_ENABLED = frozenset({"app.huggingface.hub"})  # fmt: skip

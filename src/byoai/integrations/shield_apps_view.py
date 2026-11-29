@@ -23,13 +23,17 @@ from typing import Any
 
 from byoai.integrations import shield_policy_outcome as po
 from byoai.integrations.shield_events import adapt_row
-from byoai.shield_signatures import AppCatalog, AppEntry, load_app_catalog
+from byoai.shield_signatures import AppCatalog, AppEntry, load_app_catalog, model_host_entry
 
 #: Weakest first. Unknown levels sort as weakest so they are never promoted.
 STRENGTH = ("unattested", "unobservable_payload", "inferred", "observed_requested",
             "observed", "verified")
 _MAX_BYTES = 8_000_000  # newest part of the ledger only
 _SLUG_DROP = re.compile(r"-(web|app|api|api-host|hub|chat)$")
+
+#: Entries that come from the model-endpoint list (not the app list); named by vendor.
+_MODEL_FILE_IDS = frozenset({"model.openai.api", "model.anthropic.messages",
+                             "model.google.generate-content", "model.azure-openai.chat"})
 
 _catalog: AppCatalog | None = None
 
@@ -50,6 +54,8 @@ def _rank(level: str) -> int:
 
 
 def _slug(entry: AppEntry) -> str:
+    if entry.id.startswith("model.") and entry.id in _MODEL_FILE_IDS:
+        return entry.id.split(".")[1]  # model.azure-openai.chat -> azure-openai
     return _SLUG_DROP.sub("", entry.id.rsplit(".", 1)[-1])
 
 
@@ -65,7 +71,9 @@ def classify(cat: AppCatalog, tag: str | None, host: str | None) -> AppEntry | N
         hits = [e for e in cat.entries if _slug(e) == want]
         if len(hits) == 1:
             return hits[0]
-    return None
+    # Last: the model-API list (OpenAI, Anthropic, Gemini API, Azure OpenAI hosts). The
+    # app catalog wins, and an unknown host or tag still falls through to None.
+    return model_host_entry(host, tag) if host else (model_host_entry(None, tag) if tag else None)
 
 
 def _read_rows(ledger: Path) -> list[dict]:
