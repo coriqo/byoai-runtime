@@ -14,7 +14,7 @@ import { FeedError, NewRows, usePagedFeed } from './paging'
 import type { PatchSearch } from './paging'
 import {
   Banner, DEFAULT_PAGE_SIZE, HashChip, NeedFilter, Pager, SectionHead, StatusSeal, WhenFilter, flagTagClass, humanize,
-  plural, ruleLabel, toolLabel, whenStart,
+  plural, ruleLabel, toolLabel, ToolStages, whenStart,
 } from './shared'
 import type { Item, Need, When } from './shared'
 
@@ -87,7 +87,8 @@ export function Trust({ verify, policy, search: url, patch, onOpen, goSettings, 
           <StatButton lead label="checked today" value={counts?.checked} on={need === 'all'} onClick={() => pick('all')} />
           <StatButton label="flagged" value={counts?.flagged} tone="warn" on={need === 'warn'} onClick={() => pick('warn')} />
           <StatButton label="high risk" value={counts?.high_risk} tone="bad" on={need === 'bad'} onClick={() => pick('bad')} />
-          <StatButton label="tool calls" value={counts?.mcp} on={need === 'mcp'} onClick={() => pick('mcp')} />
+          <StatButton label="tool requests" value={counts?.tool_requested ?? counts?.mcp} on={need === 'tools'} onClick={() => pick('tools')} />
+          <StatButton label="confirmed run" value={counts?.tool_executed} on={need === 'mcp'} onClick={() => pick('mcp')} />
           <StatButton label="in browser" value={counts?.browser} on={need === 'browser'} onClick={() => pick('browser')} />
         </div>
 
@@ -162,6 +163,7 @@ export function Row({ item, onOpen }: { item: Item; onOpen: () => void }) {
         <span className="what">{item.verb}</span>
         <span className="row-meta">
           {item.source === 'mcp' && <span className="tag info">Tool call</span>}
+          {item.tool_stages && <ToolStages stages={item.tool_stages} />}
           {item.source === 'browser' && <span className="tag info">In browser</span>}
           {item.status === 'blocked' && <span className="tag bad">Blocked on this Mac</span>}
           {n > 0 && <span className="tag ok">{n === 1 ? '1 detail replaced' : `${n} details replaced`}</span>}

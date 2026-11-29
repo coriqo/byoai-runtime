@@ -49,6 +49,11 @@ Pairing secret (0.11.1): so that only this extension can ask Shield for a finger
 
 Threat model: the hash and the text must never reach a web page or another browser extension; Shield tells them apart by the `Origin` the browser sets, which pages and extensions can't forge. A local process running as the same user is out of scope: it can already read `~/.byoai/shield/fingerprint.key` and the ledger, so nothing here tries to stop it (including one that takes Shield's port while Shield restarts).
 
+A tool named in a reply is recorded as **requested** by the model, not as run: the
+extension cannot see the app's servers execute anything. Shield labels these rows
+"Requested by the model; not confirmed run" and never shows an executed or result state
+for them. Only the tool name is kept, never its arguments or output.
+
 Per reply in which the AI ran tools (claude.ai and chatgpt.com), one more row:
 
 | Field | Example | Why |

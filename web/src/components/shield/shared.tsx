@@ -297,10 +297,10 @@ const TOOL_LABEL: Record<string, string> = {
 export const toolLabel = (name: string) =>
   TOOL_LABEL[name] ?? (name.startsWith('api_tool') || name.includes('connector') ? `Connector: ${humanize(name)}` : humanize(name))
 
-export type Need = 'all' | 'warn' | 'bad' | 'mcp' | 'browser'
+export type Need = 'all' | 'warn' | 'bad' | 'mcp' | 'tools' | 'browser'
 export const NEED_OPTIONS: readonly (readonly [Need, string])[] = [
   ['all', 'All'], ['warn', 'Flagged'], ['bad', 'Blocked or high risk'],
-  ['mcp', 'Tool calls'], ['browser', 'In browser'],
+  ['tools', 'Tool requests'], ['mcp', 'Governed calls'], ['browser', 'In browser'],
 ]
 
 export function NeedFilter({ value, onChange }: { value: Need; onChange: (n: Need) => void }) {
@@ -439,5 +439,22 @@ export function FileEvidence({ item }: { item: Item }) {
         <span key={fl.rule} className={`tag ${flagTagClass(fl.tier)}`}>{ruleLabel(fl.rule)}</span>
       ))}
     </span>
+  )
+}
+
+/** Requested, run, result: three separate facts. A request is what the model asked for. */
+export function ToolStages({ stages }: { stages: NonNullable<Item['tool_stages']> }) {
+  return (
+    <>
+      <span className="tag info" title="Requested by the model; not confirmed run">Requested</span>
+      {stages.executed
+        ? <span className="tag ok" title="Run through Coriqo's governed MCP interposer on this Mac">Executed</span>
+        : stages.allowed
+          ? <span className="tag ok" title="Allowed by the mandate and forwarded; whether it ran is not confirmed">Allowed; run not confirmed</span>
+          : <span className="tag" title="Requested by the model; not confirmed run">Not confirmed run</span>}
+      {stages.result
+        ? <span className="tag ok">Result seen</span>
+        : <span className="tag warn">No result seen</span>}
+    </>
   )
 }
