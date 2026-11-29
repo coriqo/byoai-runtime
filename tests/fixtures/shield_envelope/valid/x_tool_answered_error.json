@@ -1,0 +1,21 @@
+{
+  "ai_event_type": "ai.tool.result",
+  "call_id": "0123456789ab",
+  "child_status": "no_answer",
+  "collector": "mcp_interposer",
+  "envelope_version": 1,
+  "evidence_level": "observed",
+  "identity": {
+    "client_name": "coriqo-mcp"
+  },
+  "kind": "tool.answered",
+  "outcome": "failed",
+  "policy_action": "none",
+  "response_chars": 0,
+  "response_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "tool": {
+    "call_id": "0123456789ab",
+    "name": "read_file",
+    "status": "result"
+  }
+}

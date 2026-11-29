@@ -33,6 +33,8 @@
             "tool.call",
             "tool.result",
             "tool.error",
+            "tool.answered",
+            "tool.reported",
             "tool_use",
             "tool_result",
             "mandate_verdict"
@@ -336,6 +338,47 @@
             "mandate_verdict",
             "error_type",
             "identity"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "tool.answered",
+              "tool.reported"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "propertyNames": {
+          "enum": [
+            "kind",
+            "envelope_version",
+            "ai_event_type",
+            "evidence_level",
+            "collector",
+            "policy_action",
+            "outcome",
+            "app",
+            "model",
+            "tool",
+            "agent",
+            "detection",
+            "wall_clock",
+            "call_id",
+            "chars",
+            "identity",
+            "child_status",
+            "response_chars",
+            "response_sha256",
+            "reported_by"
           ]
         }
       }
@@ -1326,6 +1369,192 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "tool.answered"
+          },
+          "child_status": {
+            "enum": [
+              "ok",
+              "tool_error"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "child_status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "ai_event_type": {
+            "const": "ai.tool.executed"
+          },
+          "collector": {
+            "const": "governed_tool"
+          },
+          "evidence_level": {
+            "const": "verified"
+          },
+          "tool": {
+            "properties": {
+              "execution_source": {
+                "const": "mcp_child_answer"
+              }
+            },
+            "required": [
+              "execution_source"
+            ]
+          }
+        },
+        "required": [
+          "tool",
+          "child_status",
+          "response_chars",
+          "response_sha256"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "tool.answered"
+          },
+          "child_status": {
+            "enum": [
+              "rpc_error",
+              "no_answer"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "child_status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "ai_event_type": {
+            "const": "ai.tool.result"
+          },
+          "collector": {
+            "const": "mcp_interposer"
+          },
+          "evidence_level": {
+            "const": "observed"
+          },
+          "outcome": {
+            "const": "failed"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "tool.answered"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "child_status",
+          "call_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "tool.reported"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "ai_event_type": {
+            "const": "ai.tool.executed"
+          },
+          "collector": {
+            "const": "governed_tool"
+          },
+          "evidence_level": {
+            "const": "observed"
+          },
+          "reported_by": {
+            "const": "app"
+          },
+          "tool": {
+            "properties": {
+              "execution_source": {
+                "const": "instrumented_telemetry"
+              }
+            },
+            "required": [
+              "execution_source"
+            ]
+          }
+        },
+        "required": [
+          "tool",
+          "reported_by",
+          "call_id"
+        ]
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {
+            "required": [
+              "child_status"
+            ]
+          },
+          {
+            "required": [
+              "response_chars"
+            ]
+          },
+          {
+            "required": [
+              "response_sha256"
+            ]
+          }
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "tool.answered"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "reported_by"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "tool.reported"
+          }
+        }
+      }
     }
   ],
   "$defs": {
@@ -1467,7 +1696,8 @@
         "execution_source": {
           "enum": [
             "governed_tool",
-            "instrumented_telemetry"
+            "instrumented_telemetry",
+            "mcp_child_answer"
           ],
           "description": "Required for executed; the only sources that can support it."
         },
@@ -1804,6 +2034,28 @@
           "type": "string",
           "maxLength": 200,
           "description": "The admin opt-in (keep_text) redacted preview inspect_text may add to a desktop row; at most 200 characters."
+        },
+        "child_status": {
+          "enum": [
+            "ok",
+            "tool_error",
+            "rpc_error",
+            "no_answer"
+          ]
+        },
+        "response_chars": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 99999999
+        },
+        "response_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "reported_by": {
+          "enum": [
+            "app"
+          ]
         }
       }
     }

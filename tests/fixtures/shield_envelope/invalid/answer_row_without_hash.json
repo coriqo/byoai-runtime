@@ -1,0 +1,21 @@
+{
+  "ai_event_type": "ai.tool.executed",
+  "call_id": "0123456789ab",
+  "child_status": "ok",
+  "collector": "governed_tool",
+  "envelope_version": 1,
+  "evidence_level": "verified",
+  "identity": {
+    "client_name": "coriqo-mcp"
+  },
+  "kind": "tool.answered",
+  "outcome": "answered",
+  "policy_action": "none",
+  "response_chars": 42,
+  "tool": {
+    "call_id": "0123456789ab",
+    "execution_source": "mcp_child_answer",
+    "name": "read_file",
+    "status": "executed"
+  }
+}

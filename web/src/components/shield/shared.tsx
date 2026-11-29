@@ -487,17 +487,29 @@ export function FileEvidence({ item }: { item: Item }) {
 }
 
 /** Requested, run, result: three separate facts. A request is what the model asked for. */
-export function ToolStages({ stages }: { stages: NonNullable<Item['tool_stages']> }) {
+export function ToolStages({ stages, childStatus }: { stages: NonNullable<Item['tool_stages']>; childStatus?: string | null }) {
+  if (stages.reported && !stages.executed) {
+    return (
+      <>
+        <span className="tag info" title="The app told Shield this tool ran. Shield did not see it run">Reported by the app</span>
+        <span className="tag" title="Self-reported by the app, not confirmed by a collector Shield controls">Not confirmed by Shield</span>
+      </>
+    )
+  }
   return (
     <>
       <span className="tag info" title="Requested by the model; not confirmed run">Requested</span>
       {stages.executed
-        ? <span className="tag ok" title="Run through Coriqo's governed MCP interposer on this Mac">Executed</span>
-        : stages.allowed
+        ? <span className="tag ok" title="Shield saw the MCP server answer this call through Coriqo's interposer on this Mac">Ran (observed by Shield)</span>
+        : childStatus === 'no_answer'
+          ? <span className="tag warn" title="Allowed and forwarded, but the MCP server never answered">Allowed; server gave no answer</span>
+          : childStatus === 'rpc_error'
+            ? <span className="tag warn" title="The MCP server answered with a protocol error">Allowed; server returned an error</span>
+            : stages.allowed
           ? <span className="tag ok" title="Allowed by the mandate and forwarded; whether it ran is not confirmed">Allowed; run not confirmed</span>
           : <span className="tag" title="Requested by the model; not confirmed run">Not confirmed run</span>}
       {stages.result
-        ? <span className="tag ok">Result seen</span>
+        ? <span className="tag ok">Result received</span>
         : <span className="tag warn">No result seen</span>}
     </>
   )

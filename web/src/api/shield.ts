@@ -61,7 +61,9 @@ export const ShieldItem = z.object({
   tool: z.string().nullish(),
   /** How far a tool call got, from the kind of row a collector wrote. `requested` is
    * what a model asked for; only the governed interposer can raise `executed`/`result`. */
-  tool_stages: z.object({ requested: z.boolean(), allowed: z.boolean().optional(), executed: z.boolean(), result: z.boolean() }).nullish(),
+  tool_stages: z.object({ requested: z.boolean(), allowed: z.boolean().optional(), executed: z.boolean(), result: z.boolean(), reported: z.boolean().optional() }).nullish(),
+  /** What the interposer saw the child server do: ok | tool_error | rpc_error | no_answer. */
+  child_status: z.string().nullish(),
   identity: z.record(z.unknown()).nullish(),
   usage: z.record(z.unknown()).nullish(),
   latency_ms: z.number().nullish(),
@@ -122,6 +124,7 @@ export const ShieldFeed = z.object({
     browser: z.number().int().nonnegative(),
     tool_requested: z.number().int().nonnegative().optional(),
     tool_executed: z.number().int().nonnegative().optional(),
+    tool_reported: z.number().int().nonnegative().optional(),
     tool_result: z.number().int().nonnegative().optional(),
     tool_no_result: z.number().int().nonnegative().optional(),
   }).optional(),

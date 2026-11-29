@@ -54,7 +54,7 @@ Threat model: the hash and the text must never reach a web page or another brows
 A tool named in a reply is recorded as **requested** by the model, not as run: the
 extension cannot see the app's servers execute anything. Shield labels these rows
 "Requested by the model; not confirmed run" and never shows an executed or result state
-for them. Only the tool name is kept, never its arguments or output.
+for them. Only the tool name is kept, never its arguments or output. The extension never marks a tool as having run: execution is recorded only by Shield's own MCP interposer on this Mac (the tool name, a call id, and the size and hash of the server's answer, never its text) or reported by an app through Shield's local instrumentation hook, and the page labels those differently.
 
 Per reply in which the AI ran tools (claude.ai and chatgpt.com), one more row:
 

@@ -129,8 +129,13 @@ contract.
 There is nothing to configure. The feed marks each tool row `requested`, `executed` or
 `result` (`tool_stages`). Rows from browser replies and from the desktop proxy (model
 replies and MCP `tools/call` on the wire) are always `requested` only; `allowed` appears only for calls
-the `coriqo-mcp` interposer allowed; `executed` and `result` stay false until a
-collector sees the tool answer, and a refused call never shows `allowed`. See the README section "Shield tool lifecycle".
+the `coriqo-mcp` interposer allowed; `executed` and `result` are raised only by the interposer's
+`tool.answered` row, written after the child MCP server answered (only the tool name, call id,
+status and the answer's size and hash are kept), and a refused call never shows `allowed`.
+`reported` is set by a `tool.reported` row from the instrumentation hook
+(`byoai.integrations.shield_instrument.report_tool_executed`, local-only, writes to the Shield
+ledger, no setting but `BYOAI_SHIELD_LEDGER` to point it elsewhere) and is shown as "Reported by
+the app", never as a confirmed run. See the README section "Shield tool lifecycle".
 
 ### Shield policy `actions` and desktop app toggles
 
