@@ -31,6 +31,22 @@ function mount(search = {}, patch = vi.fn()) {
 beforeEach(() => { calls.length = 0; reply = q => feedOf(60, q, { summary }) })
 afterEach(() => { cleanup(); vi.useRealTimers() })
 
+describe('Trust filters and the pinned anchor', () => {
+  it('drops the anchor when the date filter changes, so All time shows rows', async () => {
+    // The server hides everything newer than the anchor; a row that does not match the
+    // new filter as the anchor leaves nothing, like the stale pin the owner hit.
+    reply = q => (q.anchor && q.since === '' ? feedOf(0, q, { summary }) : feedOf(25, q, { summary }))
+    const m = mount()
+    await screen.findByText('Sent message 0')
+    await waitFor(() => expect(calls.some(c => c.anchor === 'i0')).toBe(true))
+    m.rerender({ when: 'all' })
+    await screen.findByText('Sent message 0')
+    expect(screen.queryByText('No events match these filters.')).toBeNull()
+    const last = calls.filter(c => c.since === '').at(-1)
+    expect(last?.anchor).toBeUndefined()
+  })
+})
+
 describe('Trust server paging', () => {
   it('asks the server for the page, today by default, with exact counts', async () => {
     mount({ page: 2 })

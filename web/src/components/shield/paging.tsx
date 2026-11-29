@@ -23,7 +23,12 @@ export function usePagedFeed({ scope, page, size, query, patch }: {
 }) {
   // Pinned to the newest row on first load: rows that arrive later do not push
   // this page's rows down, they are offered as "N new".
-  const [anchor, setAnchor] = useState<string | undefined>()
+  // It belongs to the filters it was pinned under: a row that is the newest overall
+  // may not match a new filter, so a changed filter starts over without an anchor.
+  const filterKey = JSON.stringify([scope, query.need, query.since, query.q, query.sealed, query.focus])
+  const [pinned, setPinned] = useState<{ id?: string; key: string }>({ key: filterKey })
+  const anchor = pinned.key === filterKey ? pinned.id : undefined
+  const setAnchor = useCallback((id: string | undefined) => setPinned({ id, key: filterKey }), [filterKey])
   const feed = useQuery({
     queryKey: ['shield-feed', scope, { page, size, anchor, ...query }],
     queryFn: () => fetchFeedPage({ ...query, limit: size, offset: (page - 1) * size, anchor }),
@@ -39,7 +44,7 @@ export function usePagedFeed({ scope, page, size, query, patch }: {
   useEffect(() => {
     // Not from placeholder data: after "Show them" that is still the old newest row.
     if (!anchor && !feed.isPlaceholderData && data?.newest_id) setAnchor(data.newest_id)
-  }, [anchor, feed.isPlaceholderData, data?.newest_id])
+  }, [anchor, setAnchor, feed.isPlaceholderData, data?.newest_id])
 
   // A page past the end (an old link, or a filter that shrank the list) lands on the last page.
   useEffect(() => {
