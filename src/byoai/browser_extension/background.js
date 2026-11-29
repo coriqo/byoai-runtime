@@ -148,7 +148,7 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
     await chrome.storage.local.set({
       [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites,
         work_domains: WORK.cleanDomains(p?.work_domains), work_tenant_ids: WORK.cleanTenantIds(p?.work_tenant_ids),
-        discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), at: Date.now() },
+        discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account), at: Date.now() },
     })
     syncExtraSites(extra_sites)
   } catch { /* unreachable: keep what was saved */ }

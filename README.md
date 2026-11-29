@@ -169,7 +169,7 @@ the rest may change in a minor release, with the change listed in the
   - the seal format and its verification ([docs/seal-format.md](docs/seal-format.md));
   - the ledger and checkpoint ingest wire format the recorder ships to Coriqo;
   - the `coriqo-verify` commands and their exit codes (0 verified, 1 failed,
-    2 unreadable input or bad usage);
+    2 unreadable input or bad usage, which includes `receipts --help`);
   - the versioned mandate file format.
 - **Provisional.** The pipeline runtime and stages, providers, framework
   integrations, the Shield and Shield server, the MCP interposer, the console
@@ -1211,6 +1211,9 @@ pip install "byoai-runtime[recorder]"
 BYOAI_RECORDER_ENABLED=1 byoai-cache
 coriqo-verify ~/.byoai/recorder/ledger.db   # check it offline, anytime
 ```
+
+`byoai-verify receipts receipts.json --pub <hex>` (same command as `coriqo-verify receipts`) checks the signed
+receipts a browser extension made, offline; see [docs/extension-receipts.md](docs/extension-receipts.md).
 
 `coriqo-verify` re-derives every hash from the stored ledger rather than
 trusting what's on disk, so it catches a tampered row, a deleted one, or a

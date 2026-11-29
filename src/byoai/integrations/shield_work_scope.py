@@ -1,4 +1,5 @@
-"""Work-scope policy keys: ``work_domains``, ``work_tenant_ids``, ``discovery_mode``.
+"""Work-scope policy keys: ``work_domains``, ``work_tenant_ids``, ``discovery_mode``,
+``on_personal_account``.
 
 An admin names the domains and tenant ids that count as work, and whether
 discovery of unknown AI hosts is on. The same rules are applied by the
@@ -13,6 +14,8 @@ from typing import Any
 
 MAX_ITEMS = 1000
 DISCOVERY_MODES = ("off", "proxy", "broad")
+PERSONAL_APPS = ("claude", "chatgpt", "gemini", "copilot")
+PERSONAL_ACTIONS = ("log", "warn", "block")
 _LABEL = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _TENANT = re.compile(r"^[a-z0-9._:-]{1,128}$")
 
@@ -83,3 +86,21 @@ def clean_work_tenant_ids(raw: Any) -> list[str]:
 
 def clean_discovery_mode(raw: Any) -> str:
     return raw if raw in DISCOVERY_MODES else "proxy"
+
+
+def validate_on_personal_account(raw: Any) -> dict[str, str]:
+    """``{app: log|warn|block}`` for the apps the account check covers."""
+    if not isinstance(raw, dict):
+        raise ValueError("on_personal_account must map app names to an action")
+    for app, action in raw.items():
+        if app not in PERSONAL_APPS:
+            raise ValueError("on_personal_account apps must be " + ", ".join(PERSONAL_APPS))
+        if action not in PERSONAL_ACTIONS:
+            raise ValueError("on_personal_account actions must be " + ", ".join(PERSONAL_ACTIONS))
+    return dict(raw)
+
+
+def clean_on_personal_account(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {a: v for a, v in raw.items() if a in PERSONAL_APPS and v in PERSONAL_ACTIONS}

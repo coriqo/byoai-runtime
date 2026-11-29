@@ -48,8 +48,8 @@ from pathlib import Path
 from typing import Any
 
 from byoai.integrations.shield_work_scope import (
-    clean_discovery_mode, clean_work_domains, clean_work_tenant_ids,
-    validate_discovery_mode, validate_work_domains, validate_work_tenant_ids,
+    clean_discovery_mode, clean_on_personal_account, clean_work_domains, clean_work_tenant_ids,
+    validate_discovery_mode, validate_on_personal_account, validate_work_domains, validate_work_tenant_ids,
 )
 from byoai.integrations.shield_extra_sites import (
     clean_extra_sites,
@@ -1354,6 +1354,9 @@ def default_policy() -> dict:
         "work_domains": [],
         "work_tenant_ids": [],
         "discovery_mode": "proxy",
+        # {app: log|warn|block}: what the extension does when the account in
+        # use is a personal one. Today warn and block show a one-line note.
+        "on_personal_account": {},
     }
 
 
@@ -1366,6 +1369,7 @@ def merge_policy(disc: dict) -> dict:
     p["work_domains"] = clean_work_domains(disc.get("work_domains"))
     p["work_tenant_ids"] = clean_work_tenant_ids(disc.get("work_tenant_ids"))
     p["discovery_mode"] = clean_discovery_mode(disc.get("discovery_mode"))
+    p["on_personal_account"] = clean_on_personal_account(disc.get("on_personal_account"))
     return p
 
 
@@ -1399,6 +1403,8 @@ def load_policy(cfg: ShieldConfig) -> dict:
             out[key] = clean_work_domains(policy.get(key))
         elif key == "work_tenant_ids":
             out[key] = clean_work_tenant_ids(policy.get(key))
+        elif key == "on_personal_account":
+            out[key] = clean_on_personal_account(policy.get(key))
         elif key == "discovery_mode" and "discovery_mode" in policy:
             # A lock that names no value leaves the device's own setting alone, so it cannot switch discovery on.
             out[key] = clean_discovery_mode(policy[key])
@@ -1425,7 +1431,7 @@ def load_policy(cfg: ShieldConfig) -> dict:
 # three work-scope keys. ``actions`` and ``files`` are not lockable yet.
 MANAGED_LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice",
                          "sync", "extra_sites", "work_domains", "work_tenant_ids",
-                         "discovery_mode")
+                         "discovery_mode", "on_personal_account")
 
 
 def load_managed_policy(path: Path | None = None) -> dict | None:
@@ -1484,6 +1490,8 @@ def _validate_managed_policy(policy: dict) -> None:
         validate_work_tenant_ids(policy["work_tenant_ids"])
     if "discovery_mode" in policy:
         validate_discovery_mode(policy["discovery_mode"])
+    if "on_personal_account" in policy:
+        validate_on_personal_account(policy["on_personal_account"])
     if "sync" in policy and policy["sync"] not in SYNC_LEVELS:
         raise ValueError("sync must be " + ", ".join(SYNC_LEVELS[:-1])
                          + " or " + SYNC_LEVELS[-1])
@@ -1735,6 +1743,8 @@ def apply_policy_update(policy: dict, payload: dict) -> dict:
         out["work_tenant_ids"] = validate_work_tenant_ids(payload["work_tenant_ids"])
     if "discovery_mode" in payload:
         out["discovery_mode"] = validate_discovery_mode(payload["discovery_mode"])
+    if "on_personal_account" in payload:
+        out["on_personal_account"] = validate_on_personal_account(payload["on_personal_account"])
     for key in ("keep_text", "notice"):
         if key in payload:
             if not isinstance(payload[key], bool):
