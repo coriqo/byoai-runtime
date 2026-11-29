@@ -5,6 +5,7 @@
  */
 import { useEffect, useRef } from 'react'
 import { Banner, FileEvidence, HashChip, Icon, ReceiptButton, flagTagClass, ruleLabel, tierLabel, tierTagClass, toolLabel, useFocusTrap } from './shared'
+import { ToolStages } from './shared'
 import type { Item } from './shared'
 
 const VERDICT: Record<Item['tier'], string> = {
@@ -81,6 +82,19 @@ export function Sheet({ item, onClose, onOpenTimeline }: {
               ))}
             </ul>
           )}
+        </>)}
+
+        {item.tool_stages && (<>
+          <h3 className="label">Tool lifecycle</h3>
+          <p><ToolStages stages={item.tool_stages} /></p>
+          <p className="muted">
+            {item.tool_stages.executed
+              ? 'The governed interposer on this Mac ran this call.'
+              : item.tool_stages.allowed
+                ? 'The governed interposer allowed this call. Whether the tool ran is not confirmed.'
+                : 'Requested by the model; not confirmed run. A tool named in a reply is not proof the action happened.'}
+            {item.tool_stages.result ? '' : ' No result has been seen for it.'}
+          </p>
         </>)}
 
         {(item.tools?.length ?? 0) > 0 && (<>

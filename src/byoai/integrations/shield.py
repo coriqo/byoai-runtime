@@ -1894,7 +1894,7 @@ def _stat_sig(path) -> tuple:
 
 FEED_PAGE_DEFAULT = 60   # rows served when a caller sends no ``limit``
 FEED_PAGE_MAX = 200      # hard ceiling per request; the reply echoes what it served
-FEED_NEEDS = ("all", "warn", "bad", "mcp", "browser")
+FEED_NEEDS = ("all", "warn", "bad", "mcp", "browser", "tools")
 
 
 def _qs_int(qs: dict, key: str, default: int, lo: int, hi: int | None = None) -> int:
@@ -1913,6 +1913,8 @@ def _need_ok(it: dict, need: str) -> bool:
         return it.get("tier") == need
     if need in ("mcp", "browser"):
         return it.get("source") == need
+    if need == "tools":
+        return bool(it.get("tool_stages"))
     return True
 
 
@@ -1926,6 +1928,22 @@ def _search_ok(it: dict, q: str) -> bool:
     return q in hay
 
 
+def _stage(it: dict, name: str) -> bool:
+    stages = it.get("tool_stages")
+    return isinstance(stages, dict) and stages.get(name) is True
+
+
+def _tool_stages(*, allowed: bool = False) -> dict:
+    """Where a tool call got to. ``requested`` is always true on a row that has
+    one: a model asking for a tool, or a call reaching the interposer. Only the
+    kind of ledger row a collector wrote can raise ``allowed``; no field a page
+    or reply row carries can. ``executed`` and ``result`` stay false until a
+    collector records the child server's own answer: the interposer's
+    ``tool.result`` row is written when it decides, before the call runs, so it
+    proves "allowed", not "ran"."""
+    return {"requested": True, "allowed": allowed, "executed": False, "result": False}
+
+
 def _summary(items, since: str) -> dict:
     """Exact figures for the rows dated ``since`` or later, over every row Shield
     holds (never one page): what the Trust screen's stat strip shows."""
@@ -1934,6 +1952,12 @@ def _summary(items, since: str) -> dict:
             "flagged": sum(it["tier"] == "warn" for it in rows),
             "high_risk": sum(it["tier"] == "bad" for it in rows),
             "mcp": sum(it.get("source") == "mcp" for it in rows),
+            # The tool lifecycle, counted apart: requested is not executed is not result.
+            "tool_requested": sum(_stage(it, "requested") for it in rows),
+            "tool_executed": sum(_stage(it, "executed") for it in rows),
+            "tool_result": sum(_stage(it, "result") for it in rows),
+            "tool_no_result": sum(_stage(it, "requested") and not _stage(it, "result")
+                                  for it in rows),
             "browser": sum(it.get("source") == "browser" for it in rows)}
 
 
@@ -2136,7 +2160,12 @@ class Feed:
                       chars=chars, redactions=r.get("redactions"),
                       model=model_view(r.get("provider"), r.get("model"), app=app))
         elif kind == "desktop.chat.response":
-            self._attach_reply(r)
+            if r.get("mcp") is True:
+                self._add_mcp_requests(r)
+            else:
+                self._attach_reply(r)
+                self._attach_tools(r, APP_LABEL.get(r.get("app") or "claude", r.get("app") or "claude"),
+                                   "desktop")
         elif kind in BROWSER_KINDS:
             app = r.get("app") or "claude"
             label = APP_LABEL.get(app, app)
@@ -2199,7 +2228,12 @@ class Feed:
             self._absorb_file(r, "desktop", date, ts)
         elif kind == "tool.call":
             ident = r.get("identity") or {}
-            tool = r.get("tool") or "execute"
+            raw_tool = r.get("tool")
+            tool = (raw_tool if isinstance(raw_tool, str) and _TOOL_NAME.fullmatch(raw_tool)
+                    else "unnamed tool")
+            cid = r.get("call_id")
+            if cid and any(it.get("call_id") == cid for it in self.items):
+                return  # a replayed call row is not a second call
             legacy = r.get("input_preview")
             legacy = legacy if isinstance(legacy, str) else None
             flags_box = (_flags_from_row(r) if legacy is None
@@ -2215,6 +2249,7 @@ class Feed:
                       flags_box=flags_box, text_hmac=r.get("text_hmac"),
                       chars=chars)
             self.items[0]["call_id"] = r.get("call_id")
+            self.items[0]["tool_stages"] = _tool_stages()
             self.items[0]["_seal_payload"].update(_tool_join_keys(r))
         elif kind in ("tool.result", "tool.error"):
             # Seal on completion, so the seal binds the outcome too (and a
@@ -2222,7 +2257,8 @@ class Feed:
             self.close_seal(r.get("tool"), r.get("identity") or {},
                             r.get("usage") or {}, r.get("latency_ms"),
                             call_id=r.get("call_id"),
-                            status="failed" if kind == "tool.error" else "answered")
+                            status="failed" if kind == "tool.error" else "answered",
+                            ran=kind == "tool.result")
 
     def _absorb_file(self, r: dict, source: str, date: str, ts: str) -> None:
         """A file that went (or was stopped) on its way to an AI app. Only rows
@@ -2263,7 +2299,7 @@ class Feed:
             "seal": "", "usage": {}, "latency_ms": None,
             "verdict": verdict, "chars": chars,
             "redactions": _as_list(redactions), "reply": None,
-            "tools": [], "sources": None,
+            "tools": [], "sources": None, "tool_stages": None,
             "model": model or model_view(),
         }
         if file:
@@ -2293,7 +2329,7 @@ class Feed:
 
     def close_seal(self, tool: str | None, ident: dict, usage: dict,
                    latency_ms, *, call_id: str | None = None,
-                   status: str = "answered") -> None:
+                   status: str = "answered", ran: bool = False) -> None:
         """Reseal the matching running tool interaction once its result lands,
         so the seal binds the full interaction outcome, not the request only.
 
@@ -2307,6 +2343,8 @@ class Feed:
             match = next((it for it in running if it.get("call_id") == call_id),
                          None)
         else:
+            if not (isinstance(tool, str) and _TOOL_NAME.fullmatch(tool)):
+                tool = "unnamed tool"
             match = next((it for it in reversed(running)
                           if it["tool"] == tool
                           and (it["identity"] or {}).get("user_id")
@@ -2314,6 +2352,9 @@ class Feed:
         if match is None:
             return
         match["status"] = status
+        # The interposer's result row means it allowed the call; an error row
+        # (a refusal or a failure) never raises it.
+        match["tool_stages"] = _tool_stages(allowed=ran)
         match["response_stream"] = tool == "execute_stream"
         match["usage"] = usage or {}
         match["latency_ms"] = latency_ms
@@ -2323,7 +2364,7 @@ class Feed:
         match["seal"] = self.seals.stamp(payload)
         match["_pending"] = False
 
-    def _attach_tools(self, r: dict, label: str) -> None:
+    def _attach_tools(self, r: dict, label: str, source: str = "browser") -> None:
         """The tools an AI app ran for a browser reply land on the message it
         answers, and are sealed with it: a new seal over the message's payload
         plus the tool names and source count. The send id matches them, since
@@ -2335,16 +2376,32 @@ class Feed:
             return
         send_id = r.get("send_id")
         for it in self.items:                     # newest first
-            if it["source"] != "browser" or not it["surface"].startswith(label):
+            if it["source"] != source or not it["surface"].startswith(label):
                 continue
             if send_id and it.get("_send_id") != send_id:
                 continue
             it["tools"] = list(dict.fromkeys([*it["tools"], *tools]))
+            it["tool_stages"] = _tool_stages()  # a reply naming a tool: requested, nothing more
             if isinstance(r.get("sources"), int):
                 it["sources"] = (it["sources"] or 0) + r["sources"]
             it["seal"] = self.seals.stamp({**it["_seal_payload"], "tools": it["tools"],
                                            "sources": it["sources"]})
             break
+
+    def _add_mcp_requests(self, r: dict) -> None:
+        """tools/call requests the proxy saw on the wire: one row, requested and
+        nothing more. No result is ever inferred from the wire."""
+        names = [t for t in r.get("tools") or [] if isinstance(t, str) and _TOOL_NAME.fullmatch(t)]
+        if not names:
+            return
+        ts = (r.get("wall_clock") or "")[11:19]
+        date = (r.get("wall_clock") or "")[:10]
+        shown = ", ".join(dict.fromkeys(names))
+        self._add(source="mcp", surface=f"{r.get('target') or 'MCP server'} · desktop", ts=ts,
+                  verb=f"Tool requested: {shown}", date=date, flags_box=[])
+        self.items[0]["tool"] = names[0]
+        self.items[0]["tools"] = list(dict.fromkeys(names))
+        self.items[0]["tool_stages"] = _tool_stages()
 
     def _attach_reply(self, r: dict) -> None:
         """Reply-side rule hits land on the latest desktop message from the
