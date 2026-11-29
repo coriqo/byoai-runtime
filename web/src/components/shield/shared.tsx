@@ -341,6 +341,22 @@ export function modelLabel(it: Pick<Item, 'model'>): string {
   return provider ? `Provider only: ${provider}` : 'Not identified'
 }
 
+/** Tool rows and findings have no model of their own; a chat message does. */
+export const hasModel = (it: Pick<Item, 'source' | 'tool' | 'tool_stages'>) =>
+  it.source !== 'mcp' && !it.tool && !it.tool_stages
+
+const MODEL_NOTE = 'Not identified means the traffic did not show the model. It does not mean no model was used.'
+
+/** A small, quiet chip with the model label; nothing for rows with no model concept. */
+export function ModelChip({ item }: { item: Pick<Item, 'source' | 'tool' | 'tool_stages' | 'model'> }) {
+  if (!hasModel(item)) return null
+  const label = modelLabel(item)
+  return (
+    <span className="tag model-chip" data-testid="model"
+      title={label === 'Not identified' ? MODEL_NOTE : undefined}>{label}</span>
+  )
+}
+
 export type Need = 'all' | 'warn' | 'bad' | 'mcp' | 'tools' | 'browser'
 export const NEED_OPTIONS: readonly (readonly [Need, string])[] = [
   ['all', 'All'], ['warn', 'Flagged'], ['bad', 'Blocked or high risk'],
