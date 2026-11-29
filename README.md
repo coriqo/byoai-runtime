@@ -301,13 +301,34 @@ tool (Anthropic `tool_use`, OpenAI function/tool calls, Gemini `functionCall`, o
 `tools/call` seen on the wire); the browser extension and the desktop proxy only ever
 record this, as a name, never arguments or results, and the UI labels it "Requested by
 the model; not confirmed run". **Allowed** is what the `coriqo-mcp` interposer's result row proves (it writes it
-when it decides, before the call runs); **Executed** and **Result** stay off until a
-collector records the tool's own answer, which no collector does yet. A request with no result
-row stays listed as "No result seen". The feed's `tool_stages` is set from the kind of
-ledger row a collector wrote, never from a field a page or reply row sends. The Trust
-stat strip counts *tool requests* and *confirmed run* separately; `GET /api/feed?need=tools`
+when it decides, before the call runs). **Ran (observed by Shield)** and **Result received**
+come from one place only: when the child MCP server answers an allowed `tools/call`, the
+interposer writes a `tool.answered` row holding the tool name, the call id, `child_status`
+(`ok`, `tool_error`, `rpc_error` or `no_answer`) and the answer's size in characters and
+SHA-256, never arguments or result text. `ok` and `tool_error` (the tool ran and reported
+its own failure) raise both stages; `rpc_error` and `no_answer` (the server errored, died,
+or the upstream was unreachable) leave the call listed as allowed with no result and mark
+it failed. A call that is simply never answered stays "Allowed; run not confirmed" and
+"No result seen". The feed's `tool_stages` is set from the kind of ledger row a collector
+wrote, never from a field a page or reply row sends, and an answer row only counts when it
+names a call the feed already holds as allowed.
+
+Agents that call tools outside MCP can report them with the instrumentation hook:
+
+```python
+from byoai.integrations.shield_instrument import report_tool_executed
+report_tool_executed("lookup_order", app="my-agent")        # ran, result received
+report_tool_executed("lookup_order", ok=False, app="my-agent")  # ran and failed
+```
+
+It appends a `tool.reported` row (tool name, call id, outcome and optional app name; there is
+no parameter for arguments or results) to the local ledger (`~/.byoai/shield/captures.jsonl`,
+or `ledger=`), and refuses unless that directory is owned by you and not writable by others.
+Shield shows these as **Reported by the app**, never as confirmed; they never move the
+*confirmed run* count and are counted apart as `tool_reported`. The Trust stat strip counts
+*tool requests* and *confirmed run* (observed by Shield only) separately; `GET /api/feed?need=tools`
 lists rows that carry a tool, and `summary` adds `tool_requested`, `tool_executed`,
-`tool_result` and `tool_no_result`.
+`tool_reported`, `tool_result` and `tool_no_result`.
 
 ### `coriqo-mcp` — check an MCP server's tool calls against a mandate
 

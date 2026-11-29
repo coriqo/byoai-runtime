@@ -1,0 +1,20 @@
+{
+  "ai_event_type": "ai.tool.executed",
+  "call_id": "rep-0123456789ab",
+  "collector": "governed_tool",
+  "envelope_version": 1,
+  "evidence_level": "observed",
+  "identity": {
+    "client_name": "my-agent"
+  },
+  "kind": "tool.reported",
+  "outcome": "answered",
+  "policy_action": "none",
+  "reported_by": "app",
+  "tool": {
+    "call_id": "rep-0123456789ab",
+    "execution_source": "instrumented_telemetry",
+    "name": "lookup_order",
+    "status": "executed"
+  }
+}

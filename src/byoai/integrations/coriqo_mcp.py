@@ -215,6 +215,46 @@ def _is_response(msg: Any) -> bool:
     return isinstance(msg, dict) and "method" not in msg and "id" in msg
 
 
+def _is_answer(msg: Any) -> bool:
+    """A response that says something: a ``result`` object or an ``error`` member.
+    A bare ``{"id": 1}`` answers nothing and is never taken as the child's answer."""
+    return (_is_response(msg)
+            and ("error" in msg or isinstance(msg.get("result"), dict)))
+
+
+def _take_answer(calls: dict[str, tuple[str, str]], msg: Any) -> tuple[str, str] | None:
+    """Pop the allowed call that ``msg`` answers, or None."""
+    if not calls or not _is_answer(msg):
+        return None
+    return calls.pop(_id_key(msg.get("id")), None)
+
+
+def _register(calls: dict[str, tuple[str, str]], other: dict[str, int],
+              fresh: dict[str, list[tuple[str, str]]], msg: Any, forwarded: bool) -> None:
+    """Remember what was just forwarded, by JSON-RPC id. An answer is credited to a
+    call only when no other request in flight shares its id: a response that could
+    be the answer to a ``ping`` or ``tools/list`` is not evidence the tool ran. On
+    a clash the call stops being tracked and stays "allowed, no result"."""
+    if not forwarded or not isinstance(msg, dict) or "id" not in msg or "method" not in msg:
+        return
+    key = _id_key(msg["id"])
+    if key in calls or key in other or len(fresh.get(key, ())) > 1:
+        calls.pop(key, None)
+        other[key] = other.get(key, 0) + 1
+    elif fresh.get(key):
+        calls[key] = fresh[key][0]
+    else:
+        other[key] = 1
+
+
+def _settle_other(other: dict[str, int], msg: Any) -> None:
+    key = _id_key(msg.get("id"))
+    if key in other:
+        other[key] -= 1
+        if other[key] <= 0:
+            del other[key]
+
+
 def parse_error(message: str = "Parse error") -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": message}}
 
@@ -247,6 +287,8 @@ class Interposer:
         self._lock = threading.Lock()
         #: Set when ``--shield-dir`` is on; ``None`` leaves every call as before.
         self.receipts: Any = None
+        #: Call id of the row :meth:`decide_call` just wrote (None: nothing written).
+        self.last_call_id: str | None = None
 
     def run_id(self, session: str | None = None) -> str:
         return f"mcp-session-{session}" if session else self._default_run
@@ -362,9 +404,18 @@ class Interposer:
             arguments_sha256=digest,
             pin=self._pin_check(tool, inventory, settled),
         )
+        self.last_call_id = None
         if self.receipts is not None:
-            self.receipts.note(run_id, tool, digest, decision.verdict)
+            self.last_call_id = self.receipts.note(run_id, tool, digest, decision.verdict)
         return decision
+
+    def note_answer(self, call: tuple[str, str], answer: Any = None) -> None:
+        """The child server answered (``answer``) or did not (``None``) the allowed
+        call ``call`` = ``(call_id, tool)`` that :meth:`gate_request` tracked.
+        The tool name and call id come from our own record of the call, never from
+        the answer."""
+        if self.receipts is not None:
+            self.receipts.note_answer(call[0], call[1], answer)
 
     def gate_request(
         self,
@@ -373,8 +424,13 @@ class Interposer:
         session: str | None = None,
         inventory: ToolInventory | None = None,
         settled: bool = True,
+        track: dict[str, list[tuple[str, str]]] | None = None,
     ) -> tuple[bool, dict[str, Any] | None]:
         """``(forward, reply)`` for one message from the host.
+
+        ``track``, when given, collects ``id -> [(call_id, tool)]`` for each
+        allowed ``tools/call`` request that has an id, so the transport can match
+        the child's answer to it (see :meth:`note_answer`).
 
         ``forward`` False means the message stops here. ``reply`` is the
         response to send back to the host instead (``None`` for a refused
@@ -408,6 +464,9 @@ class Interposer:
             return self._invalid_params(msg)
         decision = self.decide_call(msg, session=session, inventory=inventory, settled=settled)
         if decision.allowed:
+            if track is not None and "id" in msg and self.last_call_id:
+                track.setdefault(_id_key(msg["id"]), []).append(
+                    (self.last_call_id, params["name"]))
             return True, None
         if "id" not in msg:
             return False, None
@@ -503,6 +562,10 @@ class _StdioSession:
         self._own: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
         self._write_server: Callable[[bytes], None] | None = None
         self._unsettled: set[str] = set()
+        #: Allowed tools/call requests sent to the child and not answered yet.
+        self._calls: dict[str, tuple[str, str]] = {}
+        #: Ids of other forwarded requests still waiting for their answer.
+        self._other: dict[str, int] = {}
 
     def attach_server(self, write_server: Callable[[bytes], None]) -> None:
         """Let the runtime send its own requests to the server."""
@@ -510,6 +573,10 @@ class _StdioSession:
         self.inventory.bind(self._request)
 
     def close(self) -> None:
+        # Calls that were allowed and never answered: say so, once.
+        for call in self._calls.values():
+            self.interposer.note_answer(call, None)
+        self._calls.clear()
         self.inventory.close()
         for future in self._own.values():
             if not future.done():
@@ -576,11 +643,14 @@ class _StdioSession:
                 if self.interposer.pins_active():
                     self.inventory.request_refresh()
             name = _call_name(msg)
+            fresh: dict[str, list[tuple[str, str]]] = {}
             go, reply = self.interposer.gate_request(
                 msg,
                 inventory=self.inventory,
                 settled=name is None or name not in self._unsettled,
+                track=fresh,
             )
+            _register(self._calls, self._other, fresh, msg, go)
             if reply is not None:
                 replies.append(reply)
             if not go:
@@ -602,7 +672,8 @@ class _StdioSession:
 
     def from_server(self, line: bytes) -> bytes:
         """Bytes to write to the host for one line from the server."""
-        if not self._lists and not self._own and not self.interposer.pins_active():
+        if (not self._lists and not self._own and not self._calls and not self._other
+                and not self.interposer.pins_active()):
             return line
         try:
             parsed = parse_message(line)
@@ -630,7 +701,12 @@ class _StdioSession:
                 continue
             key = _id_key(msg.get("id"))
             pending = self._lists.get(key, 0)
+            _settle_other(self._other, msg)
             if not pending:
+                # Not a tools/list answer: maybe the child's answer to an allowed call.
+                answered = _take_answer(self._calls, msg)
+                if answered is not None:
+                    self.interposer.note_answer(answered, msg)
                 continue
             if pending == 1:
                 del self._lists[key]
@@ -1303,6 +1379,10 @@ class HttpInterposer:
         unsettled: set[str] = set()
         gated_body = bool(body)
         batch = False
+        #: Allowed tools/call requests in this request, by JSON-RPC id, until the
+        #: upstream answers them.
+        track: dict[str, tuple[str, str]] = {}
+        other_ids: dict[str, int] = {}
         # Any request that carries a body is read and gated, whatever its
         # method: a server that also accepts JSON-RPC on another verb must not
         # get an ungated tools/call through this side.
@@ -1328,12 +1408,15 @@ class HttpInterposer:
             kept: list[Any] = []
             for msg in parsed if batch else [parsed]:
                 name = _call_name(msg)
+                fresh: dict[str, list[tuple[str, str]]] = {}
                 go, reply = self.interposer.gate_request(
                     msg,
                     session=session,
                     inventory=inventory,
                     settled=name is None or name not in unsettled,
+                    track=fresh,
                 )
+                _register(track, other_ids, fresh, msg, go)
                 if reply is not None:
                     replies.append(reply)
                 if not go:
@@ -1369,6 +1452,10 @@ class HttpInterposer:
                     inv.mark_changed()
                 if not _is_response(msg):
                     continue
+                if track and _id_key(msg.get("id")) not in list_ids:
+                    answered = _take_answer(track, msg)
+                    if answered is not None:
+                        self.interposer.note_answer(answered, msg)
                 # On a request with a body, only the answers to its own
                 # tools/list requests; on a GET stream (no request of ours to
                 # match), any answer shaped like one.
@@ -1396,6 +1483,7 @@ class HttpInterposer:
             response = await self._client.send(request, stream=True)
         except Exception as exc:  # noqa: BLE001
             log.warning("coriqo-mcp: upstream %s did not answer: %s", self._origin, exc)
+            self._unanswered(track)
             await _send_json(
                 send, 502, {"jsonrpc": "2.0", "id": None,
                             "error": {"code": -32000, "message": "Upstream MCP server unreachable"}}
@@ -1458,7 +1546,14 @@ class HttpInterposer:
                 out_headers.append((b"content-type", b"application/json"))
             await _send_raw(send, status, out_headers, data)
         finally:
+            self._unanswered(track)
             await response.aclose()
+
+    def _unanswered(self, track: dict[str, tuple[str, str]]) -> None:
+        """Allowed calls the upstream never answered: recorded as such, once."""
+        for call in track.values():
+            self.interposer.note_answer(call, None)
+        track.clear()
 
 
 def _answer_to(data: bytes, rid: str, *, sse: bool) -> dict[str, Any] | None:

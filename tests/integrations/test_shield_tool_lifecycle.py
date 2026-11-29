@@ -7,7 +7,8 @@ import json
 
 from byoai.integrations.shield import Feed, ShieldConfig, clean_browser_row, feed_page
 
-NO_RUN = {"requested": True, "allowed": False, "executed": False, "result": False}
+NO_RUN = {"requested": True, "allowed": False, "executed": False, "result": False,
+          "reported": False}
 
 
 def feed_of(tmp_path, rows):

@@ -89,6 +89,9 @@ export function Trust({ verify, policy, search: url, patch, onOpen, goSettings, 
           <StatButton label="high risk" value={counts?.high_risk} tone="bad" on={need === 'bad'} onClick={() => pick('bad')} />
           <StatButton label="tool requests" value={counts?.tool_requested ?? counts?.mcp} on={need === 'tools'} onClick={() => pick('tools')} />
           <StatButton label="confirmed run" value={counts?.tool_executed} on={need === 'mcp'} onClick={() => pick('mcp')} />
+          {(counts?.tool_reported ?? 0) > 0 && (
+            <StatButton label="reported by the app" value={counts?.tool_reported} on={false} onClick={() => pick('tools')} />
+          )}
           <StatButton label="in browser" value={counts?.browser} on={need === 'browser'} onClick={() => pick('browser')} />
         </div>
 
@@ -163,7 +166,7 @@ export function Row({ item, onOpen }: { item: Item; onOpen: () => void }) {
         <span className="what">{item.verb}</span>
         <span className="row-meta">
           {item.source === 'mcp' && <span className="tag info">Tool call</span>}
-          {item.tool_stages && <ToolStages stages={item.tool_stages} />}
+          {item.tool_stages && <ToolStages stages={item.tool_stages} childStatus={item.child_status} />}
           {item.source === 'browser' && <span className="tag info">In browser</span>}
           {item.status === 'blocked' && <span className="tag bad">Blocked on this Mac</span>}
           {n > 0 && <span className="tag ok">{n === 1 ? '1 detail replaced' : `${n} details replaced`}</span>}

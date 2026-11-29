@@ -1933,15 +1933,19 @@ def _stage(it: dict, name: str) -> bool:
     return isinstance(stages, dict) and stages.get(name) is True
 
 
-def _tool_stages(*, allowed: bool = False) -> dict:
+def _tool_stages(*, allowed: bool = False, executed: bool = False, result: bool = False,
+                 reported: bool = False) -> dict:
     """Where a tool call got to. ``requested`` is always true on a row that has
     one: a model asking for a tool, or a call reaching the interposer. Only the
     kind of ledger row a collector wrote can raise ``allowed``; no field a page
-    or reply row carries can. ``executed`` and ``result`` stay false until a
-    collector records the child server's own answer: the interposer's
-    ``tool.result`` row is written when it decides, before the call runs, so it
-    proves "allowed", not "ran"."""
-    return {"requested": True, "allowed": allowed, "executed": False, "result": False}
+    or reply row carries can. ``executed`` and ``result`` are raised only by the
+    interposer's ``tool.answered`` row, written after the child MCP server really
+    answered: the ``tool.result`` row is written when it decides, before the call
+    runs, so it proves "allowed", not "ran". ``reported`` is the separate, weaker
+    claim of an agent framework that called the instrumentation hook
+    (``shield_instrument``): "reported by the app", never "confirmed"."""
+    return {"requested": True, "allowed": allowed, "executed": executed, "result": result,
+            "reported": reported}
 
 
 def _summary(items, since: str, ctx: "_OutcomeCtx | None" = None) -> dict:
@@ -1959,10 +1963,13 @@ def _summary(items, since: str, ctx: "_OutcomeCtx | None" = None) -> dict:
             "mcp": sum(it.get("source") == "mcp" for it in rows),
             # The tool lifecycle, counted apart: requested is not executed is not result.
             "tool_requested": sum(_stage(it, "requested") for it in rows),
+            # Confirmed runs: the interposer saw the child server answer. App-reported
+            # runs are counted apart and never added in.
             "tool_executed": sum(_stage(it, "executed") for it in rows),
+            "tool_reported": sum(_stage(it, "reported") for it in rows),
             "tool_result": sum(_stage(it, "result") for it in rows),
             "tool_no_result": sum(_stage(it, "requested") and not _stage(it, "result")
-                                  for it in rows),
+                                  and not _stage(it, "reported") for it in rows),
             "browser": sum(it.get("source") == "browser" for it in rows)}
 
 
@@ -2325,6 +2332,68 @@ class Feed:
                             call_id=r.get("call_id"),
                             status="failed" if kind == "tool.error" else "answered",
                             ran=kind == "tool.result")
+        elif kind == "tool.answered":
+            self._absorb_answer(r)
+        elif kind == "tool.reported":
+            self._absorb_report(r, ts, date)
+
+    def _absorb_answer(self, r: dict) -> None:
+        """The interposer saw the child server answer (or not) an allowed call.
+        The only way a call reaches ``executed`` or ``result``. It must name a call
+        this feed already holds as allowed; a row that names nothing, an unknown
+        call, a refused call or an answer already recorded changes nothing."""
+        cid, status = r.get("call_id"), r.get("child_status")
+        chars, digest = r.get("response_chars"), r.get("response_sha256")
+        if not (isinstance(cid, str) and _CALL_ID.fullmatch(cid)
+                and status in ("ok", "tool_error", "rpc_error", "no_answer")
+                and isinstance(chars, int) and not isinstance(chars, bool)
+                and 0 <= chars <= 99999999
+                and isinstance(digest, str) and _SHA256.fullmatch(digest)):
+            return
+        match = next((it for it in self.items if it["source"] == "mcp"
+                      and it.get("call_id") == cid and not it.get("_reported")), None)
+        if match is None or not _stage(match, "allowed") or match.get("child_status"):
+            return
+        if r.get("tool") != match["tool"]:
+            return  # the answer names another tool than the call it claims to answer
+        ran = status in ("ok", "tool_error")
+        match["child_status"] = status
+        match["tool_stages"] = _tool_stages(allowed=True, executed=ran, result=ran)
+        if status != "ok":
+            match["status"] = "failed"
+        match["tier"] = _tier(match)
+        payload = {**match["_seal_payload"], "status": match["status"],
+                   "usage": match["usage"], "child_status": status,
+                   "response_chars": chars, "response_sha256": digest}
+        match["_seal_payload"] = payload
+        match["seal"] = self.seals.stamp(payload)
+
+    def _absorb_report(self, r: dict, ts: str, date: str) -> None:
+        """An agent framework said a tool ran (``shield_instrument``). Its own row,
+        marked as reported by the app: it never touches a call the interposer holds
+        and never sets ``executed``."""
+        raw_tool, cid = r.get("tool"), r.get("call_id")
+        if not (isinstance(raw_tool, str) and _TOOL_NAME.fullmatch(raw_tool)
+                and isinstance(cid, str) and _CALL_ID.fullmatch(cid)
+                and r.get("reported_by") == "app"):
+            return
+        if any(it.get("call_id") == cid for it in self.items):
+            return  # a replayed report, or an id that is not its own
+        ident = r.get("identity") or {}
+        who = ident.get("client_name") if isinstance(ident, dict) else None
+        who = who if isinstance(who, str) and _TOOL_NAME.fullmatch(who) else "an app"
+        failed = r.get("ok") is False
+        self._add(source="mcp", surface=f"{who} \u00b7 reported by the app", ts=ts,
+                  verb=f"{raw_tool} \u00b7 reported by the app",
+                  date=date, status="failed" if failed else "answered", tool=raw_tool,
+                  identity={"client_name": who} if who != "an app" else {},
+                  flags_box=[])
+        it = self.items[0]
+        it["call_id"] = cid
+        it["_reported"] = True
+        it["tool_stages"] = _tool_stages(reported=True)
+        it["_seal_payload"].update({"call_id": cid, "tool": raw_tool, "reported_by": "app"})
+        it["seal"] = self.seals.stamp(it["_seal_payload"])
 
     def _absorb_file(self, r: dict, source: str, date: str, ts: str) -> None:
         """A file that went (or was stopped) on its way to an AI app. Only rows
@@ -2365,7 +2434,7 @@ class Feed:
             "seal": "", "usage": {}, "latency_ms": None,
             "verdict": verdict, "chars": chars,
             "redactions": _as_list(redactions), "reply": None,
-            "tools": [], "sources": None, "tool_stages": None,
+            "tools": [], "sources": None, "tool_stages": None, "child_status": None,
             "model": model or model_view(),
         }
         if file:
@@ -2825,6 +2894,7 @@ _MANDATE_VERDICTS = frozenset({"allowed", "flagged", "blocked", "pending_approva
 from byoai.integrations.shield_events import HMAC_RE as _NAME_HASH  # noqa: E402
 _RULES_VERSION = re.compile(r"[0-9a-f]{12}")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,48}")
+_CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _MIME = re.compile(r"[A-Za-z0-9!#$&^_.+-]{1,60}/[A-Za-z0-9!#$&^_.+-]{1,80}")
 _SEND_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 

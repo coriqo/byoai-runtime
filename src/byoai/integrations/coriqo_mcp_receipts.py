@@ -12,6 +12,7 @@ nowhere, whatever the payload mode.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
@@ -24,7 +25,29 @@ from ..recorder.verdicts import tool_use_payload_hash
 
 log = logging.getLogger("byoai.coriqo_mcp")
 
-__all__ = ["ReceiptSink"]
+__all__ = ["ReceiptSink", "describe_answer"]
+
+
+def describe_answer(message: Any) -> tuple[str, int, str]:
+    """``(child_status, chars, sha256)`` for the child server's answer to a call.
+
+    ``child_status`` is ``ok``, ``tool_error`` (the tool ran and reported its own
+    failure: ``result.isError``) or ``rpc_error`` (a JSON-RPC error: the server
+    refused or never got to run it). The size and hash cover the answer's
+    ``result`` or ``error`` member serialised as JSON. The text itself is never
+    returned, so nothing that reaches a ledger row can carry it.
+    """
+    msg = message if isinstance(message, dict) else {}
+    if "error" in msg:
+        status, body = "rpc_error", msg["error"]
+    else:
+        body = msg.get("result")
+        status = "tool_error" if isinstance(body, dict) and body.get("isError") is True else "ok"
+    try:
+        raw = json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    except (TypeError, ValueError):
+        raw = ""
+    return status, len(raw), hashlib.sha256(raw.encode("utf-8", "replace")).hexdigest()
 
 
 class ReceiptSink:
@@ -45,8 +68,8 @@ class ReceiptSink:
         #: Sessions that had at least one call, in order; published at close.
         self.sessions: dict[str, None] = {}
 
-    def note(self, session_id: str, tool: str, arguments_sha256: str, verdict: Any) -> None:
-        """Record one decided call. Never raises."""
+    def note(self, session_id: str, tool: str, arguments_sha256: str, verdict: Any) -> str | None:
+        """Record one decided call; the call id of the rows, or None. Never raises."""
         try:
             word = verdict.verdict
             digest = tool_use_payload_hash(tool, arguments_sha256)
@@ -69,5 +92,28 @@ class ReceiptSink:
                     for row in rows:
                         fh.write(json.dumps(row, sort_keys=True) + "\n")
                 self.feed.poll()
+            return call_id
         except Exception:  # noqa: BLE001 - recording never breaks a call
             log.exception("coriqo-mcp: could not write a receipt row")
+            return None
+
+    def note_answer(self, call_id: str, tool: str, answer: Any = None) -> None:
+        """Record that the child server answered an allowed call (``answer`` is its
+        JSON-RPC response), or, with ``answer=None``, that it did not. The row holds
+        the tool name, the call id, the status and the answer's size and hash:
+        never arguments, never result text. Never raises."""
+        try:
+            if answer is None:
+                status, chars, digest = "no_answer", 0, hashlib.sha256(b"").hexdigest()
+            else:
+                status, chars, digest = describe_answer(answer)
+            row = {"kind": "tool.answered", "wall_clock": time.strftime("%Y-%m-%d %H:%M:%S"),
+                   "call_id": call_id, "tool": tool, "child_status": status,
+                   "response_chars": chars, "response_sha256": digest,
+                   "identity": {"client_name": "coriqo-mcp"}}
+            with self._lock:
+                with self.feed.cfg.ledger.open("a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(row, sort_keys=True) + "\n")
+                self.feed.poll()
+        except Exception:  # noqa: BLE001 - recording never breaks a call
+            log.exception("coriqo-mcp: could not write an answer row")
