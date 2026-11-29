@@ -3308,7 +3308,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if path.startswith("/api/receipt/"):
                 rc = feed.seals.receipt(path.rsplit("/", 1)[-1])
                 self._send(200 if rc else 404,
-                           (json.dumps(rc, indent=1, default=str) if rc
+                           (json.dumps(rc, indent=1, default=str).encode() if rc
                             else b'{"error":"unknown seal"}'))
                 return
             if path.startswith("/api/"):
