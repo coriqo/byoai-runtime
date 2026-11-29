@@ -75,7 +75,7 @@
       </ul>
       <p>It also records which of Shield's rules a message matched (for example
         "email address"), by name, never the matching text. That is all. The message text is read in the page
-        and thrown away. By default it is not stored and not sent to Shield or anywhere else. If you turn on keeping a redacted preview in Shield's Settings, the first 200 characters stay on this computer.</p>
+        and thrown away. By default it is not stored. When Shield (the desktop app) is running and paired, the last message is handed to it once, on this computer only, so it can record a keyed fingerprint (a code that matches the same message seen by Shield's desktop proxy and cannot be turned back into the text); Shield keeps only that code, never the text, and it is sent nowhere else. If you turn on keeping a redacted preview in Shield's Settings, the first 200 characters stay on this computer.</p>
       <p>So the popup can show what it did, the extension also keeps counts in this browser: per app and per day,
         how many messages it checked, secrets it stopped, personal details it replaced and warnings it showed, and
         how often each rule matched. Numbers only, for the last 30 days. Turning capture off deletes them.</p>
@@ -155,6 +155,8 @@
       You can close this tab.</p>
   </section>
   <p class="fine" id="err" hidden>Something went wrong saving your choice. Please try again.</p>
+  <p class="fine">This install is <code id="ext-origin"></code>. If Shield asks you to approve a browser
+    extension, compare this with the address <code>byoai-shield approve-browser</code> lists before approving.</p>
 </main>
 <script src="welcome.js"></script>
 </body>

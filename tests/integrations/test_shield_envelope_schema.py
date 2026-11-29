@@ -118,7 +118,8 @@ def test_frozen_interface_snapshot():
     """A silent edit to a frozen value fails here; changing one is a version bump."""
     s = json.loads(SCHEMA_PATH.read_text())
     assert s["$id"] == "https://coriqo.com/schemas/shield-event-envelope-v1.json"
-    assert s["properties"]["envelope_version"] == {"const": 1}
+    assert s["properties"]["envelope_version"]["enum"] == [1, 2]
+    assert s["properties"]["envelope_version"]["type"] == "integer"
     enums = {k: s["properties"][k]["enum"] for k in
              ("ai_event_type", "evidence_level", "collector", "outcome", "policy_action")}
     assert enums == {
@@ -149,3 +150,72 @@ def test_row_field_set_is_closed(validator):
     # every string is bounded
     assert list(validator.iter_errors({**row, "wire": "x" * 61}))
     assert list(validator.iter_errors({**row, "flags": ["secret:" + "a" * 100]}))
+
+
+# ------------------------------------------------------------ v2 (U3.1)
+
+_MAC = "hmac-sha256:" + "c" * 64
+
+
+def _browser_request(**extra):
+    return {**_load(FIXTURES / "valid" / "browser.chat.request.json"), **extra}
+
+
+def test_v2_browser_request_with_text_hmac_is_valid(validator):
+    validator.validate(_browser_request(envelope_version=2, text_hmac=_MAC))
+
+
+@pytest.mark.parametrize("row", [
+    {"envelope_version": 1, "text_hmac": _MAC},          # hash needs 2
+    {"envelope_version": 2},                            # 2 means the hash
+    {"envelope_version": 2, "text_hmac": "plain text"}, # never plaintext
+    {"envelope_version": 2, "text_hmac": None},         # v2 carries a real hash
+    {"envelope_version": 2.5, "text_hmac": _MAC},
+    {"envelope_version": 2},
+])
+def test_v2_rules(validator, row):
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(_browser_request(**row))
+
+
+def test_text_hmac_only_on_browser_requests(validator):
+    reply = _load(FIXTURES / "valid" / "browser.chat.reply.json") if (
+        FIXTURES / "valid" / "browser.chat.reply.json").exists() else None
+    if reply is None:
+        pytest.skip("no reply fixture")
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate({**reply, "envelope_version": 2, "text_hmac": _MAC})
+
+
+def test_v1_rejections_are_unchanged_by_v2(validator):
+    """Every invalid fixture stays invalid, at v1 and when relabelled v2."""
+    for path in sorted((FIXTURES / "invalid").glob("*.json")):
+        row = _load(path)
+        for version in (1, 2):
+            with pytest.raises(jsonschema.ValidationError):
+                validator.validate({**row, "envelope_version": version})
+
+
+@pytest.mark.parametrize("version", [1.1, "2", "1", 2.5, True, None])
+def test_envelope_version_must_be_the_integer_1_or_2(validator, version):
+    with pytest.raises(jsonschema.ValidationError):
+        validator.validate(_browser_request(envelope_version=version, text_hmac=_MAC))
+
+
+@pytest.mark.parametrize("version", [2.0, 1.0])
+def test_json_schema_cannot_tell_2_0_from_2(validator, version):
+    """Known limit, pinned so nobody relies on the schema for it: JSON Schema counts
+    2.0 as the integer 2. The adapter must write a bare int (next test)."""
+    row = _browser_request(envelope_version=version, text_hmac=_MAC) if version == 2.0 \
+        else _load(FIXTURES / "valid" / "browser.chat.request.json") | {"envelope_version": 1.0}
+    validator.validate(row)
+
+
+def test_the_adapter_writes_bare_integers():
+    from byoai.integrations.shield_events import adapt_row
+    for row in ({"kind": "browser.chat.request", "app": "claude", "chars": 1,
+                 "text_hmac": _MAC},
+                {"kind": "browser.chat.request", "app": "claude", "chars": 1}):
+        [env] = adapt_row(row)
+        assert type(env["envelope_version"]) is int
+        assert json.dumps(env["envelope_version"]) in ("1", "2")

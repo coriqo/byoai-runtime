@@ -22,6 +22,11 @@ _KEEP = (
 )
 
 
+#: The one keyed-hash format (`shield.fingerprint`): text_hmac, name_hash.
+HMAC_PATTERN = r"hmac-sha256:[0-9a-f]{64}"
+HMAC_RE = re.compile(HMAC_PATTERN)
+
+
 def _rx(pattern: str, limit: int = 0):
     rx = re.compile(pattern)
     return lambda v: isinstance(v, str) and (not limit or len(v) <= limit) and rx.fullmatch(v) is not None
@@ -59,13 +64,13 @@ _CHECKS = {
     "mime": _opt(_rx(r"[A-Za-z0-9!#$&^_.+-]{1,60}/[A-Za-z0-9!#$&^_.+-]{1,80}", 141)),
     "bytes": _int(0, 1099511627775),
     "sha256": _rx(r"[0-9a-f]{64}"),
-    "name_hash": _opt(_rx(r"hmac-sha256:[0-9a-f]{64}")),
+    "name_hash": _opt(_rx(HMAC_PATTERN)),
     "scanned": lambda v: isinstance(v, bool),
     "rules_version": _rx(r"[0-9a-f]{12}"),
     "ok": lambda v: isinstance(v, bool),
     "status": _int(-1, 999),
     "action": lambda v: v == "warn",
-    "text_hmac": _opt(_rx(r"hmac-sha256:[0-9a-f]{64}")),
+    "text_hmac": _opt(_rx(HMAC_PATTERN)),
     "not_covered": _rx(r"[A-Za-z0-9_ .:-]{1,60}"),
     "call_id": _rx(r"[A-Za-z0-9_-]{1,64}"),
     "payload_hash": _rx(r"(sha256:)?[0-9a-f]{64}"),
@@ -76,10 +81,14 @@ _COMMON = {"wall_clock", "chars", "verdict", "flags", "redactions", "status", "s
            "mime", "scanned", "rules_version", "name_hash"}
 _ALLOWED = {  # which pass-through fields each row family may carry (schema propertyNames)
     "browser": _COMMON | {"wire", "sent_at", "row_id", "send_id", "gate_id", "stage", "tools",
-                          "sources", "ok"},
+                          "sources", "ok", "text_hmac"},
     "desktop": _COMMON | {"action", "not_covered", "text_hmac"},
     "tool": {"wall_clock", "call_id", "chars", "payload_hash", "mandate_verdict", "error_type"},
 }
+#: The schema's evidence_level vocabulary, weakest first. A test holds this to the
+#: schema enum, so a new level can't be added without placing it here.
+EVIDENCE_STRENGTH = ("unattested", "unobservable_payload", "inferred", "observed_requested",
+                     "observed", "verified")
 _REPLIES = ("browser.chat.reply", "desktop.chat.response")
 _APP = re.compile(r"^[a-z0-9_]{1,40}$")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
@@ -236,6 +245,9 @@ def adapt_row(row: Mapping[str, Any],
             if clean:
                 base[k] = clean
             continue
+        if k == "text_hmac" and family == "browser" and (kind != "browser.chat.request"
+                                                         or not isinstance(row[k], str)):
+            continue  # v2: only a request row's real hash; a null says nothing
         if not _CHECKS[k](row[k]):
             continue  # malformed: strip this field only; the event and its verdict still go out
         base[k] = row[k]
@@ -266,7 +278,10 @@ def adapt_row(row: Mapping[str, Any],
     # Decided from the raw row (leniently), so a malformed unrelated field cannot downgrade
     # a block, redact or warn; only the emitted copy is stripped.
     policy, outcome = _decision(kind, row)
-    env: dict[str, Any] = {**base, "kind": kind, "envelope_version": 1,
+    # 2 only where it adds something (a browser request's text_hmac); every other
+    # row stays byte-identical v1, so v1 readers are unaffected.
+    version = 2 if family == "browser" and "text_hmac" in base else 1
+    env: dict[str, Any] = {**base, "kind": kind, "envelope_version": version,
                            "ai_event_type": event_type, "evidence_level": evidence,
                            "collector": collector, "policy_action": policy, "outcome": outcome}
     if kind in ("browser.chat.request", "desktop.chat.request"):

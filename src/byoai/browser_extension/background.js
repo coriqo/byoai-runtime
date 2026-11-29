@@ -64,6 +64,10 @@ const ACTIONS = ['block', 'warn', 'redact', 'log']
 const FILE_ACTIONS = ['allow', 'warn', 'block']
 const POLICY_APPS = ['claude', 'chatgpt', 'gemini', 'copilot']
 const IDENTITY_PREFIX = 'byoai-shield-identity:'
+// /api/browser/pair: Shield signs prefix + nonce + "\n" + secret with its device key.
+const PAIR_PREFIX = 'byoai-shield-browser-pair-v1\n'
+// { key: the pinned public key it was issued under, secret } — sent only to that Shield.
+const PAIR_KEY = 'shield_browser_pair'
 
 const b64bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
 
@@ -451,7 +455,13 @@ async function persist() {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (msg?.type === 'agent.capture' && msg.row) {
+  if (msg?.type === 'agent.capture') {
+    // First, for every row whatever its kind or shape: the message text
+    // (hash_text) comes off, before anything is checked, counted, queued or
+    // persisted. Only Shield's keyed hash may go on the row.
+    const { row, text: hashText } = takeHashText(msg.row)
+    if (msg && typeof msg === 'object') { try { delete msg.row } catch { /* frozen: nothing kept */ } }
+    if (!row) { reply?.({ error: 'no row' }); return false }
     // Only our own content scripts may file capture rows. Another extension
     // or a page can't reach this listener at all, but a compromised page's
     // relay path would — sender.id is our extension's own ID for any
@@ -460,13 +470,24 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       reply?.({ error: 'not the Shield capture relay' })
       return false
     }
-    restore().then(() => {
+    const sentAt = new Date().toISOString()
+    restore().then(async () => {
       if (!consentOn) { reply?.({ error: 'capture is off' }); return }
-      noteCapture(sender.tab?.url, msg.row.kind)
-      noteStats(sender.tab?.url, msg.row)
-      noteHealth(msg.row)
-      queue.push({ ...msg.row, sent_at: new Date().toISOString(), row_id: crypto.randomUUID() })
+      noteCapture(sender.tab?.url, row.kind)
+      noteStats(sender.tab?.url, row)
+      noteHealth(row)
+      // Queued now, in arrival order (a request before its reply). Its hash is
+      // filled in on this same object when Shield answers; flush() waits for
+      // that, at most HASH_WAIT_MS, then the row goes without one.
+      const entry = { ...row, sent_at: sentAt, row_id: crypto.randomUUID() }
+      queue.push(entry)
       if (queue.length > MAX_QUEUED) queue = queue.slice(-MAX_QUEUED)
+      if (row.kind === 'browser.chat.request' && typeof hashText === 'string' && hashText) {
+        const job = textHmac(hashText).then((mac) => {
+          if (mac && consentOn) { entry.text_hmac = mac; persist() }
+        }, () => {}).finally(() => hashing.delete(job))
+        hashing.add(job)
+      }
       persist()
       scheduleFlush()
       reply?.({ queued: queue.length })
@@ -646,9 +667,19 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
   else if (alarm.name === BROWSER_SYNC_ALARM) browserSyncTick()
 })
 
+// Request rows whose text_hmac is still being asked for (see agent.capture).
+const hashing = new Set()
+const HASH_WAIT_MS = 3000
+async function hashesSettled() {
+  if (!hashing.size) return
+  await Promise.race([Promise.allSettled([...hashing]),
+    new Promise((resolve) => setTimeout(resolve, HASH_WAIT_MS))])
+}
+
 async function flush() {
   timer = null
   await restore()
+  await hashesSettled()
   if (!consentOn) { dropEverythingWaiting(); return }
   const batch = queue
   queue = []
@@ -686,6 +717,103 @@ async function flush() {
     if (mismatch) setRefused(); else if (old) setRefused('old'); else setOfflineIfPaired()
     persist()
   }
+}
+
+/*
+ * Split a capture message's row into the row without any message text and the
+ * text itself (or ''). Never throws: a non-object, an array or a row whose
+ * fields can't be read gives { row: null }. The returned row is a fresh copy.
+ */
+function takeHashText(raw) {
+  try {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { row: null, text: '' }
+    const row = {}
+    let text = ''
+    for (const k of Object.keys(raw)) {
+      if (k === 'hash_text') { if (typeof raw[k] === 'string') text = raw[k]; continue }
+      row[k] = raw[k]
+    }
+    return { row, text }
+  } catch { return { row: null, text: '' } }
+}
+globalThis.__shieldTakeHashText = takeHashText // tests
+
+/*
+ * Envelope v2: Shield's keyed hash of one sent message (the desktop proxy's
+ * own fingerprint, same per-device key), so the same message seen by both
+ * collectors can be matched. The text goes only to a Shield that was already
+ * pinned and just proved it holds that key, over localhost, and is never stored here or there.
+ * Any failure means no hash, never a retry that would hold the text.
+ *
+ * Residual risk, accepted: between the pairing check and the hash request
+ * another program could take the port (say, Shield restarting). Only a process
+ * running as this same user can do that, and such a process can already read
+ * Shield's fingerprint key and ledger, so it is outside what this defends
+ * (web pages and other extensions, which never get text or hashes).
+ */
+const HMAC_RE = /^hmac-sha256:[0-9a-f]{64}$/
+async function textHmac(text) {
+  try {
+    const endpoint = await getEndpoint()
+    // Only to a Shield pinned before this request that just proved it holds
+    // that key ('ok'). A first contact ('paired') pins whatever answered, so
+    // trust-on-first-use never carries a message: that row goes without a hash.
+    const check = await checkServer(endpoint)
+    if (check.state !== 'ok') return null
+    const pin = (await chrome.storage.local.get(PIN_KEY))[PIN_KEY]
+    const secret = await pairSecret(endpoint, pin)
+    if (!secret) return null
+    const res = await fetch(endpoint + '/hmac', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-shield-pair': secret },
+      body: JSON.stringify({ text }),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(2000),
+    })
+    // Refused: Shield was unpaired by its user (`byoai-shield unpair-browser`) or
+    // holds a newer secret. Ask again, proving the old one; Shield issues a new
+    // secret only if nothing is paired or the old one is still current.
+    if (res.status === 403) { await pairSecret(endpoint, pin, secret); return null }
+    if (!res.ok) return null
+    const mac = (await res.json())?.text_hmac
+    return typeof mac === 'string' && HMAC_RE.test(mac) ? mac : null
+  } catch { return null }
+}
+
+/*
+ * The secret that proves to Shield this is the extension it paired with (only
+ * that extension may ask for a message hash). Kept when capture is turned off:
+ * Shield pins the first extension that pairs, so a lost secret needs the user
+ * to run `byoai-shield unpair-browser`. It is a credential for local Shield,
+ * not personal data. Asked for once per pinned key,
+ * and kept only if Shield's reply is signed by that same pinned key over a
+ * fresh nonce, so another program on the port can't plant one.
+ */
+async function pairSecret(endpoint, pin, stale = null) {
+  if (typeof pin !== 'string' || !pin) return null
+  const kept = (await chrome.storage.local.get(PAIR_KEY))[PAIR_KEY]
+  if (!stale && kept && kept.key === pin && /^[0-9a-f]{64}$/.test(kept.secret || '')) return kept.secret
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    (b) => b.toString(16).padStart(2, '0')).join('')
+  const headers = { 'content-type': 'application/json' }
+  if (stale) headers['x-shield-pair'] = stale
+  const res = await fetch(endpoint + '/pair', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ nonce }),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(2000),
+  })
+  if (!res.ok) return null
+  const out = await res.json()
+  const secret = out?.secret
+  if (out?.public_key !== pin || typeof secret !== 'string' || !/^[0-9a-f]{64}$/.test(secret)) return null
+  const key = await crypto.subtle.importKey('raw', b64bytes(pin), { name: 'Ed25519' }, false, ['verify'])
+  const sig = b64bytes(String(out.sig).replace(/^ed25519:/, ''))
+  const signed = new TextEncoder().encode(PAIR_PREFIX + nonce + '\n' + secret)
+  if (!(await crypto.subtle.verify({ name: 'Ed25519' }, key, sig, signed))) return null
+  await chrome.storage.local.set({ [PAIR_KEY]: { key: pin, secret } })
+  return secret
 }
 
 // The administrator's port (managed storage) wins over the person's saved

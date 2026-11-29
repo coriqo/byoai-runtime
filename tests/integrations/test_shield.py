@@ -1570,3 +1570,347 @@ def test_clean_browser_row_keeps_only_schema_evidence_levels():
     req = {"kind": "browser.chat.request", "app": "claude"}
     assert "evidence_level" not in clean_browser_row({**req, "evidence_level": "observed_requested"})
     assert clean_browser_row({**req, "evidence_level": "observed"})["evidence_level"] == "observed"
+
+
+# ------------------------------------------- U3.1: text_hmac for browser rows
+
+def test_browser_hmac_matches_the_proxy_fingerprint_and_keeps_no_text(tmp_path, key_path):
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    ext = {"Content-Type": "application/json",
+           "Origin": "chrome-extension://jbbongpiablbbmfflcaafjbeejeododc"}
+    ext = {**ext, "X-Shield-Pair": _pair(base, ext)}
+    code, out = _post(base + "/api/browser/hmac", {"text": SECRET}, ext)
+    # identical to what the desktop proxy writes for the same text (inspect_text)
+    assert code == 200 and out == {"text_hmac": sh.inspect_text(SECRET, {})["text_hmac"]}
+    assert out["text_hmac"] == sh.fingerprint(SECRET, key_path)
+    assert "j.rivers" not in cfg.ledger.read_text()          # hashed, not recorded
+    # the row then carries only the hash
+    code, res = _post(base + "/api/browser", {"rows": [{
+        "kind": "browser.chat.request", "app": "claude", "chars": len(SECRET),
+        "text_hmac": out["text_hmac"], "hash_text": SECRET}]}, ext)
+    stored = cfg.ledger.read_text()
+    assert code == 200 and res["accepted"] == 1
+    assert out["text_hmac"] in stored and "j.rivers" not in stored and "hash_text" not in stored
+
+
+def test_browser_hmac_is_extension_only_and_needs_text(tmp_path, key_path):
+    base = _serve(make_cfg(tmp_path))
+    json_h = {"Content-Type": "application/json"}
+    ext = {**json_h, "Origin": "chrome-extension://jbbongpiablbbmfflcaafjbeejeododc"}
+    assert _post(base + "/api/browser/hmac", {"text": "hi"}, json_h)[0] == 403
+    assert _post(base + "/api/browser/hmac", {"text": "hi"},
+                 {**json_h, "Origin": "https://claude.ai"})[0] == 403
+    assert _post(base + "/api/browser/hmac", {"text": "hi"}, ext)[0] == 403   # nothing paired
+    ext = {**ext, "X-Shield-Pair": _pair(base, ext)}
+    assert _post(base + "/api/browser/hmac", {"text": ""}, ext)[0] == 400
+    assert _post(base + "/api/browser/hmac", {"text": 5}, ext)[0] == 400
+    assert _post(base + "/api/browser/hmac", ["hi"], ext)[0] == 400
+
+
+def test_browser_row_keeps_text_hmac_only_on_requests_and_only_the_hash_shape():
+    good = "hmac-sha256:" + "a" * 64
+    row = clean_browser_row({"kind": "browser.chat.request", "app": "claude", "text_hmac": good})
+    assert row["text_hmac"] == good
+    for bad in ("hmac-sha256:" + "A" * 64, "plain message", None, 7, "a" * 64):
+        assert "text_hmac" not in clean_browser_row(
+            {"kind": "browser.chat.request", "app": "claude", "text_hmac": bad})
+    assert "text_hmac" not in clean_browser_row(
+        {"kind": "browser.chat.reply", "app": "claude", "text_hmac": good})
+
+
+def _pair(base, ext, nonce="0123456789abcdef"):
+    code, out = _post(base + "/api/browser/pair", {"nonce": nonce}, ext)
+    assert code == 200, out
+    return out["secret"]
+
+
+EXT = {"Content-Type": "application/json", "Origin": "chrome-extension://jbbongpiablbbmfflcaafjbeejeododc"}
+OTHER = {"Content-Type": "application/json", "Origin": "chrome-extension://zzzzzz"}
+
+
+def test_browser_pair_secret_is_signed_by_the_device_key_and_stored_hashed(tmp_path, key_path):
+    import base64
+    import hashlib
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    code, out = _post(base + "/api/browser/pair", {"nonce": "ab" * 8}, EXT)
+    assert code == 200 and len(out["secret"]) == 64
+    ident = json.loads(_get(base + "/api/identity?nonce=" + "cd" * 8)[2])
+    assert out["public_key"] == ident["public_key"]
+    Ed25519PublicKey.from_public_bytes(base64.b64decode(out["public_key"])).verify(
+        base64.b64decode(out["sig"].removeprefix("ed25519:")),
+        sh.BROWSER_PAIR_PREFIX + b"ab" * 8 + b"\n" + out["secret"].encode())
+    stored = sh.browser_pair_path(cfg).read_text()
+    assert out["secret"] not in stored
+    assert json.loads(stored) == {"origin": "chrome-extension://jbbongpiablbbmfflcaafjbeejeododc",
+                                  "sha256": hashlib.sha256(out["secret"].encode()).hexdigest()}
+
+
+def test_browser_hmac_needs_the_paired_origin_and_its_current_secret(tmp_path, key_path):
+    base = _serve(make_cfg(tmp_path))
+    first = _pair(base, EXT)
+    hm = base + "/api/browser/hmac"
+    assert _post(hm, {"text": "hi"}, {**EXT, "X-Shield-Pair": first})[0] == 200
+    assert _post(hm, {"text": "hi"}, {**EXT, "X-Shield-Pair": "0" * 64})[0] == 403
+    assert _post(hm, {"text": "hi"}, {**EXT, "X-Shield-Pair": "nope"})[0] == 403
+    # the right secret from another extension origin is still refused
+    assert _post(hm, {"text": "hi"}, {**OTHER, "X-Shield-Pair": first})[0] == 403
+    # the paired extension rotates by proving its current secret
+    second = _pair(base, {**EXT, "X-Shield-Pair": first})
+    assert _post(hm, {"text": "hi"}, {**EXT, "X-Shield-Pair": first})[0] == 403
+    assert _post(hm, {"text": "hi"}, {**EXT, "X-Shield-Pair": second})[0] == 200
+
+
+def test_another_extension_cannot_pair_or_rotate(tmp_path, key_path):
+    base = _serve(make_cfg(tmp_path))
+    real = _pair(base, EXT)
+    pr = base + "/api/browser/pair"
+    assert _post(pr, {"nonce": "ab" * 8}, OTHER)[0] == 403
+    assert _post(pr, {"nonce": "ab" * 8}, {**OTHER, "X-Shield-Pair": real})[0] == 403
+    assert _post(base + "/api/browser/hmac", {"text": "hi"}, {**EXT, "X-Shield-Pair": real})[0] == 200
+
+
+def test_a_rogue_pair_cannot_unpair_the_real_extension(tmp_path, key_path):
+    base = _serve(make_cfg(tmp_path))
+    real = _pair(base, EXT)
+    pr = base + "/api/browser/pair"
+    # same origin (e.g. a page can't forge it, but say something did) without the secret
+    assert _post(pr, {"nonce": "ab" * 8}, EXT)[0] == 403
+    assert _post(pr, {"nonce": "ab" * 8}, {**EXT, "X-Shield-Pair": "1" * 64})[0] == 403
+    assert _post(base + "/api/browser/hmac", {"text": "hi"}, {**EXT, "X-Shield-Pair": real})[0] == 200
+
+
+def test_unpair_browser_is_the_users_reset(tmp_path, key_path):
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    old = _pair(base, EXT)
+    assert sh.unpair_browser(cfg) is True and sh.unpair_browser(cfg) is False
+    assert _post(base + "/api/browser/hmac", {"text": "hi"}, {**EXT, "X-Shield-Pair": old})[0] == 403
+    new = _pair(base, EXT)                    # after the reset, the extension pairs again
+    assert _post(base + "/api/browser/hmac", {"text": "hi"}, {**EXT, "X-Shield-Pair": new})[0] == 200
+
+
+def test_rejects_do_not_spend_the_paired_extensions_budget(tmp_path, key_path):
+    import byoai.integrations.shield as sh
+    base = _serve(make_cfg(tmp_path))
+    real = _pair(base, EXT)
+    hm = base + "/api/browser/hmac"
+    bad = [_post(hm, {"text": "x"}, {**OTHER, "X-Shield-Pair": "0" * 64})[0]
+           for _ in range(sh.BROWSER_HMAC_PER_MINUTE + 5)]
+    assert set(bad) == {403}
+    assert _post(hm, {"text": "hi"}, {**EXT, "X-Shield-Pair": real})[0] == 200
+    bad_pairs = [_post(base + "/api/browser/pair", {"nonce": "ab" * 8}, OTHER)[0]
+                 for _ in range(sh.BROWSER_PAIR_PER_MINUTE + 2)]
+    assert set(bad_pairs) == {403}
+    assert _post(base + "/api/browser/pair", {"nonce": "ab" * 8},
+                 {**EXT, "X-Shield-Pair": real})[0] == 200
+
+
+def test_unauthenticated_rejects_are_capped(tmp_path, key_path, monkeypatch):
+    import byoai.integrations.shield as sh
+    monkeypatch.setattr(sh, "BROWSER_REJECTS_PER_MINUTE", 3)
+    base = _serve(make_cfg(tmp_path))
+    codes = [_post(base + "/api/browser/hmac", {"text": "x"}, EXT)[0] for _ in range(5)]
+    assert codes == [403, 403, 403, 429, 429]
+
+
+def test_browser_pair_and_hmac_are_extension_only(tmp_path, key_path):
+    base = _serve(make_cfg(tmp_path))
+    json_h = {"Content-Type": "application/json"}
+    for path in ("/api/browser/pair", "/api/browser/hmac"):
+        assert _post(base + path, {"nonce": "ab" * 8, "text": "x"}, json_h)[0] == 403
+        assert _post(base + path, {"nonce": "ab" * 8, "text": "x"},
+                     {**json_h, "Origin": "https://claude.ai"})[0] == 403
+    assert _post(base + "/api/browser/pair", {"nonce": "short"}, EXT)[0] == 400
+
+
+def test_paired_hmac_budget(tmp_path, key_path):
+    import byoai.integrations.shield as sh
+    base = _serve(make_cfg(tmp_path))
+    h = {**EXT, "X-Shield-Pair": _pair(base, EXT)}
+    codes = [_post(base + "/api/browser/hmac", {"text": f"m{i}"}, h)[0]
+             for i in range(sh.BROWSER_HMAC_PER_MINUTE + 1)]
+    assert codes[:-1] == [200] * sh.BROWSER_HMAC_PER_MINUTE and codes[-1] == 429
+
+
+def test_an_unknown_extension_waits_for_approval_and_gets_no_secret(tmp_path, key_path):
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    code, out = _post(base + "/api/browser/pair", {"nonce": "ab" * 8}, OTHER)
+    assert code == 202 and out.get("pending") is True and "secret" not in out
+    assert sh.browser_pair_record(cfg) is None
+    assert [e["id"] for e in sh.pending_browsers(cfg)] == ["zzzzzz"]
+    assert _post(base + "/api/browser/hmac", {"text": "x"},
+                 {**OTHER, "X-Shield-Pair": "0" * 64})[0] == 403
+    # the user approves in local Shield; then it pairs
+    assert sh.approve_browser(cfg, "chrome-extension://zzzzzz") == "chrome-extension://zzzzzz"
+    secret = _pair(base, OTHER)
+    assert _post(base + "/api/browser/hmac", {"text": "x"}, {**OTHER, "X-Shield-Pair": secret})[0] == 200
+
+
+def test_an_official_or_admin_pinned_id_pairs_without_asking(tmp_path, key_path, monkeypatch):
+    base = _serve(make_cfg(tmp_path))
+    assert len(_pair(base, EXT)) == 64                      # the built-in official ID
+    tmp2 = tmp_path / "b"
+    tmp2.mkdir()
+    monkeypatch.setenv("BYOAI_SHIELD_EXTENSION_IDS", "zzzzzz")
+    base2 = _serve(make_cfg(tmp2))
+    assert len(_pair(base2, OTHER)) == 64                   # pinned by the admin
+
+
+@pytest.mark.parametrize("length", ["-5", "abc", "", "1e3", " 12x", str(10**9)])
+def test_bad_content_length_is_a_json_400(tmp_path, key_path, length):
+    import http.client
+    import urllib.parse
+    base = _serve(make_cfg(tmp_path))
+    u = urllib.parse.urlsplit(base)
+    authed = {**EXT, "X-Shield-Pair": _pair(base, EXT)}   # hmac authenticates first
+    for path in ("/api/browser/pair", "/api/browser/hmac"):
+        conn = http.client.HTTPConnection(u.hostname, u.port, timeout=10)
+        conn.putrequest("POST", path, skip_accept_encoding=True)
+        for k, v in authed.items():
+            conn.putheader(k, v)
+        if length:
+            conn.putheader("Content-Length", length)
+        conn.endheaders()
+        resp = conn.getresponse()
+        body = resp.read()
+        conn.close()
+        assert resp.status == 400, (path, length, resp.status)
+        assert "error" in json.loads(body)
+
+
+def test_short_body_times_out_as_a_json_400(tmp_path, key_path, monkeypatch):
+    import socket
+    import urllib.parse
+    base = _serve(make_cfg(tmp_path))
+    u = urllib.parse.urlsplit(base)
+    with socket.create_connection((u.hostname, u.port), timeout=15) as sock:
+        sock.sendall(("POST /api/browser/pair HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                      f"Content-Type: application/json\r\nOrigin: {EXT['Origin']}\r\n"
+                      "Content-Length: 100\r\n\r\n{").encode())
+        data = sock.recv(4096).decode()
+    assert data.startswith("HTTP/1.") and " 400 " in data.split("\r\n", 1)[0]
+
+
+REAL = {"Content-Type": "application/json", "Origin": "chrome-extension://realrealrealreal"}
+EVIL = {"Content-Type": "application/json", "Origin": "chrome-extension://evilevilevilevil"}
+
+
+def test_a_later_pair_request_cannot_take_the_real_extensions_approval(tmp_path, key_path):
+    import io
+
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    pr = base + "/api/browser/pair"
+    assert _post(pr, {"nonce": "ab" * 8}, REAL)[0] == 202
+    assert _post(pr, {"nonce": "ab" * 8}, EVIL)[0] == 202       # the malicious one asks after
+    assert _post(pr, {"nonce": "cd" * 8}, REAL)[0] == 202       # asking again changes nothing
+    assert [e["id"] for e in sh.pending_browsers(cfg)] == ["realrealrealreal", "evilevilevilevil"]
+    # no ID: list only, approve nothing
+    buf = io.StringIO()
+    assert sh.run_approve_browser([], out=buf, cfg=cfg) == 0
+    assert "realrealrealreal" in buf.getvalue() and "evilevilevilevil" in buf.getvalue()
+    assert sh._approved_origins(cfg) == []
+    # the exact real ID: shown, then approved, and only it
+    buf = io.StringIO()
+    assert sh.run_approve_browser(["chrome-extension://realrealrealreal"], out=buf, cfg=cfg) == 0
+    assert "realrealrealreal" in buf.getvalue().splitlines()[0]
+    assert sh._approved_origins(cfg) == ["chrome-extension://realrealrealreal"]
+    assert _post(pr, {"nonce": "ab" * 8}, EVIL)[0] in (202, 403)  # still not paired
+    secret = _pair(base, REAL)
+    assert sh.browser_pair_record(cfg)["origin"] == "chrome-extension://realrealrealreal"
+    assert _post(base + "/api/browser/hmac", {"text": "x"}, {**REAL, "X-Shield-Pair": secret})[0] == 200
+    assert _post(base + "/api/browser/hmac", {"text": "x"}, {**EVIL, "X-Shield-Pair": secret})[0] == 403
+
+
+def test_approval_needs_an_exact_waiting_id(tmp_path, key_path):
+    import io
+
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    _post(base + "/api/browser/pair", {"nonce": "ab" * 8}, REAL)
+    for wrong in ("realrealrealreal", "realreal", "chrome-extension://REALREALREALREAL",
+                  "moz-extension://realrealrealreal", "chrome-extension://realrealrealreal/x", "nothere"):
+        assert sh.run_approve_browser([wrong], out=io.StringIO(), cfg=cfg) == 1
+    assert sh._approved_origins(cfg) == []
+
+
+def test_a_full_list_drops_its_oldest_so_a_new_request_is_listed(tmp_path, key_path):
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    for i in range(sh.MAX_PENDING_BROWSERS):
+        sh.note_pending_browser(cfg, f"chrome-extension://stale{i:02d}", now=1000 + i)
+    sh.note_pending_browser(cfg, "chrome-extension://stale00", now=1100)   # never overwritten
+    sh.note_pending_browser(cfg, "chrome-extension://realrealrealreal", now=1200)
+    origins = [e["origin"] for e in sh.pending_browsers(cfg, now=1300)]
+    assert len(origins) == sh.MAX_PENDING_BROWSERS
+    assert origins[-1] == "chrome-extension://realrealrealreal"
+    assert "chrome-extension://stale00" not in origins                    # the oldest went
+
+
+def test_ten_stale_entries_do_not_hide_the_real_extension(tmp_path, key_path):
+    import time as _t
+
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    old = _t.time() - sh.PENDING_BROWSER_TTL_S - 60
+    for i in range(sh.MAX_PENDING_BROWSERS):
+        sh.note_pending_browser(cfg, f"chrome-extension://stale{i:02d}", now=old)
+    base = _serve(cfg)
+    assert _post(base + "/api/browser/pair", {"nonce": "ab" * 8}, REAL)[0] == 202
+    assert [e["origin"] for e in sh.pending_browsers(cfg)] == ["chrome-extension://realrealrealreal"]
+
+
+def test_expired_requests_disappear(tmp_path, key_path):
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    sh.note_pending_browser(cfg, "chrome-extension://aaaa", now=10_000)
+    assert len(sh.pending_browsers(cfg, now=10_000 + sh.PENDING_BROWSER_TTL_S)) == 1
+    assert sh.pending_browsers(cfg, now=10_001 + sh.PENDING_BROWSER_TTL_S) == []
+    assert sh.approve_browser(cfg, "chrome-extension://aaaa") is None    # expired: not approvable
+
+
+def test_clear_and_unpair_empty_the_list(tmp_path, key_path):
+    import io
+
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    sh.note_pending_browser(cfg, "chrome-extension://aaaa")
+    sh.note_pending_browser(cfg, "moz-extension://aaaa")
+    buf = io.StringIO()
+    assert sh.run_approve_browser(["--clear"], out=buf, cfg=cfg) == 0 and "2" in buf.getvalue()
+    assert sh.pending_browsers(cfg) == []
+    sh.note_pending_browser(cfg, "chrome-extension://aaaa")
+    sh.unpair_browser(cfg)
+    assert sh.pending_browsers(cfg) == []
+
+
+def test_chrome_and_moz_origins_stay_distinct_and_official_is_marked(tmp_path, key_path):
+    import io
+
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    sh.note_pending_browser(cfg, "chrome-extension://same-id")
+    sh.note_pending_browser(cfg, "moz-extension://same-id")
+    sh.note_pending_browser(cfg, "chrome-extension://" + sh.OFFICIAL_EXTENSION_IDS[0])
+    buf = io.StringIO()
+    sh.run_approve_browser([], out=buf, cfg=cfg)
+    lines = buf.getvalue().splitlines()
+    assert any(l.strip() == "chrome-extension://same-id" for l in lines)
+    assert any(l.strip() == "moz-extension://same-id" for l in lines)
+    assert any(sh.OFFICIAL_EXTENSION_IDS[0] in l and "[official]" in l for l in lines)
+    assert not any("same-id" in l and "[official]" in l for l in lines)
+    assert sh.approve_browser(cfg, "moz-extension://same-id") == "moz-extension://same-id"
+    assert sh._approved_origins(cfg) == ["moz-extension://same-id"]
+    assert [e["origin"] for e in sh.pending_browsers(cfg)][0] == "chrome-extension://same-id"

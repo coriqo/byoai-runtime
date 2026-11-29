@@ -1,4 +1,4 @@
-# Shield event envelope v1
+# Shield event envelope v1 and v2
 
 The envelope is a small set of **additive** fields that say what a Shield row
 means: what kind of AI event it records, how strongly the collector knows it,
@@ -38,7 +38,7 @@ All five core fields are required on an envelope row. The rest appear only when 
 
 | Field | Values | Meaning |
 |---|---|---|
-| `envelope_version` | `1` | Format version. |
+| `envelope_version` | `1` or `2` | Format version. `2` only on a `browser.chat.request` that carries `text_hmac` (see below); every other row is `1`. |
 | `ai_event_type` | `ai.model.requested`, `ai.model.response`, `ai.tool_call.requested`, `ai.tool.result`, `ai.tool.executed`, `ai.data.attachment`, `ai.policy.enforced`, `ai.policy.evaluated`, `ai.app.discovered`, `ai.app.visited`, `ai.collector.health`, `ai.mcp.configured`, `ai.runtime.detected` | What the row records. |
 | `evidence_level` | `observed`, `observed_requested`, `inferred`, `verified`, `unobservable_payload`, `unattested` | How the collector knows it (below). |
 | `collector` | `browser_extension`, `desktop_proxy`, `mcp_interposer`, `recorder`, `governed_tool`, `scanner` | Who produced the observation. Today's ledger rows carry no such column; this is the provenance. |
@@ -96,6 +96,43 @@ Browser chat rows normally cannot carry a model: use `{"identification": "unknow
 ### `tool`
 
 `status` is `requested` (a request was seen), `result` (a result or error row exists) or `executed` (the call is known to have run). `destination` is a host or server name, never a URL with a path or query. `execution_source` is only allowed with `executed`, and its values are `governed_tool` and `instrumented_telemetry`.
+
+## v2: `text_hmac` on browser requests
+
+v2 is additive and narrow. One field, `text_hmac`, may now appear on
+`browser.chat.request`, so a message seen by both the browser extension and
+the desktop proxy can be matched (`byoai.integrations.shield_dedupe`, a
+library for consumers of envelope events; local Shield does not call it). A row
+that carries it says `envelope_version: 2`; a version 2 row without it, or any
+other browser kind with it, is invalid. Every other row stays exactly v1.
+
+The value is the proxy's own fingerprint: `"hmac-sha256:" +
+HMAC-SHA256(key, utf8(text))`, with `key` the device's
+`~/.byoai/shield/fingerprint.key` and `text` the last user message as
+extracted (no trimming or normalisation). The extension never holds the key:
+its service worker posts the text once to the paired local Shield
+(`POST /api/browser/hmac`, extension origin plus the pairing secret from
+`POST /api/browser/pair`, rate-limited, and only to a Shield pinned before
+that request), which hashes it in memory
+and returns only the hash. The text is never queued, stored or logged on
+either side.
+
+Only a send that actually goes out is hashed: a blocked or cancelled send's
+text never leaves the page. The official extension ID and IDs in
+`BYOAI_SHIELD_EXTENSION_IDS` pair on their own; any other extension waits until
+the user approves its full origin as listed
+(`byoai-shield approve-browser chrome-extension://<id>`; requests expire after
+15 minutes, a full list drops its oldest, official builds are marked). Pairing then pins that origin; another origin can't pair, and the
+secret rotates only when the current one is presented (`byoai-shield
+unpair-browser` is the user's reset). Rate limits count authenticated calls
+only; rejects have their own cap.
+
+Threat model: the hash and the text must never reach a web page or another
+browser extension; Shield tells them apart by the `Origin` the browser sets,
+which pages and extensions can't forge. A local process running as the same
+user is out of scope: it can already read `fingerprint.key` and the ledger, so
+nothing here tries to stop it (including one that takes Shield's port while
+Shield restarts).
 
 ## Mapping: existing row kind to envelope
 

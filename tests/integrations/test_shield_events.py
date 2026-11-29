@@ -258,3 +258,34 @@ def test_provider_goes_into_model_and_deployment_is_dropped():
         e = adapt_row({"kind": "desktop.chat.request", "provider": bad})[0]
         _check([e])
         assert e["model"] == {"identification": "unknown"}
+
+
+# ------------------------------------------------------------ v2 (U3.1)
+
+_MAC = "hmac-sha256:" + "d" * 64
+
+
+def test_browser_request_with_text_hmac_is_v2_and_valid():
+    [env] = adapt_row({"kind": "browser.chat.request", "app": "claude", "chars": 3,
+                       "wall_clock": "2026-11-28 10:00:00", "text_hmac": _MAC})
+    _check([env])
+    assert env["envelope_version"] == 2 and env["text_hmac"] == _MAC
+
+
+@pytest.mark.parametrize("row", [
+    {"kind": "browser.chat.request", "app": "claude", "chars": 3},
+    {"kind": "browser.chat.request", "app": "claude", "chars": 3, "text_hmac": None},
+    {"kind": "browser.chat.request", "app": "claude", "chars": 3, "text_hmac": "plain words"},
+    {"kind": "browser.chat.reply", "app": "claude", "chars": 3, "text_hmac": _MAC},
+])
+def test_other_browser_rows_stay_v1_without_text_hmac(row):
+    envs = adapt_row(row)
+    _check(envs)
+    assert all(e["envelope_version"] == 1 and "text_hmac" not in e for e in envs)
+
+
+def test_desktop_rows_stay_v1():
+    [env] = adapt_row({"kind": "desktop.chat.request", "app": "claude", "chars": 3,
+                       "target": "api.anthropic.com", "text_hmac": _MAC})
+    _check([env])
+    assert env["envelope_version"] == 1 and env["text_hmac"] == _MAC

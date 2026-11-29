@@ -129,6 +129,13 @@
     toPage.onmessage = (ev) => {
       if (ev.data && ev.data.t === 'warn') onWarn(ev.data)
       else if (ev.data && ev.data.t === 'notice') onNotice({ ...ev.data, masked: false }) // "masked" is only this file's to claim
+      // A request row plus its message, so the service worker can have Shield hash
+      // it (envelope v2 text_hmac). The text rides only in memory, as hash_text,
+      // and the worker strips it before anything is queued or stored.
+      else if (ev.data && ev.data.t === 'capture' && ev.data.row && ev.data.row.kind === 'browser.chat.request') {
+        const text = typeof ev.data.text === 'string' ? ev.data.text : ''
+        onCapture({ detail: text ? { ...ev.data.row, hash_text: text } : ev.data.row })
+      }
     }
     window.postMessage('shield-agent-port', '*', [channel.port2])
   } catch { toPage = null }

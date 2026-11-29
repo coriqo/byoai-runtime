@@ -4,6 +4,9 @@
  */
 const el = (id) => document.getElementById(id)
 
+// This install's own address, as Shield lists it for approval (never a name it claims).
+try { el('ext-origin').textContent = new URL(chrome.runtime.getURL('')).origin } catch { /* page still works */ }
+
 async function choose(granted) {
   el('err').hidden = true
   try {
