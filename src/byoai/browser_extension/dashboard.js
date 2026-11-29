@@ -169,6 +169,20 @@
     } catch { /* the page works without it */ }
   }
 
+  // A paired desktop Shield that answers: say so and offer its own view. Only the address the worker checked
+  // (a local Shield that proved its key) is opened; nothing here changes who is trusted.
+  let desktopBase = null
+  function checkDesktop() {
+    try {
+      chrome.runtime.sendMessage({ type: 'agent.checkServer' }, (r) => {
+        void chrome.runtime.lastError
+        const ok = r && (r.state === 'ok' || r.state === 'paired') && typeof r.endpoint === 'string'
+        desktopBase = ok ? r.endpoint.replace(/\/api\/browser$/, '') : null
+        el('desktop').hidden = !desktopBase
+      })
+    } catch { el('desktop').hidden = true }
+  }
+
   async function load() {
     const store = await chrome.storage.local.get([S.KEY, S.LOG_KEY, 'consent']).catch(() => ({}))
     render(store[S.KEY], store.consent?.version === globalThis.SHIELD_CONSENT_VERSION)
@@ -198,6 +212,9 @@
   })
   el('prev').addEventListener('click', () => { page--; load() })
   el('next').addEventListener('click', () => { page++; load() })
+  el('open-desktop').addEventListener('click', () => {
+    if (desktopBase && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(desktopBase)) chrome.tabs.create({ url: `${desktopBase}/shield` })
+  })
   el('coriqo-site').addEventListener('click', () => chrome.tabs.create({ url: 'https://coriqo.io' }))
 
   for (const b of document.querySelectorAll('[data-days]')) {
@@ -221,4 +238,5 @@
   if (location.hash === '#timeline' || location.hash === '#coriqo') showTab(location.hash.slice(1))
   load()
   renderCoriqo()
+  checkDesktop()
 })()

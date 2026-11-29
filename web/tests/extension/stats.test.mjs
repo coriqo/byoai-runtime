@@ -277,6 +277,8 @@ describe('dashboard views: series / byApp / topRules', () => {
     expect(read('dashboard.html')).toMatch(/consent\.js[\s\S]*shield-stats\.js[\s\S]*dashboard\.js/)
     expect(read('popup.js')).toMatch(/getURL\('dashboard\.html'\)/)
     expect(js).toMatch(/PAGE_SIZE = 25/)
+    expect(js).toMatch(/agent\.checkServer/)
+    expect(js).toMatch(/\(127\\\.0\\\.0\\\.1\|localhost\)/)
     expect(read('dashboard.html')).toMatch(/id="prev"[\s\S]*id="next"/)
   })
 })
