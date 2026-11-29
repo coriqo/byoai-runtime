@@ -78,3 +78,13 @@ honest-gap or fail makes the scenario row honest-gap or fail.
   cover a desktop client or a pinned service.
 - If a row moves from pass to honest-gap after a code change, withdraw the earlier
   claim.
+
+## Limits
+
+- The desktop proxy sees only HTTP and HTTPS that reach it through the system proxy. It does not see HTTP/3 or other QUIC traffic, which runs over UDP and does not go through an HTTP proxy.
+- An app that talks HTTP/3 directly, and does not fall back to TCP, sends those requests past the proxy. Shield records nothing for them, and no row is written, so a missing row is not proof that no traffic happened.
+- Browsers usually turn QUIC off when a system proxy is set. Apps that ship their own network stack may not, so the size of this gap depends on the app.
+- The browser extension is not affected. It reads requests inside the page, before they reach the network.
+- Missed traffic shows up in two places, and only when the traffic reaches the proxy as TCP: a `desktop.meta` row with `not_covered` for a host that is seen but not inspected (pinned or binary protocols), and a `desktop.health.unmatched` canary row after three send-looking POSTs to a host go unrecognised within ten minutes.
+- If a customer needs full coverage, block outbound UDP 443 at the network, so that browsers and apps fall back to TCP through the proxy. On managed Macs, Chrome's `QuicAllowed` policy set to `false` does the same for Chrome only; other apps need their own setting or the network block.
+- After any change like this, check that the apps in use still connect, and confirm that rows appear for a test send.
