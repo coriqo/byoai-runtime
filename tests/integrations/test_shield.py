@@ -1947,3 +1947,18 @@ def test_rows_dated_now_count_today_in_a_non_utc_zone(tmp_path, monkeypatch, zon
     finally:
         monkeypatch.delenv("TZ")
         _time.tzset()
+
+
+def test_receipt_endpoint_returns_the_receipt_body(tmp_path):
+    # Regression: the handler wrote a str to wfile, so every valid seal got
+    # a 200 with an empty body and a server-side TypeError.
+    cfg = make_cfg(tmp_path)
+    seal = SealChain(cfg).stamp({"interaction": "a", "ts": "14:00", "text_redacted": "hi"})
+    base = _serve(cfg)
+    code, headers, body = _get(base + "/api/receipt/" + seal)
+    assert code == 200
+    assert int(headers["Content-Length"]) == len(body) > 0
+    rc = json.loads(body)
+    assert rc["merkle"]["checkpoint"]["sig"].startswith("ed25519:")
+    code, _, body = _get(base + "/api/receipt/not-a-seal")
+    assert code == 404 and json.loads(body) == {"error": "unknown seal"}
