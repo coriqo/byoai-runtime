@@ -124,7 +124,7 @@ def _group(groups: dict[str, dict[str, Any]], cat: AppCatalog, tag: str | None,
     entry = classify(cat, tag, host)
     key = entry.id if entry else f"unclassified:{tag or host}"
     from_model_list = entry is not None and entry.id in _MODEL_FILE_IDS
-    if from_model_list:
+    if from_model_list and entry is not None:
         # Per-tenant hosts: one group per host, so one approval cannot cover every tenant.
         key = f"{entry.id}:{host or tag}"
     g = groups.setdefault(key, {

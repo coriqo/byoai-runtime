@@ -56,7 +56,7 @@ class ShieldGuardMiddleware:
         raw = b"".join(chunks)
         enc = next((v.decode("latin-1") for k, v in scope["headers"] if k == b"content-encoding"), None)
         try:
-            import anyio
+            import anyio.to_thread
             res = await anyio.to_thread.run_sync(lambda: check_raw(
                 raw, enc, policy=self.policy, on_warn=self.on_warn,
                 key_path=self.key_path, app=self.app_name))

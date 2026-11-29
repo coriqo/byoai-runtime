@@ -79,7 +79,7 @@ def runs(tmp_path_factory) -> dict:
         done = subprocess.run([node, str(SCRIPT), str(EXT), host, str(f)],
                               capture_output=True, text=True, encoding="utf-8", timeout=60)
         assert done.returncode == 0, done.stderr
-        for (name, *_), r in zip(mine, json.loads(done.stdout.strip().splitlines()[-1])):
+        for (name, *_), r in zip(mine, json.loads(done.stdout.strip().splitlines()[-1]), strict=True):
             res[name] = r
     return res
 

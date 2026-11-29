@@ -7,6 +7,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -60,7 +61,7 @@ def test_server_device_and_lock_paths():
     assert shield.merge_policy({"on_personal_account": {"gemini": "ban", "claude": "warn"}})["on_personal_account"] == {"claude": "warn"}
 
 
-def _node(expr: str, arg) -> object:
+def _node(expr: str, arg) -> Any:
     script = ("const W=require(process.argv[1]+'/work-scope.js');const N=require(process.argv[1]+'/shield-nudge.js');"
               "const a=JSON.parse(process.argv[2]);process.stdout.write(JSON.stringify(" + expr + "))")
     r = subprocess.run(["node", "-e", script, str(EXT), json.dumps(arg)], capture_output=True, text=True, check=True)

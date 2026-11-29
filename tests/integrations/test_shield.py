@@ -1907,10 +1907,10 @@ def test_chrome_and_moz_origins_stay_distinct_and_official_is_marked(tmp_path, k
     buf = io.StringIO()
     sh.run_approve_browser([], out=buf, cfg=cfg)
     lines = buf.getvalue().splitlines()
-    assert any(l.strip() == "chrome-extension://same-id" for l in lines)
-    assert any(l.strip() == "moz-extension://same-id" for l in lines)
-    assert any(sh.OFFICIAL_EXTENSION_IDS[0] in l and "[official]" in l for l in lines)
-    assert not any("same-id" in l and "[official]" in l for l in lines)
+    assert any(ln.strip() == "chrome-extension://same-id" for ln in lines)
+    assert any(ln.strip() == "moz-extension://same-id" for ln in lines)
+    assert any(sh.OFFICIAL_EXTENSION_IDS[0] in ln and "[official]" in ln for ln in lines)
+    assert not any("same-id" in ln and "[official]" in ln for ln in lines)
     assert sh.approve_browser(cfg, "moz-extension://same-id") == "moz-extension://same-id"
     assert sh._approved_origins(cfg) == ["moz-extension://same-id"]
     assert [e["origin"] for e in sh.pending_browsers(cfg)][0] == "chrome-extension://same-id"
