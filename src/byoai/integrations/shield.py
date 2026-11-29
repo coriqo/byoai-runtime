@@ -85,6 +85,14 @@ IDENTITY_PREFIX = b"byoai-shield-identity:"
 # line. A different prefix from IDENTITY_PREFIX and from every seal/checkpoint
 # format, so a signature made for one purpose can never pass for another.
 LINK_PROOF_PREFIX = b"coriqo-shield-link-v1\n"
+
+# What /api/browser/pair signs: this prefix, the extension's nonce, a newline and
+# the new pairing secret. Signed with the device key the extension already pinned,
+# so the extension keeps only a secret issued by its own Shield. Its own prefix,
+# so it can never pass for an identity, link-proof or seal signature.
+BROWSER_PAIR_PREFIX = b"byoai-shield-browser-pair-v1\n"
+#: Header carrying the pairing secret on /api/browser/hmac.
+BROWSER_PAIR_HEADER = "X-Shield-Pair"
 _PROOF_NONCE = re.compile(r"[A-Za-z0-9_.~+/=-]{8,256}")
 _PROOF_TENANT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -2385,6 +2393,181 @@ class Feed:
 # cross-site JSON POST needs a CORS preflight this server never approves.
 
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "[::1]")
+#: Largest message /api/browser/hmac will hash (a body, not a row).
+BROWSER_HMAC_MAX_BYTES = 4 * 1024 * 1024
+#: /api/browser/hmac budget: a person sends a few messages a minute; this caps
+#: how fast anything holding an extension origin can use Shield as a hash oracle.
+BROWSER_HMAC_PER_MINUTE = 30
+#: /api/browser/pair budget: pairing happens once per install or re-trust.
+BROWSER_PAIR_PER_MINUTE = 5
+
+
+#: Unauthenticated rejects on /api/browser/pair and /api/browser/hmac, per minute,
+#: counted apart from the paired extension's own budget.
+BROWSER_REJECTS_PER_MINUTE = 120
+
+
+def browser_pair_path(cfg: "ShieldConfig") -> Path:
+    """The pairing record: the paired extension's origin and the sha256 of its
+    secret (never the secret)."""
+    return cfg.key_dir / "browser_pair.json"
+
+
+def browser_pair_record(cfg: "ShieldConfig") -> dict | None:
+    """{origin, sha256} of the paired extension, or None when none is paired."""
+    try:
+        rec = json.loads(browser_pair_path(cfg).read_text())
+    except (OSError, ValueError):
+        return None
+    if (not isinstance(rec, dict) or not isinstance(rec.get("origin"), str)
+            or not rec["origin"].startswith(EXTENSION_SCHEMES)
+            or not isinstance(rec.get("sha256"), str) or not _SHA256.fullmatch(rec["sha256"])):
+        return None
+    return rec
+
+
+def issue_browser_pair(cfg: "ShieldConfig", origin: str) -> str:
+    """Write a new secret for ``origin``; only the caller decides whether that's allowed."""
+    import secrets
+    secret = secrets.token_hex(32)
+    cfg.key_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_private(browser_pair_path(cfg), json.dumps(
+        {"origin": origin, "sha256": hashlib.sha256(secret.encode()).hexdigest()}))
+    return secret
+
+
+def browser_pair_ok(cfg: "ShieldConfig", origin: object, presented: object) -> bool | None:
+    """None when no extension is paired; else whether this origin holds its secret."""
+    import hmac
+    rec = browser_pair_record(cfg)
+    if rec is None:
+        return None
+    if origin != rec["origin"] or not isinstance(presented, str) or not _SHA256.fullmatch(presented):
+        return False
+    return hmac.compare_digest(hashlib.sha256(presented.encode()).hexdigest(), rec["sha256"])
+
+
+#: Extension IDs this Shield pairs with on sight: the published build's fixed ID
+#: (the manifest `key`). Anything in BYOAI_SHIELD_EXTENSION_IDS is added; any other
+#: extension waits for the user (`byoai-shield approve-browser`).
+OFFICIAL_EXTENSION_IDS = ("jbbongpiablbbmfflcaafjbeejeododc",)
+
+
+def _extension_id(origin: str) -> str:
+    return origin.split("://", 1)[1].rstrip("/") if "://" in origin else ""
+
+
+def browser_pending_path(cfg: "ShieldConfig") -> Path:
+    return cfg.key_dir / "browser_pair_pending.json"
+
+
+def browser_approved_path(cfg: "ShieldConfig") -> Path:
+    return cfg.key_dir / "browser_pair_approved.json"
+
+
+def _approved_origins(cfg: "ShieldConfig") -> list[str]:
+    try:
+        got = json.loads(browser_approved_path(cfg).read_text())
+    except (OSError, ValueError):
+        return []
+    return [o for o in got if isinstance(o, str) and o.startswith(EXTENSION_SCHEMES)] \
+        if isinstance(got, list) else []
+
+
+def browser_origin_trusted(cfg: "ShieldConfig", origin: str) -> bool:
+    """May this extension origin pair without asking: an official ID, one pinned
+    by the admin in BYOAI_SHIELD_EXTENSION_IDS, or one the user approved."""
+    import os
+    if not origin.startswith(EXTENSION_SCHEMES):
+        return False
+    ext_id = _extension_id(origin)
+    env = [x.strip() for x in os.environ.get("BYOAI_SHIELD_EXTENSION_IDS", "").split(",") if x.strip()]
+    return ext_id in OFFICIAL_EXTENSION_IDS or ext_id in env or origin in _approved_origins(cfg)
+
+
+#: At most this many extensions wait for approval at once. A full list drops its
+#: oldest entry for a new one, so a new request is never silently ignored.
+MAX_PENDING_BROWSERS = 10
+#: A waiting request expires after this long; asking again re-lists it.
+PENDING_BROWSER_TTL_S = 15 * 60
+
+
+def pending_browsers(cfg: "ShieldConfig", now: float | None = None) -> list[dict]:
+    """Extensions waiting for approval and not expired, oldest first:
+    [{origin, id, at, official}]. The origin (scheme included) is the identity;
+    nothing the extension says about itself is shown."""
+    now = time.time() if now is None else now
+    try:
+        got = json.loads(browser_pending_path(cfg).read_text())
+    except (OSError, ValueError):
+        return []
+    out = []
+    for e in got if isinstance(got, list) else []:
+        if not (isinstance(e, dict) and isinstance(e.get("origin"), str)
+                and e["origin"].startswith(EXTENSION_SCHEMES)):
+            continue
+        at = e.get("at")
+        if not isinstance(at, (int, float)) or isinstance(at, bool) or now - at > PENDING_BROWSER_TTL_S:
+            continue
+        ext_id = _extension_id(e["origin"])
+        out.append({"origin": e["origin"], "id": ext_id, "at": at,
+                    "official": ext_id in OFFICIAL_EXTENSION_IDS})
+    return out
+
+
+def _write_pending(cfg: "ShieldConfig", entries: list[dict]) -> None:
+    cfg.key_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_private(browser_pending_path(cfg), json.dumps(
+        [{"origin": e["origin"], "at": e["at"]} for e in entries]))
+
+
+def note_pending_browser(cfg: "ShieldConfig", origin: str, now: float | None = None) -> None:
+    """Add an unknown extension to the waiting list. A listed origin keeps its entry
+    (never overwritten by another); a full list drops its oldest entry."""
+    now = time.time() if now is None else now
+    waiting = pending_browsers(cfg, now)
+    if any(e["origin"] == origin for e in waiting):
+        return
+    waiting.append({"origin": origin, "at": int(now)})
+    _write_pending(cfg, waiting[-MAX_PENDING_BROWSERS:])
+
+
+def clear_pending_browsers(cfg: "ShieldConfig") -> int:
+    """Empty the waiting list (`byoai-shield approve-browser --clear`). Returns how many."""
+    n = len(pending_browsers(cfg))
+    try:
+        browser_pending_path(cfg).unlink()
+    except FileNotFoundError:
+        pass
+    return n
+
+
+def approve_browser(cfg: "ShieldConfig", origin: str) -> str | None:
+    """The user's approval of one waiting extension, named by its full origin as
+    listed (`byoai-shield approve-browser chrome-extension://<id>`), so a
+    chrome-extension and a moz-extension with the same ID stay distinct. Only that
+    origin is approved and taken off the list. Returns it, or None if not waiting."""
+    waiting = pending_browsers(cfg)
+    if not isinstance(origin, str) or not any(e["origin"] == origin for e in waiting):
+        return None
+    approved = _approved_origins(cfg)
+    if origin not in approved:
+        approved.append(origin)
+    cfg.key_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_private(browser_approved_path(cfg), json.dumps(approved))
+    _write_pending(cfg, [e for e in waiting if e["origin"] != origin])
+    return origin
+
+
+def unpair_browser(cfg: "ShieldConfig") -> bool:
+    """Forget the paired extension and the waiting list (the user's explicit action:
+    `byoai-shield unpair-browser`). The next extension to pair becomes the paired one."""
+    clear_pending_browsers(cfg)
+    try:
+        browser_pair_path(cfg).unlink()
+        return True
+    except FileNotFoundError:
+        return False
 EXTENSION_SCHEMES = ("chrome-extension://", "moz-extension://")
 BROWSER_KINDS = ("browser.chat.request", "browser.chat.status", "browser.chat.reply",
                  "browser.chat.attachment", "browser.health.unmatched",
@@ -2425,7 +2608,8 @@ def request_problem(method: str, path: str, headers) -> str | None:
     if ctype != "application/json":
         return "Send JSON with Content-Type: application/json."
     origin = (headers.get("Origin") or "").strip()
-    if path in ("/api/browser", "/api/coriqo/link", "/api/coriqo/proof"):
+    if path in ("/api/browser", "/api/browser/hmac", "/api/browser/pair",
+                "/api/coriqo/link", "/api/coriqo/proof"):
         if not origin.startswith(EXTENSION_SCHEMES):
             return "Only the Shield browser extension can use this."
         pinned = [x.strip() for x in os.environ.get(
@@ -2502,7 +2686,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 # A tool call's ledger digest, with or without the ledger's "sha256:" prefix.
 _PAYLOAD_HASH = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
 _MANDATE_VERDICTS = frozenset({"allowed", "flagged", "blocked", "pending_approval"})
-_NAME_HASH = re.compile(r"hmac-sha256:[0-9a-f]{64}")
+from byoai.integrations.shield_events import HMAC_RE as _NAME_HASH  # noqa: E402
 _RULES_VERSION = re.compile(r"[0-9a-f]{12}")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,48}")
 _MIME = re.compile(r"[A-Za-z0-9!#$&^_.+-]{1,60}/[A-Za-z0-9!#$&^_.+-]{1,80}")
@@ -2599,6 +2783,12 @@ def clean_browser_row(row: object) -> dict | None:
         out["name_hash"] = row["name_hash"]
     if isinstance(row.get("scanned"), bool):
         out["scanned"] = row["scanned"]
+    # Envelope v2: the keyed hash of a sent message, from /api/browser/hmac
+    # (the same fingerprint the desktop proxy writes), so one message seen by
+    # both collectors can be matched. Only the hash: a raw text is never kept.
+    if (row["kind"] == "browser.chat.request" and isinstance(row.get("text_hmac"), str)
+            and _NAME_HASH.fullmatch(row["text_hmac"])):
+        out["text_hmac"] = row["text_hmac"]
     # A page can't say "not read" about text: a text type of a size the rules
     # read is always recorded as scanned (and check-file then holds it to that).
     if (row["kind"] == "browser.chat.attachment"
@@ -2658,6 +2848,23 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
 
     # Dedupe across the extension's batch retries; shared by all requests.
     browser_dedupe = {"ids": set(), "order": []}
+    # Call times in the last minute. The paired extension's budgets are spent only
+    # by authenticated calls; rejects have their own cap, so a page or another
+    # extension hammering the endpoints can't use up the real extension's budget.
+    hmac_calls: list[float] = []
+    pair_calls: list[float] = []
+    reject_calls: list[float] = []
+    hmac_lock = threading.Lock()
+    pair_lock = threading.Lock()
+
+    def _over_budget(calls: list[float], limit: int) -> bool:
+        with hmac_lock:
+            now = time.monotonic()
+            calls[:] = [t for t in calls if now - t < 60.0]
+            if len(calls) >= limit:
+                return True
+            calls.append(now)
+            return False
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code, body, ctype="application/json",
@@ -2843,6 +3050,12 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if self.path.split("?")[0] == "/api/browser":
                 self._browser_ingest()
                 return
+            if self.path.split("?")[0] == "/api/browser/hmac":
+                self._browser_hmac()
+                return
+            if self.path.split("?")[0] == "/api/browser/pair":
+                self._browser_pair()
+                return
             if self.path.split("?")[0] == "/api/coriqo/enrol":
                 self._enrol()
                 return
@@ -2942,6 +3155,103 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 feed.poll()
             self._send(200, json.dumps(
                 {"accepted": accepted, "sealed_total": feed.seals.total}).encode())
+
+        def _read_json(self, cap: int):
+            """The JSON body, or None after answering 400. Content-Length must be a plain
+            non-negative integer no larger than ``cap``; exactly that many bytes are read,
+            under a socket timeout, so a short or slow body can't hold the thread."""
+            raw_len = (self.headers.get("Content-Length") or "").strip()
+            if not raw_len.isdigit() or int(raw_len) > cap:
+                self._browser_reject(400, b'{"error":"bad Content-Length"}')
+                return None
+            n = int(raw_len)
+            try:
+                self.connection.settimeout(5.0)
+                data = self.rfile.read(n) if n else b""
+            except OSError:
+                self._browser_reject(400, b'{"error":"body not received"}')
+                return None
+            if len(data) != n:
+                self._browser_reject(400, b'{"error":"body not received"}')
+                return None
+            try:
+                return json.loads(data or b"{}")
+            except Exception:
+                self._browser_reject(400, b'{"error":"invalid json"}')
+                return None
+
+        def _browser_reject(self, code: int, body: bytes) -> None:
+            if _over_budget(reject_calls, BROWSER_REJECTS_PER_MINUTE):
+                code, body = 429, b'{"error":"too many requests"}'
+            self._send(code, body)
+
+        def _browser_pair(self) -> None:
+            """Issue the extension's pairing secret (extension origin only).
+
+            The first extension origin to pair is pinned. After that, another origin
+            is refused, and the pinned one gets a new secret only by presenting its
+            current one; a lost secret needs `byoai-shield unpair-browser`. The reply
+            is signed with the device key over the extension's nonce, so the extension
+            can check it came from the Shield it pinned. Only a hash is stored."""
+            origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+            payload = self._read_json(1024)
+            if payload is None:
+                return
+            nonce = payload.get("nonce") if isinstance(payload, dict) else None
+            if not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{16,64}", nonce):
+                self._browser_reject(400, b'{"error":"expected {nonce: hex}"}')
+                return
+            with pair_lock:  # check and write as one step, so two first pairings can't both win
+                rec = browser_pair_record(cfg)
+                if rec is None and not browser_origin_trusted(cfg, origin):
+                    # Not an extension Shield knows: it waits for the user, and gets no secret.
+                    note_pending_browser(cfg, origin)
+                    self._browser_reject(202, json.dumps({
+                        "pending": True,
+                        "error": "waiting for approval: run byoai-shield approve-browser"}).encode())
+                    return
+                if rec is not None:
+                    if origin != rec["origin"]:
+                        self._browser_reject(403, b'{"error":"another extension is paired"}')
+                        return
+                    if not browser_pair_ok(cfg, origin, self.headers.get(BROWSER_PAIR_HEADER)):
+                        self._browser_reject(
+                            403, b'{"error":"already paired: run byoai-shield unpair-browser"}')
+                        return
+                if _over_budget(pair_calls, BROWSER_PAIR_PER_MINUTE):
+                    self._send(429, b'{"error":"too many requests"}')
+                    return
+                secret = issue_browser_pair(cfg, origin)
+            key = feed.seals._key
+            sig = key.sign(BROWSER_PAIR_PREFIX + nonce.encode() + b"\n" + secret.encode())
+            self._send(200, json.dumps({"secret": secret, "public_key": key.public_key_b64,
+                                        "sig": sig}).encode())
+
+        def _browser_hmac(self) -> None:
+            """Keyed hash of one message for the paired extension. The proxy's own
+            fingerprint, so the key never leaves Shield. The text is hashed in memory
+            and dropped: never logged, stored or echoed."""
+            # Only the extension that paired with this Shield (its origin plus the
+            # secret issued at pairing). No pairing, no hashing: the text is not read.
+            origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+            paired = browser_pair_ok(cfg, origin, self.headers.get(BROWSER_PAIR_HEADER))
+            if paired is None:
+                self._browser_reject(403, b'{"error":"no extension is paired"}')
+                return
+            if not paired:
+                self._browser_reject(403, b'{"error":"not the paired extension"}')
+                return
+            if _over_budget(hmac_calls, BROWSER_HMAC_PER_MINUTE):
+                self._send(429, b'{"error":"too many requests"}')
+                return
+            payload = self._read_json(BROWSER_HMAC_MAX_BYTES)
+            if payload is None:
+                return
+            text = payload.get("text") if isinstance(payload, dict) else None
+            if not isinstance(text, str) or not text:
+                self._send(400, b'{"error":"expected {text: ...}"}')
+                return
+            self._send(200, json.dumps({"text_hmac": fingerprint(text)}).encode())
 
         def _link_proof(self) -> None:
             """Sign Coriqo's one-time nonce with this device's key, so Coriqo can tell the key
@@ -3103,6 +3413,43 @@ def default_paths(ledger: str | Path) -> ShieldConfig:
     )
 
 
+def run_approve_browser(argv: list[str], out=None, cfg: "ShieldConfig | None" = None) -> int:
+    """CLI for approving a waiting browser extension. No origin lists and approves
+    nothing; an origin must be given exactly as listed; --clear empties the list."""
+    import argparse
+    out = out or _sys.stdout
+    ap = argparse.ArgumentParser(prog="byoai-shield approve-browser")
+    ap.add_argument("origin", nargs="?",
+                    help="the full address shown in the list, e.g. chrome-extension://<id>")
+    ap.add_argument("--clear", action="store_true", help="empty the waiting list")
+    ap.add_argument("--ledger", default=str(DATA_DIR / "captures.jsonl"))
+    args = ap.parse_args(argv)
+    cfg = cfg or default_paths(args.ledger)
+    if args.clear:
+        print(f"Cleared {clear_pending_browsers(cfg)} waiting extension(s).", file=out)
+        return 0
+    waiting = pending_browsers(cfg)
+    if not args.origin:
+        if not waiting:
+            print("No browser extension is waiting for approval.", file=out)
+            return 0
+        print("Waiting to pair (requests expire after 15 minutes). Compare the address with the one\n"
+              "the extension shows on its welcome page or popup, then run:\n"
+              "  byoai-shield approve-browser <address>", file=out)
+        for e in waiting:
+            tag = "  [official]" if e["official"] else ""
+            print(f"  {e['origin']}{tag}", file=out)
+        return 0
+    print(f"Approving {args.origin} ...", file=out)
+    origin = approve_browser(cfg, args.origin)
+    if not origin:
+        print(f"{args.origin} is not waiting for approval (use the full address as listed); "
+              "nothing approved.", file=out)
+        return 1
+    print(f"Approved {origin}. It pairs the next time it connects.", file=out)
+    return 0
+
+
 def main() -> None:  # console-script entrypoint: byoai-shield
     import argparse
 
@@ -3110,6 +3457,19 @@ def main() -> None:  # console-script entrypoint: byoai-shield
         # `byoai-shield enrol ...`: set this Mac up from a managed token, then exit.
         from byoai.integrations import shield_enrol
         raise SystemExit(shield_enrol.run_enrol(_sys.argv[2:]))
+
+    if len(_sys.argv) > 1 and _sys.argv[1] == "approve-browser":
+        # `byoai-shield approve-browser`: list the extensions waiting to pair.
+        # `byoai-shield approve-browser <extension-id>`: approve exactly that one.
+        raise SystemExit(run_approve_browser(_sys.argv[2:]))
+
+    if len(_sys.argv) > 1 and _sys.argv[1] == "unpair-browser":
+        # `byoai-shield unpair-browser [ledger]`: forget the paired browser extension,
+        # so the next one to pair (after a reinstall, say) is accepted. Then exit.
+        ledger = _sys.argv[2] if len(_sys.argv) > 2 else str(DATA_DIR / "captures.jsonl")
+        done = unpair_browser(default_paths(ledger))
+        print("Browser extension unpaired." if done else "No browser extension was paired.")
+        raise SystemExit(0)
 
     if len(_sys.argv) > 1 and _sys.argv[1] == "discover":
         # `byoai-shield discover`: read-only list of AI tooling on this computer, then exit.

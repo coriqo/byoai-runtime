@@ -45,7 +45,12 @@
       "description": "Existing row kind. For recorder events, the EventKind value (tool_use, tool_result, mandate_verdict); recorder payloads do not carry it."
     },
     "envelope_version": {
-      "const": 1
+      "type": "integer",
+      "enum": [
+        1,
+        2
+      ],
+      "description": "Format version. 2 adds text_hmac on browser.chat.request; every other row stays 1. JSON Schema counts 2.0 as the integer 2, so emitters must write a bare integer; consumers that care should check the parsed type."
     },
     "ai_event_type": {
       "enum": [
@@ -170,6 +175,7 @@
             "detection",
             "wall_clock",
             "chars",
+            "text_hmac",
             "wire",
             "sent_at",
             "row_id",
@@ -193,6 +199,56 @@
             "status"
           ]
         }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "pattern": "^browser\\."
+          }
+        },
+        "required": [
+          "kind",
+          "text_hmac"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "browser.chat.request"
+          },
+          "envelope_version": {
+            "type": "integer",
+            "const": 2
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "envelope_version": {
+            "type": "integer",
+            "const": 2
+          }
+        },
+        "required": [
+          "envelope_version"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kind": {
+            "const": "browser.chat.request"
+          },
+          "text_hmac": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text_hmac"
+        ]
       }
     },
     {

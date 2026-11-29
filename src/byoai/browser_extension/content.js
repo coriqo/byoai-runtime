@@ -32,7 +32,7 @@
   } catch { /* cross-origin parent: this frame is its own page */ }
   window.__shieldCapturePatched = true
   // Which build this tab runs (a tab opened before a reload keeps old code).
-  try { Object.defineProperty(window, '__shieldVersion', { value: '0.11.0' }) } catch { /* already set */ }
+  try { Object.defineProperty(window, '__shieldVersion', { value: '0.11.1' }) } catch { /* already set */ }
 
   // Which app this host is: from the generated shield-sites.js (sites.json).
   const site = ((window.__shieldSites && window.__shieldSites.sites) || [])
@@ -206,6 +206,9 @@
     const isObj = body && typeof body === 'object' && !Array.isArray(body)
     const text = isObj ? messageText(body) : ''
     const facts = { chars: text ? text.length : raw.length }
+    // Only with consent, and only for a send that goes out: a blocked or
+    // cancelled send's text never leaves the page, not even to local Shield.
+    const hashable = config.consented ? text : ''
     let decide = isObj ? allText(body) : ''
     let oversize = false
     if (decide.length > SCAN_MAX) {
@@ -216,24 +219,24 @@
     const lastFlags = (text ? scan(text) : [])
     facts.flags = lastFlags.map((h) => `${h.tier}:${h.name}`) // last message, as Python
     if (oversize) facts.flags.push('flag:oversize')
-    if (!governing()) return { facts, raw }
-    if (!core) return { facts: { ...facts, verdict: 'blocked' }, raw, blocked: ['core_missing'] }
+    if (!governing()) return { text: hashable, facts, raw }
+    if (!core) return { facts: { ...facts, verdict: 'blocked' }, raw, blocked: ['core_missing'] } // stopped: no text out
     const top = hits.reduce((m, h) => Math.max(m, ORDER[h.action]), 0)
     const named = (a) => hits.filter((h) => h.action === a).map((h) => h.name)
     if (top === ORDER.block) {
-      return { facts: { ...facts, verdict: 'blocked' }, raw, blocked: named('block') }
+      return { facts: { ...facts, verdict: 'blocked' }, raw, blocked: named('block') } // stopped: no text out
     }
     const names = new Set(hits.filter(redactable).map((h) => h.name))
     if (top === ORDER.warn) {
       const keep = new Set(hits.filter((h) => h.tier !== 'flag' && h.action === 'redact').map((h) => h.name))
-      return { facts, raw, warn: { labels: named('warn'), names, keep } }
+      return { text: hashable, facts, raw, warn: { labels: named('warn'), names, keep } }
     }
     let out = raw
     let redactions = []
     if (names.size) ({ raw: out, rules: redactions } = redactJsonBody(raw, names))
     facts.redactions = redactions
     facts.verdict = redactions.length ? `redacted(${redactions.length})` : config.mode
-    return { facts, raw: out }
+    return { text: hashable, facts, raw: out }
   }
 
   /*
@@ -280,7 +283,12 @@
    */
   let gate = null
   const GATE_MS = 10_000
-  function emit(detail) {
+  /*
+   * `text` (a request's last message, unredacted) never goes on the event:
+   * it travels only over the private port, so the relay can have Shield
+   * hash it with the proxy's key. The row and the event hold no text.
+   */
+  function emit(detail, text) {
     if (detail && (detail.kind === 'browser.chat.request' || detail.kind === 'browser.chat.attachment')) {
       detail = { stage: 'network', ...detail }
       // One decision's id goes on the first network row after it, then it is spent.
@@ -288,6 +296,9 @@
         if (Date.now() - gate.at < GATE_MS) detail.gate_id = gate.id
         gate = null
       }
+    }
+    if (text && port && detail && detail.kind === 'browser.chat.request') {
+      try { port.postMessage({ t: 'capture', row: detail, text }); return } catch { /* relay gone: no hash */ }
     }
     window.dispatchEvent(new CustomEvent('shield-agent-capture', { detail }))
   }
@@ -312,29 +323,29 @@
   // ask or stop, record, then send.
   function send(self, input, init, raw, wire) {
     lastInspected = Date.now()
-    const { facts, raw: out, blocked, warn } = inspect(raw)
+    const { facts, raw: out, blocked, warn, text } = inspect(raw)
     // Ties this send's reply row to it, however many sends overlap.
     const sendId = newId()
     const base = { app, wire: wire.slice(0, 60), send_id: sendId }
     if (warn) {
       return askUser(sendId, warn.labels).then((choice) => {
         if (choice === 'cancelled') {
-          emit({ kind: 'browser.chat.request', ...base, ...facts, verdict: 'warned\u2192cancelled' })
+          emit({ kind: 'browser.chat.request', ...base, ...facts, verdict: 'warned\u2192cancelled' }) // not sent: no text
           return refusal(warn.labels)
         }
         // Send anyway skips only the warned hits: redact-tier ones still go.
         const extra = choice === 'no_relay' ? { reason: 'no_relay' } : {}
         if (choice === 'sent') {
           const { raw: red, rules } = redactJsonBody(raw, warn.keep)
-          emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192sent' })
+          emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192sent' }, text)
           return go(self, input, init, raw, red, facts, sendId)
         }
         const { raw: red, rules } = redactJsonBody(raw, warn.names)
-        emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192redacted', ...extra })
+        emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192redacted', ...extra }, text)
         return go(self, input, init, raw, red, facts, sendId)
       })
     }
-    emit({ kind: 'browser.chat.request', ...base, ...facts })
+    emit({ kind: 'browser.chat.request', ...base, ...facts }, blocked ? '' : text)
     if (blocked) {
       // The app just puts the text back in the box; say why. Rule names only.
       try { port && port.postMessage({ t: 'notice', message: true, labels: blocked, verdict: 'blocked' }) } catch { /* relay gone */ }
@@ -794,7 +805,7 @@
           lastInspected = Date.now()
           const r = inspect(body)
           emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), ...r.facts,
-            ...(r.warn ? { verdict: 'warned\u2192redacted', reason: 'xhr' } : {}) })
+            ...(r.warn ? { verdict: 'warned\u2192redacted', reason: 'xhr' } : {}) }, r.blocked ? '' : r.text)
           if (r.blocked) {
             try { port && port.postMessage({ t: 'notice', message: true, labels: r.blocked, verdict: 'blocked' }) } catch { /* relay gone */ }
             failLikeNetwork(this)

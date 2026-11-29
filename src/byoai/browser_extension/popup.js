@@ -59,6 +59,7 @@ function drawIcon(name) {
 document.addEventListener('DOMContentLoaded', async () => {
   drawIcon('pending')
   el('ext-id').textContent = chrome.runtime.id
+  try { el('ext-origin').textContent = new URL(chrome.runtime.getURL('')).origin } catch { /* not shown */ }
   wire()
   await refresh()
 })
