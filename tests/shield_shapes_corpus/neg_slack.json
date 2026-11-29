@@ -1,0 +1,15 @@
+{
+ "host": "slack.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": null,
+ "body": {
+  "channel": "C1",
+  "text": "hi",
+  "blocks": [
+   {
+    "type": "section"
+   }
+  ]
+ }
+}

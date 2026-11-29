@@ -1,0 +1,10 @@
+{
+ "host": "localhost",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": "prompt_completion",
+ "body": {
+  "model": "llama-sample:8b",
+  "prompt": "hi"
+ }
+}

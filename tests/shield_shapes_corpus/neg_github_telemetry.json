@@ -1,0 +1,15 @@
+{
+ "host": "telemetry.github.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": null,
+ "body": {
+  "events": [
+   {
+    "name": "view",
+    "ts": 1
+   }
+  ],
+  "contents": "opaque"
+ }
+}

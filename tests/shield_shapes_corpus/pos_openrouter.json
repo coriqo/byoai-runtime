@@ -1,0 +1,15 @@
+{
+ "host": "llm-e.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": "chat_messages",
+ "body": {
+  "model": "vendor/model-sample",
+  "messages": [
+   {
+    "role": "user",
+    "content": "hello sample"
+   }
+  ]
+ }
+}

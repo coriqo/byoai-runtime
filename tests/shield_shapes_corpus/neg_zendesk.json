@@ -1,0 +1,14 @@
+{
+ "host": "support.zendesk.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": null,
+ "body": {
+  "ticket": {
+   "subject": "s",
+   "comment": {
+    "body": "b"
+   }
+  }
+ }
+}

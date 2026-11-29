@@ -1,0 +1,19 @@
+{
+ "host": "docs.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": null,
+ "body": {
+  "contents": [
+   {
+    "type": "text",
+    "text": "doc body"
+   }
+  ],
+  "requests": [
+   {
+    "insert": "x"
+   }
+  ]
+ }
+}

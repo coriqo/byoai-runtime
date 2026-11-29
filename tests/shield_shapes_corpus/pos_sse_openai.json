@@ -1,0 +1,8 @@
+{
+ "host": "api.example.test",
+ "method": "GET",
+ "content_type": "application/json",
+ "expect": "sse_delta",
+ "body": null,
+ "response_head": "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"model\":\"gpt-sample-1\",\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n"
+}

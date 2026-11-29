@@ -1,0 +1,15 @@
+{
+ "host": "api.example.test",
+ "method": "GET",
+ "content_type": "application/json",
+ "expect": null,
+ "body": {
+  "model": "m",
+  "messages": [
+   {
+    "role": "user",
+    "content": "hello sample"
+   }
+  ]
+ }
+}

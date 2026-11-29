@@ -1,0 +1,236 @@
+{
+  "kind": "browser.receipt",
+  "valid": [
+    {
+      "v": 1,
+      "kind": "block",
+      "app": "chatgpt",
+      "at": 1764400000000,
+      "rule_ids": [
+        "aws_access_key"
+      ],
+      "tier": "secret",
+      "chars": 212,
+      "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ext_version": "0.12.0",
+      "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+      "seq": 7,
+      "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "v": 1,
+      "kind": "redact",
+      "app": "chatgpt",
+      "at": 1764400000000,
+      "rule_ids": [
+        "email"
+      ],
+      "tier": "pii",
+      "chars": 212,
+      "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ext_version": "0.12.0",
+      "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+      "seq": 8,
+      "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "v": 1,
+      "kind": "gap",
+      "app": "none",
+      "at": 1764400000000,
+      "rule_ids": [],
+      "tier": "none",
+      "chars": 0,
+      "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "ext_version": "0.12.0",
+      "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+      "seq": 9,
+      "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "message text must never be a field",
+      "row": {
+        "v": 1,
+        "kind": "block",
+        "app": "chatgpt",
+        "at": 1764400000000,
+        "rule_ids": [
+          "aws_access_key"
+        ],
+        "tier": "secret",
+        "chars": 212,
+        "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ext_version": "0.12.0",
+        "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+        "seq": 7,
+        "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "text": "hello"
+      }
+    },
+    {
+      "why": "unknown kind",
+      "row": {
+        "v": 1,
+        "kind": "allow",
+        "app": "chatgpt",
+        "at": 1764400000000,
+        "rule_ids": [
+          "aws_access_key"
+        ],
+        "tier": "secret",
+        "chars": 212,
+        "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ext_version": "0.12.0",
+        "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+        "seq": 7,
+        "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "why": "sig wrong length",
+      "row": {
+        "v": 1,
+        "kind": "block",
+        "app": "chatgpt",
+        "at": 1764400000000,
+        "rule_ids": [
+          "aws_access_key"
+        ],
+        "tier": "secret",
+        "chars": 212,
+        "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ext_version": "0.12.0",
+        "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+        "seq": 7,
+        "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sig": "abc"
+      }
+    },
+    {
+      "why": "seq must be >= 0",
+      "row": {
+        "v": 1,
+        "kind": "block",
+        "app": "chatgpt",
+        "at": 1764400000000,
+        "rule_ids": [
+          "aws_access_key"
+        ],
+        "tier": "secret",
+        "chars": 212,
+        "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ext_version": "0.12.0",
+        "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+        "seq": -1,
+        "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "why": "missing prev",
+      "row": {
+        "v": 1,
+        "kind": "block",
+        "app": "chatgpt",
+        "at": 1764400000000,
+        "rule_ids": [
+          "aws_access_key"
+        ],
+        "tier": "secret",
+        "chars": 212,
+        "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ext_version": "0.12.0",
+        "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+        "seq": 7,
+        "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "why": "a sentence is not an identifier (app)",
+      "row": {
+        "v": 1,
+        "kind": "block",
+        "app": "my key is AKIA1234 please fix this",
+        "at": 1764400000000,
+        "rule_ids": [
+          "aws_access_key"
+        ],
+        "tier": "secret",
+        "chars": 212,
+        "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ext_version": "0.12.0",
+        "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+        "seq": 7,
+        "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "why": "version must be the integer 1, not true",
+      "row": {
+        "v": true,
+        "kind": "block",
+        "app": "chatgpt",
+        "at": 1764400000000,
+        "rule_ids": [
+          "aws_access_key"
+        ],
+        "tier": "secret",
+        "chars": 212,
+        "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ext_version": "0.12.0",
+        "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+        "seq": 7,
+        "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "why": "version must be the integer 1, not 1.0",
+      "row": {
+        "v": 1.0,
+        "kind": "block",
+        "app": "chatgpt",
+        "at": 1764400000000,
+        "rule_ids": [
+          "aws_access_key"
+        ],
+        "tier": "secret",
+        "chars": 212,
+        "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ext_version": "0.12.0",
+        "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+        "seq": 7,
+        "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    },
+    {
+      "why": "rule id too long",
+      "row": {
+        "v": 1,
+        "kind": "block",
+        "app": "chatgpt",
+        "at": 1764400000000,
+        "rule_ids": [
+          "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+        ],
+        "tier": "secret",
+        "chars": 212,
+        "policy_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "ext_version": "0.12.0",
+        "browser_key_id": "bk_bbbbbbbbbbbbbbbb",
+        "seq": 7,
+        "prev": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sig": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      }
+    }
+  ]
+}

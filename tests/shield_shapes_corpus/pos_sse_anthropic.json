@@ -1,0 +1,8 @@
+{
+ "host": "api.example.test",
+ "method": "GET",
+ "content_type": "application/json",
+ "expect": "sse_delta",
+ "body": null,
+ "response_head": "Content-Type: text/event-stream\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n"
+}

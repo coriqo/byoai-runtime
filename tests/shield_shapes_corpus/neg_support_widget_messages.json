@@ -1,0 +1,18 @@
+{
+ "host": "widget.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": null,
+ "body": {
+  "messages": [
+   {
+    "text": "hi",
+    "sender": "a"
+   },
+   {
+    "text": "yo",
+    "sender": "b"
+   }
+  ]
+ }
+}

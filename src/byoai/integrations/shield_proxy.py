@@ -38,6 +38,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from byoai.integrations.shield_ai_shapes import MAX_BODY_BYTES, detect_shape
 from byoai.integrations.shield import (
     _MIME,
     COVERED_APPS,
@@ -103,6 +104,8 @@ SIGNATURE_PATHS = (
     re.compile(r"/v1/responses"),
     re.compile(r":(?:stream)?[gG]enerateContent$"),
 )
+_DISCOVERED_MAX = 500  # unknown hosts remembered at once (oldest dropped past this)
+
 # Paths that ARE the product: the user's chat going out, the model's reply
 # coming back, and MCP tool traffic on the chat wire.
 INTERESTING = (
@@ -453,6 +456,9 @@ class ShieldProxy:
         self._inspected: dict[str, float] = {}         # host -> last inspected send
         self._mcp_pending: dict = {}  # shield_mcp_detect request-id correlation (bounded)
         self._noted: set[str] = set()                  # uncovered hosts already logged
+        self._discovered: dict[str, None] = {}         # unknown hosts reported as AI-shaped (LRU, bounded)
+        self._discover_skipped = False                 # likewise for 'an encoded body was not looked at'
+        self._discover_capped = False                  # the 'capped' health row is written once per run
 
     # -- plumbing ---------------------------------------------------------
     def policy(self) -> dict:
@@ -621,6 +627,46 @@ class ShieldProxy:
         return True
 
     # -- mitmproxy hooks --------------------------------------------------
+    def _discover(self, flow, clean: str) -> None:
+        """An unknown host whose request looks like a model API call: say so once. Observe only. The row holds the
+        host, the shape name and a short model name when the request states one, never the body or the path.
+        Nothing here may raise into the request path."""
+        try:
+            if not clean or self.policy().get("discovery_mode") == "off":
+                return
+            if clean in self._discovered:
+                self._discovered[clean] = self._discovered.pop(clean)  # keep it fresh
+                return
+            req = flow.request
+            # Cheap checks first, and never decode an encoded body: a small compressed request can inflate hugely.
+            if str(req.method).upper() != "POST" or "json" not in (req.headers.get("content-type", "") or "").lower():
+                return
+            if (req.headers.get("content-encoding", "") or "").strip().lower() not in ("", "identity"):
+                if not self._discover_skipped:
+                    self._discover_skipped = True
+                    self._log("ai.discovered.skipped", v=1, reason="encoded_body")
+                return
+            raw = req.content
+            if raw is None or len(raw) > MAX_BODY_BYTES:
+                return
+            found = detect_shape(req.method, req.headers.get("content-type", ""), raw)
+            if not found:
+                return
+            if len(self._discovered) >= _DISCOVERED_MAX:
+                # Never stop looking because a flood of fake hosts filled the list: drop the oldest, say so once.
+                self._discovered.pop(next(iter(self._discovered)))
+                if not self._discover_capped:
+                    self._discover_capped = True
+                    self._log("ai.discovered.capped", v=1, limit=_DISCOVERED_MAX)
+            self._discovered[clean] = None
+            fields: dict[str, object] = {"v": 1, "host": clean, "shape": found["shape"],
+                                         "first_seen": int(time.time() * 1000)}
+            if found.get("model"):
+                fields["model"] = found["model"]
+            self._log("ai.discovered", **fields)
+        except Exception:
+            return
+
     def request(self, flow) -> None:
         app = self._governed(flow)
         if app is None:
@@ -629,6 +675,8 @@ class ShieldProxy:
             if reason and _clean_host(host) not in self._noted:
                 self._noted.add(_clean_host(host))
                 self._log("meta", target=host, app=None, not_covered=reason)
+            elif not reason and app_for_host(host) is None:
+                self._discover(flow, _clean_host(host))
             return
         host = flow.request.pretty_host or ""
         if _match(flow, MEANS):

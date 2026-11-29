@@ -1,0 +1,83 @@
+{
+  "kind": "browser.account",
+  "valid": [
+    {
+      "v": 1,
+      "app": "chatgpt",
+      "account_kind": "personal",
+      "plan_class": "free",
+      "org_match": false,
+      "probe_id": "chatgpt",
+      "probe_verified": true
+    },
+    {
+      "v": 1,
+      "app": "chatgpt",
+      "account_kind": "work",
+      "plan_class": "enterprise",
+      "org_match": true,
+      "probe_id": "chatgpt",
+      "probe_verified": true
+    },
+    {
+      "v": 1,
+      "app": "chatgpt",
+      "account_kind": "unknown",
+      "plan_class": "unknown",
+      "org_match": false,
+      "probe_id": "chatgpt",
+      "probe_verified": false
+    }
+  ],
+  "invalid": [
+    {
+      "why": "email must never leave the page",
+      "row": {
+        "v": 1,
+        "app": "chatgpt",
+        "account_kind": "personal",
+        "plan_class": "free",
+        "org_match": false,
+        "probe_id": "chatgpt",
+        "probe_verified": true,
+        "email": "a@b.com"
+      }
+    },
+    {
+      "why": "unknown account_kind",
+      "row": {
+        "v": 1,
+        "app": "chatgpt",
+        "account_kind": "guest",
+        "plan_class": "free",
+        "org_match": false,
+        "probe_id": "chatgpt",
+        "probe_verified": true
+      }
+    },
+    {
+      "why": "unknown plan_class",
+      "row": {
+        "v": 1,
+        "app": "chatgpt",
+        "account_kind": "personal",
+        "plan_class": "gold",
+        "org_match": false,
+        "probe_id": "chatgpt",
+        "probe_verified": true
+      }
+    },
+    {
+      "why": "org_match must be bool",
+      "row": {
+        "v": 1,
+        "app": "chatgpt",
+        "account_kind": "personal",
+        "plan_class": "free",
+        "org_match": "yes",
+        "probe_id": "chatgpt",
+        "probe_verified": true
+      }
+    }
+  ]
+}

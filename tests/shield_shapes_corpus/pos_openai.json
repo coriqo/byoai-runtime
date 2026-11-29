@@ -1,0 +1,20 @@
+{
+ "host": "llm-a.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": "chat_messages",
+ "body": {
+  "model": "gpt-sample-1",
+  "messages": [
+   {
+    "role": "system",
+    "content": "s"
+   },
+   {
+    "role": "user",
+    "content": "hello sample"
+   }
+  ],
+  "stream": true
+ }
+}

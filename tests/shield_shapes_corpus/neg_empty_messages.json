@@ -1,0 +1,9 @@
+{
+ "host": "api.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": null,
+ "body": {
+  "messages": []
+ }
+}
