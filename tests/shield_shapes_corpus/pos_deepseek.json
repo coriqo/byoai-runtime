@@ -1,0 +1,15 @@
+{
+ "host": "llm-g.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": "chat_messages",
+ "body": {
+  "model": "deepseek-sample",
+  "messages": [
+   {
+    "role": "user",
+    "content": "hello sample"
+   }
+  ]
+ }
+}

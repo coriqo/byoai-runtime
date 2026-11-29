@@ -1,0 +1,14 @@
+{
+ "host": "llm-a.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": "prompt_completion",
+ "body": {
+  "model": "text-sample-1",
+  "prompt": [
+   "a",
+   "b"
+  ],
+  "max_tokens": 5
+ }
+}

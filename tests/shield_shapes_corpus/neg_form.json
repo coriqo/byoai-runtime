@@ -1,0 +1,7 @@
+{
+ "host": "api.example.test",
+ "method": "POST",
+ "content_type": "application/x-www-form-urlencoded",
+ "expect": null,
+ "body_raw": "messages=hi&prompt=x&model=y"
+}

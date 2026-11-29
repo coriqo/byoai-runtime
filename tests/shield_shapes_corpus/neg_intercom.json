@@ -1,0 +1,19 @@
+{
+ "host": "widget.intercom.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": null,
+ "body": {
+  "conversation_id": "1",
+  "message": {
+   "type": "user",
+   "body": "hi"
+  },
+  "messages": [
+   {
+    "author": "visitor",
+    "body": "hi"
+   }
+  ]
+ }
+}

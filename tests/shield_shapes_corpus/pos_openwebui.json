@@ -1,0 +1,16 @@
+{
+ "host": "chat.internal.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": "chat_messages",
+ "body": {
+  "model": "local-sample",
+  "messages": [
+   {
+    "role": "user",
+    "content": "hello sample"
+   }
+  ],
+  "chat_id": "c1"
+ }
+}

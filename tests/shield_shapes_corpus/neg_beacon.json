@@ -1,0 +1,11 @@
+{
+ "host": "beacon.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": null,
+ "body": {
+  "event": "click",
+  "prompt": "signup banner",
+  "ts": 1
+ }
+}

@@ -1,0 +1,21 @@
+{
+ "host": "llm-b.example.test",
+ "method": "POST",
+ "content_type": "application/json",
+ "expect": "chat_messages",
+ "body": {
+  "model": "claude-sample-1",
+  "max_tokens": 10,
+  "messages": [
+   {
+    "role": "user",
+    "content": [
+     {
+      "type": "text",
+      "text": "hi"
+     }
+    ]
+   }
+  ]
+ }
+}
