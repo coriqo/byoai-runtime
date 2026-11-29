@@ -11,6 +11,8 @@ import re
 from collections.abc import Mapping, MutableSet
 from typing import Any
 
+from byoai.shield_signatures import model_view
+
 # Existing row fields an envelope row may keep. Everything else is dropped,
 # including `preview` (message-derived) and a raw file `name`.
 _KEEP = (
@@ -131,7 +133,10 @@ def _model(row: Mapping[str, Any], source: str) -> dict[str, str]:
     raw = row.get("provider")
     provider = raw if isinstance(raw, str) and raw != "unknown" and _PROVIDER.fullmatch(raw) \
         else None
-    if isinstance(name, str) and _MODEL.fullmatch(name):
+    # A name that does not fit its provider's family (a gateway or page naming another
+    # vendor's model) is dropped, not sealed as observed.
+    if isinstance(name, str) and _MODEL.fullmatch(name) \
+            and model_view(provider, name)["identification"] == "observed":
         out = {"identification": "observed", "name": name, "source": source}
         if provider:
             out["provider"] = provider

@@ -12,7 +12,7 @@ import type { ShieldSearch } from '@/routes/shield'
 import { FeedError, NewRows, usePagedFeed } from './paging'
 import type { PatchSearch } from './paging'
 import {
-  Banner, DEFAULT_PAGE_SIZE, HashChip, NeedFilter, Pager, WhenFilter, flagTagClass, plural, ruleLabel, tierLabel, tierTagClass, today, whenStart,
+  Banner, DEFAULT_PAGE_SIZE, HashChip, NeedFilter, Pager, WhenFilter, flagTagClass, modelLabel, plural, ruleLabel, tierLabel, tierTagClass, today, whenStart,
 } from './shared'
 import type { Item, Need, When } from './shared'
 
@@ -96,6 +96,7 @@ export function Timeline({ search, patch, onOpen }: {
                       <span className="when">{it.ts}</span>
                     </span>
                     <span className="muted">{it.verb}</span>
+                    <span className="muted" data-testid="model">Model: {modelLabel(it)}</span>
                     {it.flags.length > 0 && (
                       <span className="row-meta">
                         {it.flags.map(f => (

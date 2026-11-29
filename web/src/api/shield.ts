@@ -49,6 +49,12 @@ export const ShieldItem = z.object({
   /** Tools the AI app ran for the reply (browser), e.g. "web.run"; names only. */
   tools: z.array(z.string()).nullish(),
   sources: z.number().nullish(),
+  /** The model, only as far as the traffic showed it (never invented). */
+  model: z.object({
+    provider: z.string().nullable(),
+    model_id: z.string().nullable(),
+    identification: z.enum(['observed', 'inferred', 'unknown']),
+  }).nullish(),
   tier: z.enum(['ok', 'warn', 'bad']),
   flags: z.array(ShieldFlag),
   response_stream: z.boolean().optional(),

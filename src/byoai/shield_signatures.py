@@ -437,3 +437,50 @@ def _strs(v: Any, rx: re.Pattern[str]) -> bool:
         and bool(v)
         and all(isinstance(x, str) and rx.fullmatch(x) is not None for x in v)
     )
+
+
+# --- row view of a model identification (U2.1) ---------------------------------------
+#
+# What a feed row and the UI carry: ``{provider, model_id, identification}``. It is built
+# from the flat fields a collector wrote (``provider``, ``model``) and checked here, in
+# one place, so a forged or misattributed value cannot reach a row.
+
+#: Browser app tag -> provider its web host implies. A host says who, never which model.
+APP_PROVIDER = {"claude": "anthropic", "chatgpt": "openai", "gemini": "google"}
+
+#: Model-id families each provider's API serves. A model name outside its provider's
+#: family is a mismatch (a page or gateway naming another vendor's model) and is dropped.
+_T = r"[a-z0-9.\-]"
+# Whole-name patterns, so a name cannot carry a sentence after a family prefix. Azure is
+# absent on purpose: a deployment name is the customer's label and can mimic any family.
+_FAMILY: dict[str, re.Pattern[str]] = {
+    "openai": re.compile(
+        rf"(gpt-[0-9]{_T}{{0,30}}|chatgpt-{_T}{{1,30}}|o[0-9]{_T}{{0,20}}|codex-{_T}{{1,30}}"
+        rf"|text-(davinci|ada|babbage|curie|embedding){_T}{{0,20}}|davinci{_T}{{0,20}}|babbage{_T}{{0,20}})", re.I),
+    "anthropic": re.compile(
+        rf"claude-([0-9]|opus|sonnet|haiku|instant){_T}{{0,40}}", re.I),
+    "google": re.compile(
+        rf"(models/)?(gemini-([0-9]|pro|ultra|flash|nano)|gemma-?[0-9]){_T}{{0,40}}", re.I),
+}
+_PROVIDER_RE = re.compile(r"[a-z0-9_]{1,40}")
+
+
+def model_view(provider: Any = None, model: Any = None, *, app: Any = None) -> dict[str, Any]:
+    """``{provider, model_id, identification}`` for one row. Never raises.
+
+    ``observed``: a model name was read from traffic and fits its provider's family.
+    ``inferred``: only the provider is implied (collector signature or the app's host);
+    ``model_id`` is then ``None``. ``unknown``: nothing, ``provider`` is ``None`` too.
+    A model that does not fit the provider is downgraded, never kept or rewritten.
+    """
+    prov = provider if isinstance(provider, str) and provider != UNKNOWN \
+        and _PROVIDER_RE.fullmatch(provider) else None
+    if prov is None and isinstance(app, str):
+        prov = APP_PROVIDER.get(app)
+    model_id = None
+    fam = _FAMILY.get(prov or "")  # no family rule (gateway, Azure, unknown): never observed
+    if (fam and isinstance(model, str) and _MODEL_RE.fullmatch(model)
+            and ".." not in model and "//" not in model and fam.fullmatch(model)):
+        model_id = model
+    ident = "observed" if model_id else "inferred" if prov else "unknown"
+    return {"provider": prov, "model_id": model_id, "identification": ident}

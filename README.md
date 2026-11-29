@@ -669,6 +669,8 @@ accidents, not a determined user.
 
 ### The Shield screen — `/shield` in `web/`
 
+The activity list and the Ledger have a **Model** column. It shows the model name only when Shield read it from the traffic itself ("Claude Sonnet"), "Provider only: Anthropic" when only the app or host says who, and "Not identified" otherwise. Shield never guesses a model, and a name that does not fit its provider is ignored. See `CONFIGURATION.md`.
+
 Shield has one UI: the `/shield` route of the React app in `web/`. It is the
 screen for the person at one Mac, so it renders outside the admin console
 (`/console/{tenant}/…` is the fleet view; `/console/{tenant}/shield` now
