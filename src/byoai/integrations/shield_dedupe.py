@@ -98,7 +98,10 @@ def dedupe(events: Iterable[Mapping[str, Any]], *,
             continue
         best, best_gap = None, None
         for g in open_by_key.get(key, []):
-            gap = abs((when - g[0][0]).total_seconds())
+            first = g[0][0]
+            if when is None or first is None:  # _key already refused these
+                continue
+            gap = abs((when - first).total_seconds())
             if gap <= window_s and ev["collector"] not in {e["collector"] for _, e in g} \
                     and (best_gap is None or gap < best_gap):
                 best, best_gap = g, gap

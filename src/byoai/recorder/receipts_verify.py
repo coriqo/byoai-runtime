@@ -218,7 +218,7 @@ def _verify(receipts, pinned_key, require_pinned, expect_head, expect_first_seq)
             if row["browser_key_id"] != key_id:
                 reasons.append(f"row {i}: browser_key_id not bound to pinned key")
             sig_str = "ed25519:" + base64.b64encode(bytes.fromhex(row["sig"])).decode("ascii")
-            if not DeviceKey.verify(pinned_key, signed, sig_str):
+            if not (isinstance(pinned_key, str) and DeviceKey.verify(pinned_key, signed, sig_str)):
                 reasons.append(f"row {i}: bad signature")
 
         # Chain. A gap receipt with chars=n covers exactly the n seqs before it.

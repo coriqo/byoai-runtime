@@ -366,6 +366,7 @@ def _check_tsa_trust_requirements(
     """
     import rfc3161ng
     from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
 
     notes: list[str] = []
     ok = True
@@ -402,7 +403,7 @@ def _check_tsa_trust_requirements(
     except x509.ExtensionNotFound:
         eku = None
         eku_critical = False
-    if eku is None or x509.oid.ExtendedKeyUsageOID.TIME_STAMPING not in eku:
+    if eku is None or ExtendedKeyUsageOID.TIME_STAMPING not in eku:
         ok = False
         notes.append(
             "rfc3161 leaf certificate is missing the id-kp-timeStamping "
