@@ -42,7 +42,7 @@ const isGranted = (value) => value?.version === CONSENT_VERSION
 let consentOn = false
 const hasConsent = async () => { await restore(); return consentOn }
 importScripts('extra-sites.js', 'shield-optional.js', 'shield-stats.js')
-importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js')
+importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js', 'shield-account-store.js')
 // The shipped ruleset is written for the page world (it sets window.__shieldRules). The worker reads
 // only each rule's name and tier from it, for the daily counts' "tier:rule" keys.
 globalThis.window = globalThis
@@ -455,6 +455,22 @@ async function persist() {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.type === 'account.row') {
+    // Only our own content scripts, only while capture is on; the row is re-validated and tied to the tab's site.
+    if (sender.id !== chrome.runtime.id || !sender.tab) { reply?.({ error: 'not allowed' }); return false }
+    const row = msg.row
+    restore().then(async () => {
+      if (!consentOn) { reply?.({ error: 'capture is off' }); return }
+      const AS = globalThis.ShieldAccountStore
+      const cur = (await chrome.storage.local.get(AS.KEY))[AS.KEY]
+      const next = AS.put(cur, row, sender.tab.url, Date.now())
+      if (!next) { reply?.({ error: 'bad row' }); return }
+      if (!consentOn) return // withdrawn while reading
+      await chrome.storage.local.set({ [AS.KEY]: next })
+      reply?.({ ok: true })
+    }, () => reply?.({ error: 'failed' }))
+    return true
+  }
   if (msg?.type === 'agent.capture') {
     // First, for every row whatever its kind or shape: the message text
     // (hash_text) comes off, before anything is checked, counted, queued or
@@ -518,7 +534,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           .then(() => { getEndpoint().then((e) => refreshPolicy(e)) })
         : chrome.storage.local.remove([CONSENT_KEY, LAST_CAPTURE_KEY, TODAY_KEY, POLICY_KEY, HEALTH_KEY, STATS.KEY, STATS.LOG_KEY,
           // Unsent receipts go too: "turn it off" removes anything waiting to be sent. The next one starts a new chain.
-          globalThis.ShieldReceipts?.KEY, RECEIPT_KEY].filter(Boolean))
+          globalThis.ShieldReceipts?.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore?.KEY].filter(Boolean))
           .then(async () => {
             // A batch already built for upload holds receipts too; drop it, and what was learned about the last upload.
             const st = (await chrome.storage.local.get(BROWSER_STATE_KEY))[BROWSER_STATE_KEY]
