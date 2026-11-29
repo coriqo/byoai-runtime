@@ -297,6 +297,24 @@ const TOOL_LABEL: Record<string, string> = {
 export const toolLabel = (name: string) =>
   TOOL_LABEL[name] ?? (name.startsWith('api_tool') || name.includes('connector') ? `Connector: ${humanize(name)}` : humanize(name))
 
+const PROVIDER_NAME: Record<string, string> = {
+  anthropic: 'Anthropic', openai: 'OpenAI', google: 'Google', azure_openai: 'Azure OpenAI',
+}
+/**
+ * The Model column: the model's name when the traffic showed it ("Claude Sonnet"),
+ * "Provider only: Anthropic" when only the app or host says who, else "Not identified".
+ */
+export function modelLabel(it: Pick<Item, 'model'>): string {
+  const m = it.model
+  if (!m || m.identification === 'unknown') return 'Not identified'
+  const provider = m.provider ? PROVIDER_NAME[m.provider] ?? humanize(m.provider) : null
+  if (m.identification === 'observed' && m.model_id) {
+    const family = /^claude-(?:[\d.-]+-)?(opus|sonnet|haiku)/i.exec(m.model_id)?.[1]?.toLowerCase()
+    return family ? `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)}` : m.model_id
+  }
+  return provider ? `Provider only: ${provider}` : 'Not identified'
+}
+
 export type Need = 'all' | 'warn' | 'bad' | 'mcp' | 'browser'
 export const NEED_OPTIONS: readonly (readonly [Need, string])[] = [
   ['all', 'All'], ['warn', 'Flagged'], ['bad', 'Blocked or high risk'],
