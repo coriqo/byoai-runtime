@@ -2702,6 +2702,9 @@ def _tool_join_keys(row: dict) -> dict:
     return keys
 
 
+_BROWSER_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}")
+
+
 def clean_browser_row(row: object) -> dict | None:
     """Keep only the fields a browser row is allowed to carry. Anything else,
     message text included, is dropped before it can reach the ledger."""
@@ -2719,6 +2722,12 @@ def clean_browser_row(row: object) -> dict | None:
     chars = row.get("chars")
     if isinstance(chars, int) and not isinstance(chars, bool) and 0 <= chars < 10_000_000:
         out["chars"] = chars
+    # The model name the page's own request body stated (extension 0.11.4),
+    # request rows only; shield_events turns it into envelope `model`.
+    model = row.get("model")
+    if (row["kind"] == "browser.chat.request" and isinstance(model, str)
+            and _BROWSER_MODEL.fullmatch(model)):
+        out["model"] = model
     for key, limit in (("wire", 60), ("sent_at", 40)):
         if isinstance(row.get(key), str):
             out[key] = row[key][:limit]

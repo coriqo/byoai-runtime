@@ -32,7 +32,7 @@
   } catch { /* cross-origin parent: this frame is its own page */ }
   window.__shieldCapturePatched = true
   // Which build this tab runs (a tab opened before a reload keeps old code).
-  try { Object.defineProperty(window, '__shieldVersion', { value: '0.11.3' }) } catch { /* already set */ }
+  try { Object.defineProperty(window, '__shieldVersion', { value: '0.11.4' }) } catch { /* already set */ }
 
   // Which app this host is: from the generated shield-sites.js (sites.json).
   const site = ((window.__shieldSites && window.__shieldSites.sites) || [])
@@ -214,6 +214,14 @@
   const redactable = (h) => h.tier !== 'flag' && (h.action === 'redact' || h.action === 'warn')
   // The length of the text that goes out, so it matches the hash.
   const sentChars = (red) => { const t = sentText(red); return t ? { chars: t.length } : {} }
+  // The model name, when the request's own JSON states it at the top level.
+  // Not message text (SKIP_KEY keeps it out of the scanner); recorded only if
+  // it looks like a model id of at most 100 chars, otherwise omitted (never cut).
+  const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/
+  function bodyModel(body) {
+    const m = typeof body.model === 'string' ? body.model.trim() : ''
+    return m && MODEL_RE.test(m) ? m : ''
+  }
   function inspect(raw) {
     let body = null
     try { body = JSON.parse(raw) } catch { /* not JSON: length only */ }
@@ -229,6 +237,8 @@
       oversize = true // pii and flag rules scan head and tail; say so
     }
     if (!config.consented) return { facts, raw }
+    const model = isObj ? bodyModel(body) : ''
+    if (model) facts.model = model // metadata the page's own request states, like chars
     const hits = decide ? scan(decide) : []
     const lastFlags = (text ? scan(text) : [])
     facts.flags = lastFlags.map((h) => `${h.tier}:${h.name}`) // last message, as Python
