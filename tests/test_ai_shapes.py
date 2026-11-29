@@ -71,3 +71,15 @@ def test_wrong_types(args):
 def test_bad_model_returns_none_model():
     body = json.dumps({"model": "x" * 80, "messages": [{"role": "user", "content": "a"}]}).encode()
     assert detect_shape("POST", "application/json", body) == {"shape": "chat_messages", "model": None}
+
+
+def test_model_name_with_a_trailing_newline_is_refused():
+    body = json.dumps({"model": "m-1\n", "prompt": "hi"}).encode()
+    found = detect_shape("POST", "application/json", body)
+    assert found is None or found["model"] is None
+
+
+def test_nan_and_infinity_are_not_json():
+    for raw in (b'{"messages": [{"role": "user", "content": "x"}], "t": NaN}',
+                b'{"messages": [{"role": "user", "content": "x"}], "t": Infinity}'):
+        assert detect_shape("POST", "application/json", raw) is None
