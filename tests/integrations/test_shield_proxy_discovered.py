@@ -21,6 +21,7 @@ class _Req:
         self.method = method
         self.headers = {"content-type": ctype}
         self.content = body.encode() if isinstance(body, str) else body
+        self.raw_content = self.content
 
     def get_text(self, strict=False):
         return (self.content or b"").decode("utf-8", "replace")
@@ -69,12 +70,32 @@ def test_a_non_ai_request_is_not_reported(proxy):
     assert _rows(proxy) == []
 
 
-def test_the_report_set_is_bounded(proxy, monkeypatch):
+def test_the_remembered_set_is_bounded_and_a_flood_cannot_silence_new_hosts(proxy, monkeypatch):
     import byoai.integrations.shield_proxy as sp
     monkeypatch.setattr(sp, "_DISCOVERED_MAX", 2)
     for i in range(5):
         proxy.request(_Flow(f"h{i}.example-ai.test", "/v1/x", _chat_body()))
-    assert len(_rows(proxy)) == 2
+    rows = _rows(proxy)
+    assert len(proxy._discovered) == 2
+    assert [r["host"] for r in rows if r["kind"] == "desktop.ai.discovered"] == [f"h{i}.example-ai.test" for i in range(5)]
+    assert sum(r["kind"] == "desktop.ai.discovered.capped" for r in rows) == 1
+
+
+def test_an_encoded_or_oversized_body_is_never_decoded(proxy):
+    f = _Flow("api.example-ai.test", "/v1/x", _chat_body())
+    f.request.headers["content-encoding"] = "gzip"
+    proxy.request(f)
+    proxy.request(f)
+    assert [r["kind"] for r in _rows(proxy)] == ["desktop.ai.discovered.skipped"]  # once per run, no body
+    assert _rows(proxy)[0]["reason"] == "encoded_body"
+    big = _Flow("api.example-ai.test", "/v1/x", b"{" + b" " * (2 << 20) + b"}")
+    proxy.request(big)
+    assert [r["kind"] for r in _rows(proxy)] == ["desktop.ai.discovered.skipped"]
+
+
+def test_a_lowercase_method_is_still_detected(proxy):
+    proxy.request(_Flow("api.example-ai.test", "/v1/x", _chat_body(), method="post"))
+    assert [r["kind"] for r in _rows(proxy)] == ["desktop.ai.discovered"]
 
 
 def test_bad_flows_never_raise(proxy):
