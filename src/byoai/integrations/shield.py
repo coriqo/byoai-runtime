@@ -2162,7 +2162,8 @@ class Feed:
                 self._add_mcp_requests(r)
             else:
                 self._attach_reply(r)
-                self._attach_tools(r, APP_LABEL.get(r.get("app") or "claude", r.get("app") or "claude"))
+                self._attach_tools(r, APP_LABEL.get(r.get("app") or "claude", r.get("app") or "claude"),
+                                   "desktop")
         elif kind in BROWSER_KINDS:
             app = r.get("app") or "claude"
             label = APP_LABEL.get(app, app)
@@ -2357,7 +2358,7 @@ class Feed:
         match["seal"] = self.seals.stamp(payload)
         match["_pending"] = False
 
-    def _attach_tools(self, r: dict, label: str) -> None:
+    def _attach_tools(self, r: dict, label: str, source: str = "browser") -> None:
         """The tools an AI app ran for a browser reply land on the message it
         answers, and are sealed with it: a new seal over the message's payload
         plus the tool names and source count. The send id matches them, since
@@ -2369,7 +2370,7 @@ class Feed:
             return
         send_id = r.get("send_id")
         for it in self.items:                     # newest first
-            if it["source"] not in ("browser", "desktop") or not it["surface"].startswith(label):
+            if it["source"] != source or not it["surface"].startswith(label):
                 continue
             if send_id and it.get("_send_id") != send_id:
                 continue

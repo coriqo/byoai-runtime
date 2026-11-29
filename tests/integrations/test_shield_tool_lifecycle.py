@@ -138,3 +138,10 @@ def test_forged_stages_on_a_proxy_reply_row_are_ignored(tmp_path):
                                      status="executed", executed=True)])
     it = next(i for i in feed.items if i["tools"])
     assert it["tool_stages"] == NO_RUN
+
+
+def test_a_desktop_reply_never_attaches_tools_to_a_browser_message(tmp_path):
+    browser = {"wall_clock": "2026-11-01 09:00:00", "kind": "browser.chat.request",
+               "app": "claude", "chars": 5, "send_id": "abcdef123456"}
+    feed = feed_of(tmp_path, [browser, _reply("claude", ["x"])])
+    assert all(not it["tools"] for it in feed.items)
