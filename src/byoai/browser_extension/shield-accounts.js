@@ -107,8 +107,14 @@
       var org = typeof o.org_id === 'string' ? o.org_id.trim().toLowerCase() : ''
       var dom = domainOf(o.email)
       var planKind = plan && Object.prototype.hasOwnProperty.call(p.plans, plan) ? p.plans[plan] : ''
+      // A work-type plan only says "work" for OUR organisation. When the policy lists tenant ids and the page shows a
+      // different one, the account belongs to someone else's workspace, so the plan alone proves nothing.
+      var foreignOrg = org !== '' && list(pol.work_tenant_ids, 1000).length > 0 && !inList(pol.work_tenant_ids, org)
+      // With no tenant list we cannot tell whose workspace it is. If the policy lists work domains and the email is
+      // on a different one, a work-type plan is someone else's workspace too, so it does not count by itself.
+      var foreignEmail = dom !== '' && list(pol.work_domains, 1000).length > 0 && !inList(pol.work_domains, dom)
       if (inList(pol.work_tenant_ids, org)) { out.account_kind = 'work'; out.org_match = true }
-      else if (planKind === 'work') out.account_kind = 'work'
+      else if (planKind === 'work') { if (!foreignOrg && !foreignEmail) out.account_kind = 'work' } // else: a work plan in a workspace that is not ours is unknown, never personal and never work
       else if (inList(pol.work_domains, dom)) out.account_kind = 'work'
       else if (CONSUMER.indexOf(dom) >= 0) out.account_kind = 'personal'
     } catch (e) {}

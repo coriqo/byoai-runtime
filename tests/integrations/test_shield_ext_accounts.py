@@ -73,7 +73,8 @@ def test_each_app(app):
     ]
     out = run(cases)
     kinds = [o["account_kind"] for o in out]
-    assert kinds == ["work", "work", "work", "personal", "unknown", "unknown"]
+    # index 1: a work plan behind a personal email is not shown to be OUR workspace, so it is unknown
+    assert kinds == ["work", "unknown", "work", "personal", "unknown", "unknown"]
     assert out[0]["org_match"] is True and not any(o["org_match"] for o in out[1:])
     assert all(o["app"] == app and o["probe_id"] == app and o["probe_verified"] is False for o in out)
     assert out[1]["plan_class"] in ("enterprise", "team")
@@ -177,3 +178,26 @@ def test_a_raw_policy_probe_handed_to_classify_cannot_claim_verified():
              "plans": {}, "verified": True, "plan_classes": {"free": "enterprise"}}
     (row,) = run([{"probe": probe, "observed": {"email": "a@gmail.com", "plan": "free"}, "policy": POLICY}])
     assert row["probe_verified"] is False and row["plan_class"] != "enterprise"
+
+
+def test_a_work_plan_in_someone_elses_organisation_is_not_our_work():
+    probe = next(p for p in PROBES if p["id"] == "chatgpt")
+    plan = next(k for k, v in probe["plans"].items() if v == "work")
+    rows = run([
+        {"host": "chatgpt.com", "observed": {"email": "a@gmail.com", "plan": plan, "org_id": "org-other"}, "policy": POLICY},
+        {"host": "chatgpt.com", "observed": {"email": "a@acme.com", "plan": plan}, "policy": POLICY},
+    ])
+    assert rows[0]["account_kind"] == "unknown" and rows[0]["org_match"] is False  # foreign org: plan alone is not enough
+    assert rows[1]["account_kind"] == "work"  # no org shown: the plan still counts
+
+
+def test_a_work_plan_with_an_email_on_another_domain_is_not_our_work():
+    probe = next(p for p in PROBES if p["id"] == "chatgpt")
+    plan = next(k for k, v in probe["plans"].items() if v == "work")
+    policy = {"work_domains": ["acme.com"], "work_tenant_ids": [], "account_probes": []}
+    rows = run([
+        {"host": "chatgpt.com", "observed": {"email": "a@other.org", "plan": plan}, "policy": policy},
+        {"host": "chatgpt.com", "observed": {"email": "a@acme.com", "plan": plan}, "policy": policy},
+    ])
+    assert rows[0]["account_kind"] == "unknown"  # not ours and not a known consumer domain
+    assert rows[1]["account_kind"] == "work"
