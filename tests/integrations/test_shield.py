@@ -1914,3 +1914,36 @@ def test_chrome_and_moz_origins_stay_distinct_and_official_is_marked(tmp_path, k
     assert sh.approve_browser(cfg, "moz-extension://same-id") == "moz-extension://same-id"
     assert sh._approved_origins(cfg) == ["moz-extension://same-id"]
     assert [e["origin"] for e in sh.pending_browsers(cfg)][0] == "chrome-extension://same-id"
+
+
+@pytest.mark.parametrize("zone", ["Asia/Tokyo", "America/Los_Angeles", "Pacific/Auckland"])
+def test_rows_dated_now_count_today_in_a_non_utc_zone(tmp_path, monkeypatch, zone):
+    """Rows from the last few minutes, whatever their source, carry this Mac's
+    date, so ``since=today`` and ``summary_since=today`` count them all."""
+    import time as _time
+    from datetime import datetime, timedelta, timezone
+
+    from byoai.integrations.shield import feed_page
+    monkeypatch.setenv("TZ", zone)
+    _time.tzset()
+    try:
+        cfg = make_cfg(tmp_path)
+        now = datetime.now(timezone.utc)
+        rows = []
+        for i, kind in enumerate(["browser.chat.request", "desktop.chat.request",
+                                  "browser.chat.attachment", "tool.call"]):
+            sent = now - timedelta(minutes=i)
+            rows.append({"kind": kind, "app": "claude", "chars": 10, "sha256": "a" * 64,
+                         "sent_at": sent.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
+                         "wall_clock": sent.astimezone().strftime("%Y-%m-%d %H:%M:%S"),
+                         "row_id": f"r{i}", "tool": "t", "call_id": f"c{i}"})
+        cfg.ledger.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+        feed = Feed(cfg)
+        feed.scan_initial()
+        today = _time.strftime("%Y-%m-%d")
+        assert {it["date"] for it in feed.items} == {today}
+        page = feed_page(feed, {"since": [today], "summary_since": [today]})
+        assert page["matched"] == page["summary"]["checked"] == 4
+    finally:
+        monkeypatch.delenv("TZ")
+        _time.tzset()

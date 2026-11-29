@@ -551,7 +551,7 @@ was said**. With no settings changed:
   changes nothing. **Behaviour change:** in the default `redact` mode a
   detected secret now stops the send (`403`) instead of being replaced.
   Three noisy rules, `executable_masquerade`, `tool_intent` and
-  `password_said`, are log-only now. `warn` shows a bar in the browser
+  `password_said`, are log-only now. `warn` shows a card in the browser
   extension; the desktop proxy has no UI inside another app, so it treats
   `warn` as `redact`. Lowering a tier (or `observe`, or `keep_text`) through
   the settings API needs `"acknowledge": "less_private"`.
@@ -601,7 +601,7 @@ wrapping its network calls alone can't be trusted to stop a message. Since
 0.10.0 the extension also checks the message and any file when you hand them to
 the page: Enter, the send button, a form submit, a picked file, a drop or a
 paste. It runs before the page's own code and applies the same rules and
-policy (`block`, `warn` with the bar, or `redact` into `[EMAIL_1]`
+policy (`block`, `warn` with the card, or `redact` into `[EMAIL_1]`
 placeholders). It works on Gemini and Copilot too, where the network layer
 could only record. The text and files are read in your browser for rule names
 and hashes only; nothing is sent anywhere. Voice input, text the app sends
@@ -635,7 +635,7 @@ content. The browser extension does send the raw file name to your local Shield
 so that Shield can make that keyed hash; until it is delivered the name sits in
 the extension's in-memory session queue (`chrome.storage.session`, not written
 to disk), and Shield fingerprints it and drops it. The name is also shown in the
-on-page warn bar and nowhere else.
+on-page warn card and nowhere else.
 
 Text-like files up to 5 MB (`.txt .csv .tsv .json .jsonl .md .log .env .ini
 .cfg .conf .yaml .yml .xml .sql .py .js .ts .go .java .rb .sh .pem .key`, or

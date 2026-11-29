@@ -101,7 +101,7 @@ and discards the name; the ledger and the sealed record keep only the hash. In
 the extension the row waits in the send queue, which lives in
 `chrome.storage.session` (memory, cleared when the browser session ends, not
 written to disk), until it is delivered. The name is also shown
-in the on-page warn bar, when the per-app file policy is `warn`, and nowhere
+in the on-page warn card, when the per-app file policy is `warn`, and nowhere
 else. Files are never rewritten: the choices are *Remove file* (the upload
 fails like a network error), *Upload anyway* and *Cancel*; 60 seconds without
 an answer cancels.

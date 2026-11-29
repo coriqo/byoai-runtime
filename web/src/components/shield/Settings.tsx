@@ -143,9 +143,9 @@ export function Settings() {
           })}
           <p className="muted setting-help">
             In Chrome, the Shield extension applies this before a message leaves claude.ai and chatgpt.com;
-            "Ask first" shows a bar with Send redacted, Send anyway and Cancel. On Gemini and Copilot it checks
+            "Ask first" shows a card with Send redacted, Send anyway and Cancel (and Mask it, on a stop). On Gemini and Copilot it checks
             the message box when you press Enter or Send and replaces details there: best effort, not yet
-            confirmed on every page. The desktop proxy can't show the bar, so there "Ask first" replaces.
+            confirmed on every page. The desktop proxy can't show the card, so there "Ask first" replaces.
             Uploaded files are set under Files you upload.
           </p>
         </section>
