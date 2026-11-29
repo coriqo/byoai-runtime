@@ -30,6 +30,7 @@ const [dir, scenario] = process.argv.slice(2)
     if (url.endsWith('/v1/shield/events')) {
       if (failUpload) throw new TypeError('offline')
       const b = JSON.parse(init.body); posts.push(b)
+      if (serverMode === 'acc422' && b.accounts) return { status: 422, json: async () => ({ detail: 'bad' }) }
       if (serverMode === 'reject422' && b.receipts) return { status: 422, json: async () => ({ detail: 'bad' }) }
       if (b.receipts) {
         const rc = serverMode === 'reject200' ? { status: 'rejected', accepted: 0, reason: 'head_mismatch' } : { status: 'accepted', accepted: b.receipts.length }
@@ -40,7 +41,7 @@ const [dir, scenario] = process.argv.slice(2)
     return { ok: false, status: 404, json: async () => ({}) }
   }
   const ctx = vm.createContext({ chrome, fetch, crypto: webcrypto, TextEncoder, TextDecoder, URL, AbortSignal, setTimeout, clearTimeout, console, atob, btoa, Uint8Array, Promise, indexedDB: undefined, navigator: {}, self: {} })
-  ctx.globalThis = ctx
+  ctx.globalThis = ctx; ctx.self = ctx
   ctx.importScripts = (...fs2) => { for (const f of fs2) vm.runInContext(fs.readFileSync(path.join(dir, f), 'utf8'), ctx, { filename: f }) }
   vm.runInContext(fs.readFileSync(path.join(dir, 'background.js'), 'utf8'), ctx, { filename: 'background.js' })
   ctx.BrowserKey = {
@@ -74,6 +75,7 @@ const [dir, scenario] = process.argv.slice(2)
   } else if (scenario === 'resume_share' || scenario === 'redeem') {
     for (const v of ['blocked', 'redacted(1)', 'warned→sent']) await send(v)
     await settle()
+    store.account_rows = { claude: { row: { v: 1, app: 'claude', account_kind: 'work', plan_class: 'team', org_match: false, probe_id: 'claude', probe_verified: false }, at: 1 } }
     const page = { id: 'shield-ext', url: 'chrome-extension://shield-ext/popup.html' }
     const ask = (msg) => new Promise((res) => listener(msg, page, (r) => res(r)))
     if (scenario === 'resume_share') {
@@ -84,7 +86,22 @@ const [dir, scenario] = process.argv.slice(2)
       out.reply = await ask({ type: 'agent.browserRedeem', base: 'https://c.example', token: 'tok', tenant: 'x', share: true })
     }
     out.rows = store.local_receipts || []
+    out.accounts_left = store.account_rows
     out.acked = store.receipts_acked
+  } else if (scenario.startsWith('acct')) {
+    const row = (app, kind, plan) => ({ v: 1, app, account_kind: kind, plan_class: plan, org_match: false, probe_id: app, probe_verified: true })
+    store.account_rows = { claude: { row: row('claude', 'work', 'team'), at: 1 }, chatgpt: { row: row('chatgpt', 'personal', 'free'), at: 1 },
+      gemini: { row: { ...row('gemini', 'work', 'paid'), email: 'a@b.c' }, at: 1 } }
+    store.coriqo_browser_device = { base: 'https://c.example', device_id: 'dev1' }
+    store.coriqo_browser_share = { on: scenario !== 'acct_shareoff' }
+    const rec = (i) => ctx.ShieldReceipts.record({ kind: 'block', app: 'chatgpt', rule_ids: ['aws_access_key'], tier: 'secret', chars: i })
+    await rec(1)
+    if (scenario === 'acct_422') serverMode = 'acc422'
+    out.tick1 = await ctx.browserSyncTick({ force: true })
+    if (scenario === 'acct_422') { await rec(2); out.tick2 = await ctx.browserSyncTick({ force: true }); serverMode = 'accept' }
+    out.posts = posts
+    out.stored = store.account_rows
+    out.hold = store.coriqo_browser_state && store.coriqo_browser_state.accounts_hold_until
   } else if (scenario.startsWith('sync')) {
     const rec = (i) => ctx.ShieldReceipts.record({ kind: 'block', app: 'chatgpt', rule_ids: ['aws_access_key'], tier: 'secret', chars: i })
     const n = scenario === 'sync_many' ? 130 : 3

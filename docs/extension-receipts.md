@@ -89,3 +89,11 @@ missing fields, non-object rows) gives `ok=False` with reasons.
   seq 0 onward it carries the genesis `prev`; a later fold carries the hash of the last folded row.
 - The `browser_key_id` is 64 bits of the key hash. It names the key; the
   signature check against the pinned key is what binds a receipt to it.
+
+## Account state in the upload
+
+When sharing is on, each upload also carries the latest account row per app (at most four): account kind (work,
+personal or unknown) and plan class, plus whether the app matched the work org and the probe result. It never contains
+an email address, a domain or an org id. These rows are current state, not a log: they are resent with each upload and
+never acknowledged, and a refused `accounts` part is held back for an hour without affecting counts or receipts.
+Turning sharing off, withdrawing consent, disconnecting or linking again stops them and clears the stored rows.

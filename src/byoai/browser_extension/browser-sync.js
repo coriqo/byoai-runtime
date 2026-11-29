@@ -172,7 +172,7 @@
    * same increase made again later grows from a different `sent`, so it is a
    * new batch and is counted.
    */
-  async function batchId({ deviceId, rows, sent, subtle, receipts }) {
+  async function batchId({ deviceId, rows, sent, subtle, receipts, accounts }) {
     const basis = {}
     for (const r of rows) {
       const was = sent?.[r.date]?.[r.app]
@@ -180,7 +180,9 @@
     }
     // Receipts join the basis only when present, so a batch without them keeps its old id.
     const extra = receipts && receipts.length ? `|${canonicalJson(receipts.map((r) => r.seq))}` : ''
-    const text = `${deviceId}|${canonicalJson(rows)}|${canonicalJson(basis)}${extra}`
+    // Account rows are state, not a log: they join the basis only when present, like receipts.
+    const acc = accounts && accounts.length ? `|a${canonicalJson(accounts)}` : ''
+    const text = `${deviceId}|${canonicalJson(rows)}|${canonicalJson(basis)}${extra}${acc}`
     return toHex(await subtle.digest('SHA-256', new TextEncoder().encode(text)))
   }
 
@@ -188,10 +190,24 @@
   const isoNow = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
   /* BatchIn, field for field: nothing that model does not name. */
-  function batchBody({ deviceId, batchId: id, rows, now, receipts, receiptHead }) {
+  function batchBody({ deviceId, batchId: id, rows, now, receipts, receiptHead, accounts }) {
     const body = { device_id: deviceId, sent_at: isoNow(now), level: 'daily', batch_id: id, daily: rows }
     if (receipts && receipts.length && receiptHead) { body.receipts = receipts; body.receipt_head = receiptHead }
+    if (accounts && accounts.length) body.accounts = accounts
     return body
+  }
+
+  const ACCOUNT_APPS = ['claude', 'chatgpt', 'gemini', 'copilot']
+
+  /* The latest row per app from the account store, each re-validated to the exact 7-key shape; at most 4. */
+  function accountRows(store, validate) {
+    if (!store || typeof store !== 'object' || typeof validate !== 'function') return []
+    const out = []
+    for (const a of ACCOUNT_APPS) {
+      const r = store[a] && validate(store[a].row)
+      if (r && r.app === a) out.push(r)
+    }
+    return out // one per app, so at most 4
   }
 
   const MAX_RECEIPTS_PER_BATCH = 100
@@ -269,7 +285,7 @@
    * Returns { state, outcome } where outcome is a classify() word, 'nothing'
    * or 'stopped'.
    */
-  async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {}, receipts }) {
+  async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {}, receipts, accountStore, validateAccount }) {
     const state = { ...(was || {}) }
     if (state.stopped) return { state, outcome: 'stopped' }
     const call = (path, body) => postSigned({ fetchImpl, base: device.base, path, deviceId: device.device_id, body, sign })
@@ -292,19 +308,27 @@
       // After Coriqo refuses a receipts part, leave receipts out for an hour so counts keep flowing.
       const held = Number.isFinite(state.receipts_hold_until) && state.receipts_hold_until > now
       try { rb = receipts && !held ? await receiptBatch({ ...receipts, subtle }) : null } catch { rb = null }
+      // Account rows ride along with an upload that is happening anyway; a refused part holds them for an hour.
+      const heldA = Number.isFinite(state.accounts_hold_until) && state.accounts_hold_until > now
+      let ar = []
+      try { ar = heldA ? [] : accountRows(accountStore, validateAccount) } catch { ar = [] }
       if (!rows.length && !rb) { state.last_error = null; return { state, outcome: 'nothing' } }
-      state.inflight = { batch_id: await batchId({ deviceId: device.device_id, rows, sent: state.sent, subtle, receipts: rb?.receipts }), rows }
+      state.inflight = { batch_id: await batchId({ deviceId: device.device_id, rows, sent: state.sent, subtle, receipts: rb?.receipts, accounts: ar }), rows }
+      if (ar.length) state.inflight.accounts = ar
       if (rb) { state.inflight.receipts = rb.receipts; state.inflight.receipt_head = rb.head }
       await save(state)
     }
-    const { batch_id: id, rows, receipts: sentReceipts, receipt_head: head } = state.inflight
-    const r = await call(EVENTS_PATH, batchBody({ deviceId: device.device_id, batchId: id, rows, now, receipts: sentReceipts, receiptHead: head }))
+    const { batch_id: id, rows, receipts: sentReceipts, receipt_head: head, accounts: sentAccounts } = state.inflight
+    const r = await call(EVENTS_PATH, batchBody({ deviceId: device.device_id, batchId: id, rows, now, receipts: sentReceipts, receiptHead: head, accounts: sentAccounts }))
     const c = r.status === 0 ? 'retry' : classify(r.status, r.body)
     const holdFor = 60 * 60 * 1000
-    if (c === 'rejected' && sentReceipts && sentReceipts.length) {
-      // A refusal of the shape may be the receipts part, so keep the counts for a retry and hold receipts back.
+    const hasA = sentAccounts && sentAccounts.length
+    if (c === 'rejected' && ((sentReceipts && sentReceipts.length) || hasA)) {
+      // A refusal of the shape may be the receipts or accounts part, so keep the counts for a retry and hold those back.
       state.inflight = null
-      state.receipts_hold_until = now + holdFor
+      // Either part may be the culprit, so both are held; counts keep flowing.
+      if (hasA) state.accounts_hold_until = now + holdFor
+      if (sentReceipts && sentReceipts.length) state.receipts_hold_until = now + holdFor
       return settle('retry')
     }
     if (c === 'ok' || c === 'rejected') {
@@ -314,6 +338,11 @@
       state.inflight = null
       if (c === 'ok') {
         state.last_ok_at = now
+        if (hasA) {
+          const ast = r.body && r.body.accounts && r.body.accounts.status
+          if (ast === 'rejected') state.accounts_hold_until = now + holdFor
+          else state.accounts_hold_until = null
+        }
         if (sentReceipts && sentReceipts.length) {
           // Only an accepted (or already stored) receipts part moves the ack; a 200 can still carry a refusal.
           const st = r.body && r.body.receipts && r.body.receipts.status
@@ -350,7 +379,7 @@
   }
 
   const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
-    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, POLICY_PATH, EVENTS_PATH }
+    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, accountRows, POLICY_PATH, EVENTS_PATH }
   root.BrowserSync = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)
