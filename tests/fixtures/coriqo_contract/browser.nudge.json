@@ -1,0 +1,36 @@
+{
+  "kind": "browser.nudge",
+  "valid": [
+    {
+      "v": 1,
+      "app": "chatgpt",
+      "event": "shown",
+      "target_app": "claude"
+    },
+    {
+      "v": 1,
+      "app": "chatgpt",
+      "event": "followed",
+      "target_app": "claude"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown event",
+      "row": {
+        "v": 1,
+        "app": "chatgpt",
+        "event": "clicked",
+        "target_app": "claude"
+      }
+    },
+    {
+      "why": "missing target_app",
+      "row": {
+        "v": 1,
+        "app": "chatgpt",
+        "event": "shown"
+      }
+    }
+  ]
+}

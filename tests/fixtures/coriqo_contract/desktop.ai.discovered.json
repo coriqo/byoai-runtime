@@ -1,0 +1,48 @@
+{
+  "kind": "desktop.ai.discovered",
+  "valid": [
+    {
+      "v": 1,
+      "host": "api.example-ai.com",
+      "shape": "chat_messages",
+      "first_seen": 1764400000000
+    },
+    {
+      "v": 1,
+      "host": "api.example-ai.com",
+      "shape": "sse_delta",
+      "first_seen": 1764400000000,
+      "model": "example-1"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown shape",
+      "row": {
+        "v": 1,
+        "host": "api.example-ai.com",
+        "shape": "other",
+        "first_seen": 1764400000000
+      }
+    },
+    {
+      "why": "body must never be carried",
+      "row": {
+        "v": 1,
+        "host": "api.example-ai.com",
+        "shape": "chat_messages",
+        "first_seen": 1764400000000,
+        "body": "{}"
+      }
+    },
+    {
+      "why": "host only",
+      "row": {
+        "v": 1,
+        "host": "https://api.example-ai.com/v1",
+        "shape": "chat_messages",
+        "first_seen": 1764400000000
+      }
+    }
+  ]
+}

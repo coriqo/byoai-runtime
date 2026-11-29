@@ -1,0 +1,119 @@
+{
+  "kind": "browser.ai.discovered",
+  "valid": [
+    {
+      "v": 1,
+      "domain": "chat.example-ai.com",
+      "signal": [
+        "request_shape",
+        "stream_shape"
+      ],
+      "confidence": 0.92,
+      "first_seen": 1764400000000
+    },
+    {
+      "v": 1,
+      "domain": "chat.example-ai.com",
+      "signal": [
+        "dom"
+      ],
+      "confidence": 0.4,
+      "first_seen": 1764400000000,
+      "model": "example-1"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "a full URL path is not allowed, host only",
+      "row": {
+        "v": 1,
+        "domain": "chat.example-ai.com/c/123",
+        "signal": [
+          "request_shape",
+          "stream_shape"
+        ],
+        "confidence": 0.92,
+        "first_seen": 1764400000000
+      }
+    },
+    {
+      "why": "confidence out of range",
+      "row": {
+        "v": 1,
+        "domain": "chat.example-ai.com",
+        "signal": [
+          "request_shape",
+          "stream_shape"
+        ],
+        "confidence": 1.5,
+        "first_seen": 1764400000000
+      }
+    },
+    {
+      "why": "unknown signal",
+      "row": {
+        "v": 1,
+        "domain": "chat.example-ai.com",
+        "signal": [
+          "cookie"
+        ],
+        "confidence": 0.92,
+        "first_seen": 1764400000000
+      }
+    },
+    {
+      "why": "no text field",
+      "row": {
+        "v": 1,
+        "domain": "chat.example-ai.com",
+        "signal": [
+          "request_shape",
+          "stream_shape"
+        ],
+        "confidence": 0.92,
+        "first_seen": 1764400000000,
+        "prompt": "x"
+      }
+    },
+    {
+      "why": "consecutive dots",
+      "row": {
+        "v": 1,
+        "domain": "chat..example.com",
+        "signal": [
+          "request_shape",
+          "stream_shape"
+        ],
+        "confidence": 0.92,
+        "first_seen": 1764400000000
+      }
+    },
+    {
+      "why": "leading hyphen label",
+      "row": {
+        "v": 1,
+        "domain": "a.-b.com",
+        "signal": [
+          "request_shape",
+          "stream_shape"
+        ],
+        "confidence": 0.92,
+        "first_seen": 1764400000000
+      }
+    },
+    {
+      "why": "model carries a sentence",
+      "row": {
+        "v": 1,
+        "domain": "chat.example-ai.com",
+        "signal": [
+          "request_shape",
+          "stream_shape"
+        ],
+        "confidence": 0.92,
+        "first_seen": 1764400000000,
+        "model": "the whole prompt text goes here"
+      }
+    }
+  ]
+}

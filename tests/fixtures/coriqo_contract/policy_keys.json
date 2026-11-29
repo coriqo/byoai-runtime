@@ -1,0 +1,119 @@
+{
+  "kind": "policy_keys",
+  "valid": [
+    {
+      "work_domains": [
+        "example.com"
+      ],
+      "work_tenant_ids": [
+        "org-123"
+      ],
+      "account_probes": [
+        {
+          "id": "internal-bot",
+          "hosts": [
+            "bot.example.com"
+          ],
+          "source": {
+            "kind": "dom",
+            "selector": "#me",
+            "attr": "data-email"
+          },
+          "plans": {
+            "business": "work"
+          }
+        }
+      ],
+      "on_personal_account": {
+        "chatgpt": "warn",
+        "claude": "block"
+      },
+      "nudge": {
+        "target_app": "claude",
+        "url": "https://claude.ai",
+        "message": "Use the approved assistant."
+      },
+      "discovery_mode": "proxy",
+      "models": {
+        "example-1": true
+      },
+      "mcp_servers": {
+        "docs-server": false
+      }
+    },
+    {},
+    {
+      "discovery_mode": "off"
+    },
+    {
+      "discovery_mode": "broad"
+    }
+  ],
+  "invalid": [
+    {
+      "why": "unknown key is rejected",
+      "row": {
+        "surprise": 1
+      }
+    },
+    {
+      "why": "bad discovery_mode",
+      "row": {
+        "discovery_mode": "all"
+      }
+    },
+    {
+      "why": "bad action",
+      "row": {
+        "on_personal_account": {
+          "chatgpt": "ban"
+        }
+      }
+    },
+    {
+      "why": "nudge url must be https",
+      "row": {
+        "nudge": {
+          "target_app": "claude",
+          "url": "http://x",
+          "message": "m"
+        }
+      }
+    },
+    {
+      "why": "probe source kind unknown",
+      "row": {
+        "account_probes": [
+          {
+            "id": "a",
+            "hosts": [
+              "a.com"
+            ],
+            "source": {
+              "kind": "eval"
+            },
+            "plans": {}
+          }
+        ]
+      }
+    },
+    {
+      "why": "nudge message over 200 characters",
+      "row": {
+        "nudge": {
+          "target_app": "claude",
+          "url": "https://claude.ai",
+          "message": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm"
+        }
+      }
+    },
+    {
+      "why": "work domain is a host, not a sentence",
+      "row": {
+        "work_domains": [
+          "hello world"
+        ]
+      }
+    }
+  ]
+}
