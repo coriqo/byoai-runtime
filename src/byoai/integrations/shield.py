@@ -1944,11 +1944,16 @@ def _tool_stages(*, allowed: bool = False) -> dict:
     return {"requested": True, "allowed": allowed, "executed": False, "result": False}
 
 
-def _summary(items, since: str) -> dict:
+def _summary(items, since: str, ctx: "_OutcomeCtx | None" = None) -> dict:
     """Exact figures for the rows dated ``since`` or later, over every row Shield
     holds (never one page): what the Trust screen's stat strip shows."""
     rows = [it for it in items if not since or (it.get("date") or "")[:10] >= since]
-    return {"checked": len(rows),
+    outcomes = {}
+    if ctx is not None:
+        outcomes = {o: 0 for o in ctx.po.OUTCOMES}
+        for it in rows:
+            outcomes[ctx.judge(it)["outcome"]] += 1
+    return {"outcomes": outcomes, "checked": len(rows),
             "flagged": sum(it["tier"] == "warn" for it in rows),
             "high_risk": sum(it["tier"] == "bad" for it in rows),
             "mcp": sum(it.get("source") == "mcp" for it in rows),
@@ -1961,11 +1966,42 @@ def _summary(items, since: str) -> dict:
             "browser": sum(it.get("source") == "browser" for it in rows)}
 
 
-def _public_item(it: dict) -> dict:
+class _OutcomeCtx:
+    """What the policy outcome of a feed row depends on: the local approval list (read once
+    per request) and the app catalog. See ``shield_policy_outcome``."""
+
+    def __init__(self, cfg: "ShieldConfig") -> None:
+        from byoai.integrations import shield_apps_view as av
+        from byoai.integrations import shield_policy_outcome as po
+        self.po, self.av = po, av
+        self.cat = av.catalog()
+        self.approvals = po.load_approvals(cfg.ledger.parent / po.APPROVAL_FILE)
+
+    def approval(self, tag: str | None) -> str:
+        entry = self.av.classify(self.cat, tag, None) if tag else None
+        return self.po.approval_for(self.approvals["entries"], tag,
+                                    entry.id if entry else None)
+
+    def judge(self, it: dict) -> dict:
+        tag = it.get("_app")
+        # Input-only apps (gemini, copilot) are not in COVERED_APPS, so they read
+        # insufficient_evidence: their payload is never read by the network collectors.
+        return {**self.po.item_outcome(
+            it, approval=self.approval(tag), covered_apps=COVERED_APPS,
+            uncovered_reason=it.get("_unmatched")), "approval": self.approval(tag)}
+
+
+def _public_item(it: dict, ctx: "_OutcomeCtx | None" = None) -> dict:
     """An item as the API serves it: private keys dropped, flag tiers in the
-    contract vocabulary. Stored items and their seals keep the raw tiers."""
+    contract vocabulary. Stored items and their seals keep the raw tiers.
+    With ``ctx`` it also carries ``outcome`` (violation | no_violation_observed |
+    insufficient_evidence), ``outcome_reasons`` and ``approval``."""
     out = {k: v for k, v in it.items() if not k.startswith("_")}
     out["flags"] = [{**f, "tier": contract_tier(f["tier"])} for f in it["flags"]]
+    if ctx is not None:
+        j = ctx.judge(it)
+        out["outcome"], out["outcome_reasons"], out["approval"] = (
+            j["outcome"], j["reasons"], j["approval"])
     return out
 
 
@@ -1998,8 +2034,15 @@ def feed_page(feed: Feed, qs: dict) -> dict:
     focus = qs.get("focus", [""])[0]
     sealed = qs.get("sealed", [""])[0].lower() in ("1", "true", "yes")
     text = qs.get("q", [""])[0].strip().lower()[:200]
+    ctx = _OutcomeCtx(feed.cfg)
+    want_outcome = qs.get("outcome", [""])[0]
+    want_outcome = want_outcome if want_outcome in ctx.po.OUTCOMES else ""
+    want_app = qs.get("app", [""])[0].strip().lower()[:60]
+
     def keep(it: dict) -> bool:
         return bool(_need_ok(it, need)
+                    and (not want_outcome or ctx.judge(it)["outcome"] == want_outcome)
+                    and (not want_app or str(it.get("_app") or "") == want_app)
                     and (not sealed or it.get("seal"))
                     and (not text or _search_ok(it, text))
                     and (not since or (it.get("date") or "")[:10] >= since))
@@ -2012,8 +2055,8 @@ def feed_page(feed: Feed, qs: dict) -> dict:
             # ``newer`` counts the hidden rows this view would have shown.
             newer, items = sum(1 for it in items[:idx] if keep(it)), items[idx:]
     pool = [it for it in items if keep(it)]
-    page = [_public_item(it) for it in pool[offset:offset + limit]]
-    focus_item = next((_public_item(it)
+    page = [_public_item(it, ctx) for it in pool[offset:offset + limit]]
+    focus_item = next((_public_item(it, ctx)
                        for it in feed.items if focus and it.get("id") == focus), None)
     out = {"counts": feed.counts(),
            "total": len(feed.items), "offset": offset, "limit": limit,
@@ -2022,7 +2065,7 @@ def feed_page(feed: Feed, qs: dict) -> dict:
            "capacity": feed.items.maxlen, "focus_item": focus_item,
            "newest_id": feed.items[0].get("id") if feed.items else None}
     if "summary_since" in qs:
-        out["summary"] = _summary(feed.items, qs["summary_since"][0][:10])
+        out["summary"] = _summary(feed.items, qs["summary_since"][0][:10], ctx)
     return out
 
 
@@ -2040,6 +2083,12 @@ class Feed:
         self._poll_lock = threading.Lock()
         self._seen_rows: dict[str, int] = {}
         self._current_id = ""
+        # Policy-outcome markers for the row being absorbed (see shield_policy_outcome)
+        # and the apps whose browser traffic went unrecognised (the canary).
+        self._cur_app: str | None = None
+        self._cur_unreadable = False
+        self._cur_warned = False
+        self._unmatched: dict[str, str] = {}
         # Rule hits for a browser row from an extension before 0.6, which
         # shipped length only: recorded clean. Newer rows carry their own
         # rule names (`flags`), found in the page.
@@ -2126,8 +2175,25 @@ class Feed:
         n = self._seen_rows[key] = self._seen_rows.get(key, 0) + 1
         return hashlib.sha256(f"{key}#{n}".encode()).hexdigest()[:10]
 
+    def _note_row(self, r: dict) -> None:
+        """Remember, for the row about to be added, which app it is and whether Shield
+        could actually read it. Read later by ``shield_policy_outcome.item_outcome``."""
+        kind = r.get("kind")
+        kind = kind if isinstance(kind, str) else ""
+        app = r.get("app") if isinstance(r.get("app"), str) else None
+        if kind == "browser.health.unmatched" and app:
+            self._unmatched[app] = "chat traffic not recognised"
+        elif kind == "browser.chat.request" and app in self._unmatched \
+                and r.get("chars") is not None:
+            del self._unmatched[app]  # a send of this app was inspected again
+        self._cur_app = None if kind.startswith("tool.") else (app or "claude")
+        from byoai.integrations.shield_policy_outcome import row_unreadable
+        self._cur_unreadable = row_unreadable(kind, r)
+        self._cur_warned = kind == "desktop.chat.request" and r.get("action") == "warn"
+
     def _absorb(self, r: dict) -> None:
         self._current_id = self._row_id_for(r)
+        self._note_row(r)
         kind = r.get("kind", "")
         wall = r.get("wall_clock", "")
         ts = wall.split()[-1] if wall else ""
@@ -2304,6 +2370,11 @@ class Feed:
         }
         if file:
             item["file"] = file
+        # Private (underscore keys never leave the process): see _public_item.
+        item["_app"] = self._cur_app
+        item["_unreadable"] = self._cur_unreadable
+        item["_warned"] = self._cur_warned
+        item["_unmatched"] = self._unmatched.get(self._cur_app or "")
         item["tier"] = _tier(item)
         # The seal binds what happened, not what was said: the message
         # fingerprint and length stand in for its text unless the admin
@@ -3102,8 +3173,11 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 self._send(200, json.dumps(self._apps()).encode())
                 return
             if path == "/api/seen-apps":  # U3.5: read-only, see shield_apps_view
+                from urllib.parse import parse_qs, urlparse
+
                 from byoai.integrations.shield_apps_view import apps_view
-                self._send(200, json.dumps(apps_view(feed.cfg.ledger)).encode())
+                qs = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+                self._send(200, json.dumps(apps_view(feed.cfg.ledger, qs)).encode())
                 return
             if path == "/api/coriqo":
                 self._send(200, json.dumps(self._coriqo()).encode())

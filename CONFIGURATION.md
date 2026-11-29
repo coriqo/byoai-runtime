@@ -199,6 +199,44 @@ With the guard on, every body-carrying request is checked, not only chat paths: 
 
 A blocked request gets `403` with `type: coriqo_shield_blocked`, `rules` and `labels` (Anthropic: `{"type":"error","error":{...}}`; OpenAI: `{"error":{"message","type","code":"shield_blocked",...}}`). The secret tier blocks by default, so a policy with `mode: observe` never stops anything. Recorder rows are kind `shield_guard`: `guard_mode`, `provider`, `path`, `action`, `forwarded`, `redacted`, `rules`, `chars`, `text_hmac`, `rules_version`. The Python middleware is `byoai.shield_guard.fastapi.ShieldGuardMiddleware(app, *, paths=, policy=, mode=, on_warn=, max_body=, key_path=, app_name=)`; a body over `max_body` (8 MB) is refused.
 
+### Application approval list and policy outcomes (this computer)
+
+Shield's Applications view and the Policy column in its ledger use one local file next to the
+ledger, `~/.byoai/shield/app_approval.json` (the folder that holds `captures.jsonl`):
+
+```json
+{"approved": ["app.anthropic.claude-web"], "unapproved": ["chatgpt"]}
+```
+
+Each entry is an app catalog id or the app tag a collector writes (`claude`, `chatgpt`,
+`gemini`). Anything not listed is `unreviewed`, which is the default. An entry in both lists is
+`unapproved`. A file that is missing, too large (200 KB) or not valid JSON leaves every app
+`unreviewed` and the Applications view says why; it never approves anything. This list is
+local only: it is not part of the signed managed policy, so Coriqo cannot push it yet.
+
+Policy outcome per ledger row, and per app in the Applications view. Never "compliant":
+
+| Outcome | When |
+|---|---|
+| `violation` | An enforced rule fired (the row was blocked, redacted or warned, or a file was stopped), or the app is `unapproved`. Wins over the other two. |
+| `insufficient_evidence` | Shield could not look: the app is not one it reads (`INPUT_ONLY_APPS` such as `gemini` and `copilot`, a `desktop.meta` row with `not_covered`, a host the proxy cannot read), the browser reported `browser.health.unmatched` and no later send was read, or the payload was not checked (a send with no rule names, a file that was not scanned). |
+| `no_violation_observed` | The app is covered, the payload was read and no enforced rule fired. A rule that matched but that policy only logs adds the reason `rule_hit_not_enforced`. It says what Shield saw, not that the activity was fine. |
+
+A missing collector therefore never reads clean. Apps on the not-covered list stay
+`insufficient_evidence` however much traffic they show.
+
+`GET /api/seen-apps` takes `app`, `vendor`, `approval` (`approved|unapproved|unreviewed`),
+`since` and `until` (local dates, inclusive). Employee, department and device filters need the
+whole organisation's record and are in Coriqo, not here. To list installed apps too, save the
+scanner's report where Shield can read it:
+
+```
+byoai-shield discover --out ~/.byoai/shield/discover.json
+```
+
+Apps found only there are shown as "found installed, not seen in traffic"; only the app name is
+read, never its path. The response holds no message text.
+
 ### Finding AI tooling on a computer (`byoai-shield discover`)
 
 ```bash

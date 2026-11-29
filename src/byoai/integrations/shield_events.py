@@ -164,6 +164,8 @@ def _lenient(verdict: Any) -> Any:
 def _decision(kind: str, row: Mapping[str, Any]) -> tuple[str, str]:
     """(policy_action, outcome) for one existing row."""
     verdict = _lenient(row.get("verdict"))
+    if isinstance(verdict, str):
+        verdict = verdict.replace("\u2192", "->")
     if kind == "browser.chat.request":
         if isinstance(verdict, str) and verdict.startswith("redacted("):
             return "redact", "sent_redacted"
