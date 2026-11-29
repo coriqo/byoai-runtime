@@ -162,6 +162,15 @@ Sidecar fields:
 - Refresh with `python -I scripts/import_shield_catalog.py --help`. The raw
   lists are inputs only and are not committed.
 
+## Growth of the base list
+
+Entries added by hand (origin `seed`) cite a vendor documentation page that was fetched
+for the entry; hosts without one are held in [shield-catalog-candidates.md](shield-catalog-candidates.md).
+`shield_catalog_local.json` holds the non-network types (`mcp_config_path`, `local_runtime`).
+Model-API hosts stay in the models list; the Applications view reads both. New domains are
+proposed through [shield-catalog-submissions.md](shield-catalog-submissions.md) and are never
+auto-promoted (loader rule 10).
+
 ## Public and private sides
 
 | Piece | Side |

@@ -124,6 +124,19 @@ Implemented in `src/byoai/integrations/shield_console.py` beside the rules
 it follows; `byoai.console.router` is the fleet-server side of the same
 contract.
 
+### Shield tool lifecycle (no setting)
+
+There is nothing to configure. The feed marks each tool row `requested`, `executed` or
+`result` (`tool_stages`). Rows from browser replies and from the desktop proxy (model
+replies and MCP `tools/call` on the wire) are always `requested` only; `allowed` appears only for calls
+the `coriqo-mcp` interposer allowed; `executed` and `result` are raised only by the interposer's
+`tool.answered` row, written after the child MCP server answered (only the tool name, call id,
+status and the answer's size and hash are kept), and a refused call never shows `allowed`.
+`reported` is set by a `tool.reported` row from the instrumentation hook
+(`byoai.integrations.shield_instrument.report_tool_executed`, local-only, writes to the Shield
+ledger, no setting but `BYOAI_SHIELD_LEDGER` to point it elsewhere) and is shown as "Reported by
+the app", never as a confirmed run. See the README section "Shield tool lifecycle".
+
 ### Shield policy `actions` and desktop app toggles
 
 `GET|POST /api/policy` on `byoai-shield` (and a managed policy from a server) carry an `actions` map. The global `mode` stays the master switch: `observe` logs every hit, and `redact` and `block` both use the table.
@@ -146,6 +159,8 @@ Work scope (`work_domains`, `work_tenant_ids`, `discovery_mode`): three policy k
 
 New desktop-proxy app toggles, all **off** by default and turned on in Shield's Settings or `apps` in the policy: `github_copilot`, `mistral`, `deepseek`, `groq`, `openrouter`, `together`, `gemini_api`, `azure_openai`. Their request fixtures come from public API documentation and are untested against live traffic. Hosts match exactly or on a dot boundary. `azure_openai` covers Azure OpenAI by the suffixes `*.openai.azure.com`, `*.cognitiveservices.azure.com` and `*.services.ai.azure.com` only (never a bare `azure.com`), for the deployments form (`/openai/deployments/<name>/chat/completions?api-version=...`) and the `/openai/v1/` form (`chat/completions`, `responses`), with the OpenAI chat body. Its rows carry provider `azure_openai` and deployment `cloud_tenant`; the model is recorded only when the body has a `model` field, and the deployment name in the path is never recorded as a model. Cursor, Windsurf and Perplexity are not covered.
 
+Model column (U2.1): every feed row (`/api/feed`, so the activity list and the Ledger) carries `model: {provider, model_id, identification}`. `observed` means a model name was read from a `model` field of the traffic (a request body, or `modelVersion` in a Gemini reply) and fits its provider (`claude-…` for Anthropic, `gpt-…`/`o1`… for OpenAI and Azure OpenAI, `gemini-…` for Google); `inferred` means only the host or app implies a provider (`model_id` is `null`); `unknown` means nothing (both `null`). A name that does not fit its provider (another vendor's model named in a request, or a page claiming one) is dropped and the row falls back to provider only. A private Azure deployment or a gateway is `unknown`, and a deployment name in a path is never a model. The UI shows "Claude Sonnet", "Provider only: Anthropic" or "Not identified". Only the model field is read, never message text. The envelope's sealed bytes and `EventKind` are unchanged.
+
 Health rows (no text, no body): `browser.health.unmatched` and `desktop.health.unmatched` (host or app and a path prefix of at most 60 characters, after three unrecognised send-looking POSTs in ten minutes with none inspected).
 
 #### Shield file evidence: `files` policy, attachment rows and `byoai shield check-file`
@@ -156,7 +171,7 @@ Text-like files (extensions `.txt .csv .tsv .json .jsonl .md .log .env .ini .cfg
 
 Desktop proxy: a POST or PUT with a `multipart/form-data` body that has at least one file part (every file part is hashed on its exact bytes; a form with no file part is not an upload) or a body sent to an upload path (`/files`, `/upload`, `/uploads`, `/attachments`, any content type or none, unless it parses as a JSON object or array, which is metadata) is inspected; any PUT or POST with a body to `*.oaiusercontent.com` counts; ChatGPT's pre-signed PUT of the file itself (`*.oaiusercontent.com`, `/files/<id>/raw`) counts too, and a JSON body on `/backend-api/files` (metadata) does not. `warn` and `block` both refuse it with the usual `403` (`coriqo_shield_blocked`); the proxy has no place to ask. The host list gains `*.oaiusercontent.com` (app `chatgpt`, uploads only). Multipart parts may end their lines with CRLF or a bare LF. Every file part is read and counted against the policy, but only 32 get a row each; the rest share one row (hash of their bytes together, combined flags, `flag:too_many_files`).
 
-Browser extension (0.9.0): an upload is a `FormData` with a file entry on any path, or a file body on claude.ai `.../wiggle/upload-file` or a PUT to `*.oaiusercontent.com/files/<id>/raw` (sent by ChatGPT over `XMLHttpRequest`, which the extension wraps for uploads only). The file is hashed (SHA-256) and, if text-like and up to 5 MB, scanned in the page with the same rules and `actions`. `block` stops it with the usual `403` (an XHR ends with `error` and `loadend`); `warn` shows a bar with *Remove file* (the upload fails like a network error), *Upload anyway* and *Cancel*, and 60 s without an answer cancels. From 0.9.1, when a file is stopped, removed or cancelled the page also shows a short notice that it wasn't uploaded, because the chat app may still show it as attached. `mode: observe` only records. In the browser a string, `URLSearchParams` or `Document` body on those endpoints is read as bytes; a stream (which cannot be read without using it up) is recorded as not scanned and follows the file policy; a `fetch(Request)` is read from a clone; a `FormData` is copied before it is checked and the copy is sent. A synchronous XHR upload and `navigator.sendBeacon` cannot wait for a hash: a synchronous XHR follows only the file policy (`block` and `warn` throw `NetworkError`, and the row says not scanned), and `sendBeacon` returns `false` under `block`, otherwise it is checked and sent when the check ends. A refused XHR upload ends with readyState 4, status 0 and `readystatechange`, `error`, `loadend`. The browser row also carries the raw `name`, which Shield hashes and drops; see the extension's PRIVACY.md.
+Browser extension (0.9.0): an upload is a `FormData` with a file entry on any path, or a file body on claude.ai `.../wiggle/upload-file` or a PUT to `*.oaiusercontent.com/files/<id>/raw` (sent by ChatGPT over `XMLHttpRequest`, which the extension wraps for uploads only). The file is hashed (SHA-256) and, if text-like and up to 5 MB, scanned in the page with the same rules and `actions`. `block` stops it with the usual `403` (an XHR ends with `error` and `loadend`); `warn` shows a card with *Remove file* (the upload fails like a network error), *Upload anyway* and *Cancel*, and 60 s without an answer cancels. From 0.9.1, when a file is stopped, removed or cancelled the page also shows a short notice that it wasn't uploaded, because the chat app may still show it as attached. `mode: observe` only records. In the browser a string, `URLSearchParams` or `Document` body on those endpoints is read as bytes; a stream (which cannot be read without using it up) is recorded as not scanned and follows the file policy; a `fetch(Request)` is read from a clone; a `FormData` is copied before it is checked and the copy is sent. A synchronous XHR upload and `navigator.sendBeacon` cannot wait for a hash: a synchronous XHR follows only the file policy (`block` and `warn` throw `NetworkError`, and the row says not scanned), and `sendBeacon` returns `false` under `block`, otherwise it is checked and sent when the check ends. A refused XHR upload ends with readyState 4, status 0 and `readystatechange`, `error`, `loadend`. The browser row also carries the raw `name`, which Shield hashes and drops; see the extension's PRIVACY.md.
 
 `desktop.chat.attachment` and `browser.chat.attachment` rows carry:
 
@@ -174,7 +189,7 @@ Rows with a `sha256` appear in the feed and are sealed with a `file` object (`mi
 
 `byoai shield check-file <path> [--row ID] [--ledger PATH] [--key-dir DIR]` checks a produced file against the sealed record (`--row` is an interaction id or seal; without it, the latest sealed file record with the same SHA-256). It prints `hash: match|different`, `rules reproduce: yes|no` (or `n/a` for a file that was not scanned, or `cannot check` when the record's `rules_version` differs from this install), and `seal verifies: yes|no`. Exit status is `0` only when every applicable check passes, `2` for a bad path or unknown row. The command needs the `shield` extra.
 
-What is scanned: every string in the request body except id-like keys (`id`, `*_id`, `uuid`, `model`, `signature`, media types) and base64 payloads (the top-level `model` name is not scanned as text; the extension records it as the `model` fact when the request states it), so system prompts, tool results, tool inputs and document text count as much as the typed message. Secret rules always scan the whole body; personal-detail and flag rules scan the first and last 1,000,000 characters of a body over 2,000,000 and add `flag:oversize`. A private key block is replaced whole when its END line follows within 8 KB; otherwise the send is still stopped on the header. In the extension, policy and warn answers travel over a private channel set up before the page's own scripts run, so the page can't lower the policy or answer the warn bar itself; with no live channel a held send is redacted, never sent as typed.
+What is scanned: every string in the request body except id-like keys (`id`, `*_id`, `uuid`, `model`, `signature`, media types) and base64 payloads (the top-level `model` name is not scanned as text; the extension records it as the `model` fact when the request states it), so system prompts, tool results, tool inputs and document text count as much as the typed message. Secret rules always scan the whole body; personal-detail and flag rules scan the first and last 1,000,000 characters of a body over 2,000,000 and add `flag:oversize`. A private key block is replaced whole when its END line follows within 8 KB; otherwise the send is still stopped on the header. In the extension, policy and warn answers travel over a private channel set up before the page's own scripts run, so the page can't lower the policy or answer the warn card itself; with no live channel a held send is redacted, never sent as typed.
 
 ### Shield guard for your own chat app (`byoai-cache`)
 
@@ -190,6 +205,44 @@ What is scanned: every string in the request body except id-like keys (`id`, `*_
 With the guard on, every body-carrying request is checked, not only chat paths: `gzip`/`deflate` bodies are decoded, other `Content-Encoding`s and undecodable bodies get the `403` (`unreadable`), and a non-JSON body (multipart, binary) is scanned as text for secrets only: clean passes byte-for-byte, a secret blocks, personal details are never rewritten. `observe` and `off` forward the original bytes and headers; only `enforce` changes a body (a redacted or repeated-key JSON body is sent decoded, without `Content-Encoding`). The policy file is re-read only when it changes, and checks run in a worker thread. A blocked decision carries no body; the middleware keeps only its last 100 decisions (rules, labels, length, fingerprint).
 
 A blocked request gets `403` with `type: coriqo_shield_blocked`, `rules` and `labels` (Anthropic: `{"type":"error","error":{...}}`; OpenAI: `{"error":{"message","type","code":"shield_blocked",...}}`). The secret tier blocks by default, so a policy with `mode: observe` never stops anything. Recorder rows are kind `shield_guard`: `guard_mode`, `provider`, `path`, `action`, `forwarded`, `redacted`, `rules`, `chars`, `text_hmac`, `rules_version`. The Python middleware is `byoai.shield_guard.fastapi.ShieldGuardMiddleware(app, *, paths=, policy=, mode=, on_warn=, max_body=, key_path=, app_name=)`; a body over `max_body` (8 MB) is refused.
+
+### Application approval list and policy outcomes (this computer)
+
+Shield's Applications view and the Policy column in its ledger use one local file next to the
+ledger, `~/.byoai/shield/app_approval.json` (the folder that holds `captures.jsonl`):
+
+```json
+{"approved": ["app.anthropic.claude-web"], "unapproved": ["chatgpt"]}
+```
+
+Each entry is an app catalog id or the app tag a collector writes (`claude`, `chatgpt`,
+`gemini`). Anything not listed is `unreviewed`, which is the default. An entry in both lists is
+`unapproved`. A file that is missing, too large (200 KB) or not valid JSON leaves every app
+`unreviewed` and the Applications view says why; it never approves anything. This list is
+local only: it is not part of the signed managed policy, so Coriqo cannot push it yet.
+
+Policy outcome per ledger row, and per app in the Applications view. Never "compliant":
+
+| Outcome | When |
+|---|---|
+| `violation` | An enforced rule fired (the row was blocked, redacted or warned, or a file was stopped), or the app is `unapproved`. Wins over the other two. |
+| `insufficient_evidence` | Shield could not look: the app is not one it reads (`INPUT_ONLY_APPS` such as `gemini` and `copilot`, a `desktop.meta` row with `not_covered`, a host the proxy cannot read), the browser reported `browser.health.unmatched` and no later send was read, or the payload was not checked (a send with no rule names, a file that was not scanned). |
+| `no_violation_observed` | The app is covered, the payload was read and no enforced rule fired. A rule that matched but that policy only logs adds the reason `rule_hit_not_enforced`. It says what Shield saw, not that the activity was fine. |
+
+A missing collector therefore never reads clean. Apps on the not-covered list stay
+`insufficient_evidence` however much traffic they show.
+
+`GET /api/seen-apps` takes `app`, `vendor`, `approval` (`approved|unapproved|unreviewed`),
+`since` and `until` (local dates, inclusive). Employee, department and device filters need the
+whole organisation's record and are in Coriqo, not here. To list installed apps too, save the
+scanner's report where Shield can read it:
+
+```
+byoai-shield discover --out ~/.byoai/shield/discover.json
+```
+
+Apps found only there are shown as "found installed, not seen in traffic"; only the app name is
+read, never its path. The response holds no message text.
 
 ### Finding AI tooling on a computer (`byoai-shield discover`)
 
@@ -279,9 +332,14 @@ times with backoff. Step-by-step for Jamf and Intune: `docs/msp-zero-touch.md`.
 
 ### Shield base catalogs and `load_app_catalog`
 
-Two packaged base lists ship with the runtime: `shield_catalog_models.json` (model API
+Three packaged base lists ship with the runtime: `shield_catalog_models.json` (model API
 endpoints, read by `byoai.shield_signatures.load_catalog`) and `shield_catalog_apps.json`
-(AI application hosts) with its sidecar `shield_catalog_apps_meta.json`. No id or host is in both.
+(AI application hosts) with its sidecar `shield_catalog_apps_meta.json`, plus `shield_catalog_local.json`
+(MCP client config paths and local runtimes, read by `load_local_catalog`). No id or host is in two files.
+The Applications view names a model-API host (OpenAI, Anthropic, Gemini API, Azure OpenAI) from the
+models list when the app list has no entry, via `model_host_entry`; it reports `probable` at most and never a
+model. A host in no list stays "Unknown / unclassified" and is never added automatically. To propose an
+entry follow `docs/shield-catalog-submissions.md`; held hosts are in `docs/shield-catalog-candidates.md`.
 
 ```python
 from byoai.shield_signatures import load_app_catalog

@@ -12,7 +12,7 @@ import type { ShieldSearch } from '@/routes/shield'
 import { FeedError, NewRows, usePagedFeed } from './paging'
 import type { PatchSearch } from './paging'
 import {
-  Banner, DEFAULT_PAGE_SIZE, HashChip, NeedFilter, Pager, WhenFilter, flagTagClass, plural, ruleLabel, tierLabel, tierTagClass, today, whenStart,
+  Banner, DEFAULT_PAGE_SIZE, HashChip, ModelChip, NeedFilter, Pager, WhenFilter, flagTagClass, plural, ruleLabel, tierLabel, tierTagClass, today, whenStart,
 } from './shared'
 import type { Item, Need, When } from './shared'
 
@@ -90,7 +90,7 @@ export function Timeline({ search, patch, onOpen }: {
                   <button className="tl-step" onClick={() => patch({ focus: it.id })}>
                     <span className="tl-top">
                       <span>
-                        <b>{it.surface}</b>
+                        <b>{it.surface}</b> <ModelChip item={it} />
                         {it.tier !== 'ok' && <> <span className={`tag ${tierTagClass(it.tier)}`}>{tierLabel(it)}</span></>}
                       </span>
                       <span className="when">{it.ts}</span>

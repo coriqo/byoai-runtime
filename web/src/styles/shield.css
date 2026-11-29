@@ -353,3 +353,7 @@
 section.panel[aria-labelledby^="shield-"] { display: flex; flex-direction: column; gap: var(--space-md); }
 .content > h1 { margin-bottom: var(--space-lg); }
 .shield-table td.verb-cell { max-width: 240px; }
+
+/* model chip: quiet, never wider than its row; wraps under the app name when narrow */
+.model-chip { font-weight: var(--weight-regular, 400); margin-left: var(--space-xs); max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }

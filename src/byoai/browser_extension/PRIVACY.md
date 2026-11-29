@@ -46,8 +46,15 @@ Per message you send:
 | `text_hmac` | `hmac-sha256:3f…` | (0.11.1) only for a message that was actually sent (never one that was blocked or that you cancelled): a keyed fingerprint of the last message, so the same message seen by Shield's desktop proxy is counted once. To make it, the service worker hands the message to the paired local Shield (`POST /api/browser/hmac`, localhost only, only to a Shield pinned before that request, with the pairing secret described below), which hashes it with this computer's own key and returns only the hash. The text is not queued, stored or logged by the extension or by Shield, and goes nowhere else. Without a paired Shield there is no fingerprint. |
 
 Pairing secret (0.11.1): so that only this extension can ask Shield for a fingerprint, the extension asks the pinned Shield once for a random secret (`POST /api/browser/pair`). It keeps it in `chrome.storage.local` (`shield_browser_pair`, with the Shield key it belongs to) only if Shield's reply is signed by that pinned key, and sends it only to that Shield. Shield stores only its SHA-256, with the extension's origin. Only the official extension (or one your administrator names) pairs on its own; any other extension gets no secret until you approve its full address with `byoai-shield approve-browser chrome-extension://<id>` (run it without an address to see which extensions are waiting; compare with the address this extension shows on its welcome page and popup). Shield then pins the extension that paired: another extension is refused, and the secret only changes when the paired extension proves the current one, so a lost secret (a reinstall) needs you to run `byoai-shield unpair-browser`. Turning capture off keeps it, since it is a credential for local Shield and not personal data.
+**Model column.** The Shield screen's Model column uses only the `model` value above and the app's own host (claude.ai is Anthropic, chatgpt.com is OpenAI, gemini.google.com is Google), so no new data leaves the page. A `model` that does not look like that provider's own (a page naming another vendor's model) is dropped by Shield; the row then shows "Provider only". Message text is never read to find a model.
+
 
 Threat model: the hash and the text must never reach a web page or another browser extension; Shield tells them apart by the `Origin` the browser sets, which pages and extensions can't forge. A local process running as the same user is out of scope: it can already read `~/.byoai/shield/fingerprint.key` and the ledger, so nothing here tries to stop it (including one that takes Shield's port while Shield restarts).
+
+A tool named in a reply is recorded as **requested** by the model, not as run: the
+extension cannot see the app's servers execute anything. Shield labels these rows
+"Requested by the model; not confirmed run" and never shows an executed or result state
+for them. Only the tool name is kept, never its arguments or output. The extension never marks a tool as having run: execution is recorded only by Shield's own MCP interposer on this Mac (the tool name, a call id, and the size and hash of the server's answer, never its text) or reported by an app through Shield's local instrumentation hook, and the page labels those differently.
 
 Per reply in which the AI ran tools (claude.ai and chatgpt.com), one more row:
 
@@ -101,7 +108,7 @@ and discards the name; the ledger and the sealed record keep only the hash. In
 the extension the row waits in the send queue, which lives in
 `chrome.storage.session` (memory, cleared when the browser session ends, not
 written to disk), until it is delivered. The name is also shown
-in the on-page warn bar, when the per-app file policy is `warn`, and nowhere
+in the on-page warn card, when the per-app file policy is `warn`, and nowhere
 else. Files are never rewritten: the choices are *Remove file* (the upload
 fails like a network error), *Upload anyway* and *Cancel*; 60 seconds without
 an answer cancels.
@@ -312,6 +319,21 @@ upload route and nothing else. No computer name, user name or device
 identifier is added; Coriqo learns which workspace it came from from the key.
 The key is never printed or logged. Coriqo stores the report as an unverified
 sighting, not as evidence. Without `--send`, nothing leaves the computer.
+
+## The app list and policy outcomes on this computer
+
+Shield's local screen has an Applications view and a Policy column. Both are worked out on
+your computer from the entries Shield already keeps (app, time, collector, rule names,
+verdict). They add no new collection and read no message text. Nothing in them is sent
+anywhere: `GET /api/seen-apps` and the policy fields on `/api/feed` are answered by the
+local Shield to the local screen, and the answer holds app and vendor names, first and last
+seen times, counts, approval status and an outcome with short reason codes, never a message,
+a file name, a path or a host list. The approval list is a file you write
+(`app_approval.json` beside the ledger). The apps a `byoai-shield discover` scan found are
+shown only if you saved its report as `discover.json` there; the scan's file paths are not
+shown. Each entry gets one of three outcomes: `violation`, `no_violation_observed` or
+`insufficient_evidence` (Shield could not look). Shield never says an app or a message is
+compliant.
 
 ## The record Shield keeps
 

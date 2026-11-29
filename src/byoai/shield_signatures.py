@@ -76,6 +76,7 @@ class _Entry:
     hosts: tuple[str, ...]
     paths: tuple[str, ...]
     expires_at: datetime
+    vendor: str = ""
 
 
 @dataclass(frozen=True)
@@ -333,8 +334,73 @@ def _load(text: str, now: str | None) -> Catalog:
         if provider is None:
             return _fail("unsupported vendor")
         entries.append(_Entry(s["id"], s["version"], provider, s["confidence"],
-                              tuple(hosts), tuple(paths), exp))
+                              tuple(hosts), tuple(paths), exp, str(s.get("vendor", ""))))
     return Catalog(entries=tuple(entries), expired_ids=tuple(expired))
+
+
+@lru_cache(maxsize=1)
+def _model_catalog() -> Catalog:
+    return load_catalog()
+
+
+#: App tag a collector writes -> model-catalog provider, where the tag is not the provider.
+_TAG_PROVIDER = {"gemini_api": "google", "azure_openai": "azure_openai"}
+
+
+def model_host_entry(host: Any = None, tag: Any = None) -> AppEntry | None:
+    """Catalog entry for a model-API host (or collector tag) from ``shield_catalog_models.json``.
+
+    Lets the Applications view name OpenAI, Anthropic, Gemini API and Azure OpenAI hosts,
+    which live in the model list and not in the app list. Host matching is the model
+    catalog's own (exact, or one label under a wildcard). Reports ``probable`` at most and
+    carries no model: the host says who, never which model. Never raises.
+    """
+    try:
+        cat = _model_catalog()
+        clock = datetime.now(timezone.utc)
+        h = _norm_host(host) if isinstance(host, str) else None
+        prov = _TAG_PROVIDER.get(tag) if isinstance(tag, str) else None
+        for e in cat.entries:
+            if e.expires_at <= clock:
+                continue
+            if (h and any(_host_ok(p, h) for p in e.hosts)) or (host is None and prov and e.provider == prov):
+                return AppEntry(e.id, e.hosts, e.vendor, "probable" if e.confidence != "possible"
+                                else "possible", "listed", "ai-native", "model_hub", "seed", True)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+DEFAULT_LOCAL = Path(__file__).with_name("shield_catalog_local.json")
+
+
+@dataclass(frozen=True)
+class LocalCatalog:
+    """Config-path, local-runtime and local-app signatures (the non-network types)."""
+
+    entries: tuple[dict[str, Any], ...] = ()
+    error: str | None = None
+
+
+def load_local_catalog(path: str | Path | None = None, *, now: str | None = None) -> LocalCatalog:
+    """Load the base list of ``mcp_config_path``/``local_runtime``/``local_app`` entries.
+
+    Same validation as the other base lists (whole file rejected on any structural problem);
+    expired entries are dropped. Never raises.
+    """
+    try:
+        p = Path(path) if path is not None else DEFAULT_LOCAL
+        if p.stat().st_size > _MAX_FILE_BYTES:
+            return LocalCatalog(error="file too large")
+        sigs, clock, err = _validated(p.read_text(encoding="utf-8"), now)
+        if err:
+            return LocalCatalog(error=err)
+        ok = ("mcp_config_path", "local_runtime", "local_app", "agent_protocol")
+        if any(s["type"] not in ok for s, _ in sigs):
+            return LocalCatalog(error="unexpected entry type")
+        return LocalCatalog(entries=tuple(s for s, exp in sigs if exp > clock))
+    except Exception as exc:  # noqa: BLE001
+        return LocalCatalog(error=f"unreadable: {type(exc).__name__}")
 
 
 # --- app catalog (base list plus its bound sidecar) ---------------------------------------
@@ -437,3 +503,50 @@ def _strs(v: Any, rx: re.Pattern[str]) -> bool:
         and bool(v)
         and all(isinstance(x, str) and rx.fullmatch(x) is not None for x in v)
     )
+
+
+# --- row view of a model identification (U2.1) ---------------------------------------
+#
+# What a feed row and the UI carry: ``{provider, model_id, identification}``. It is built
+# from the flat fields a collector wrote (``provider``, ``model``) and checked here, in
+# one place, so a forged or misattributed value cannot reach a row.
+
+#: Browser app tag -> provider its web host implies. A host says who, never which model.
+APP_PROVIDER = {"claude": "anthropic", "chatgpt": "openai", "gemini": "google"}
+
+#: Model-id families each provider's API serves. A model name outside its provider's
+#: family is a mismatch (a page or gateway naming another vendor's model) and is dropped.
+_T = r"[a-z0-9.\-]"
+# Whole-name patterns, so a name cannot carry a sentence after a family prefix. Azure is
+# absent on purpose: a deployment name is the customer's label and can mimic any family.
+_FAMILY: dict[str, re.Pattern[str]] = {
+    "openai": re.compile(
+        rf"(gpt-[0-9]{_T}{{0,30}}|chatgpt-{_T}{{1,30}}|o[0-9]{_T}{{0,20}}|codex-{_T}{{1,30}}"
+        rf"|text-(davinci|ada|babbage|curie|embedding){_T}{{0,20}}|davinci{_T}{{0,20}}|babbage{_T}{{0,20}})", re.I),
+    "anthropic": re.compile(
+        rf"claude-([0-9]|opus|sonnet|haiku|instant){_T}{{0,40}}", re.I),
+    "google": re.compile(
+        rf"(models/)?(gemini-([0-9]|pro|ultra|flash|nano)|gemma-?[0-9]){_T}{{0,40}}", re.I),
+}
+_PROVIDER_RE = re.compile(r"[a-z0-9_]{1,40}")
+
+
+def model_view(provider: Any = None, model: Any = None, *, app: Any = None) -> dict[str, Any]:
+    """``{provider, model_id, identification}`` for one row. Never raises.
+
+    ``observed``: a model name was read from traffic and fits its provider's family.
+    ``inferred``: only the provider is implied (collector signature or the app's host);
+    ``model_id`` is then ``None``. ``unknown``: nothing, ``provider`` is ``None`` too.
+    A model that does not fit the provider is downgraded, never kept or rewritten.
+    """
+    prov = provider if isinstance(provider, str) and provider != UNKNOWN \
+        and _PROVIDER_RE.fullmatch(provider) else None
+    if prov is None and isinstance(app, str):
+        prov = APP_PROVIDER.get(app)
+    model_id = None
+    fam = _FAMILY.get(prov or "")  # no family rule (gateway, Azure, unknown): never observed
+    if (fam and isinstance(model, str) and _MODEL_RE.fullmatch(model)
+            and ".." not in model and "//" not in model and fam.fullmatch(model)):
+        model_id = model
+    ident = "observed" if model_id else "inferred" if prov else "unknown"
+    return {"provider": prov, "model_id": model_id, "identification": ident}

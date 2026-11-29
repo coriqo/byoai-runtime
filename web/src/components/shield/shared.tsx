@@ -199,6 +199,32 @@ export function tierLabel(it: Item) {
   return it.tier === 'bad' ? 'High risk' : it.tier === 'warn' ? 'Flagged' : 'No exception'
 }
 
+/** The three policy outcomes, in plain words. There is no "compliant": Shield says what it
+ * saw, and "insufficient evidence" when it could not look. */
+export const OUTCOME_LABEL: Record<string, string> = {
+  violation: 'Violation',
+  no_violation_observed: 'No violation observed',
+  insufficient_evidence: 'Insufficient evidence',
+}
+export const OUTCOME_CLASS: Record<string, string> = {
+  violation: 'bad', no_violation_observed: 'info', insufficient_evidence: 'warn',
+}
+const REASON_LABEL: Record<string, string> = {
+  enforced_rule_fired: 'an enforced rule fired',
+  restricted_app: 'the app is marked unapproved',
+  app_not_covered: 'Shield cannot read this app',
+  payload_not_read: 'the message could not be read',
+  rule_hit_not_enforced: 'a rule matched but policy only logs it',
+  not_seen_in_traffic: 'installed, not seen in traffic',
+}
+export const reasonLabel = (r: string) => REASON_LABEL[r] ?? humanize(r)
+
+export function OutcomeTag({ item }: { item: { outcome?: string; outcome_reasons?: string[] } }) {
+  if (!item.outcome) return <>—</>
+  const why = (item.outcome_reasons ?? []).map(reasonLabel).join('; ')
+  return <span className={`tag ${OUTCOME_CLASS[item.outcome] ?? 'warn'}`} title={why || undefined}>{OUTCOME_LABEL[item.outcome] ?? humanize(item.outcome)}</span>
+}
+
 export function tierTagClass(tier: Tier) {
   return tier === 'bad' ? 'bad' : tier === 'warn' ? 'warn' : 'ok'
 }
@@ -297,10 +323,44 @@ const TOOL_LABEL: Record<string, string> = {
 export const toolLabel = (name: string) =>
   TOOL_LABEL[name] ?? (name.startsWith('api_tool') || name.includes('connector') ? `Connector: ${humanize(name)}` : humanize(name))
 
-export type Need = 'all' | 'warn' | 'bad' | 'mcp' | 'browser'
+const PROVIDER_NAME: Record<string, string> = {
+  anthropic: 'Anthropic', openai: 'OpenAI', google: 'Google', azure_openai: 'Azure OpenAI',
+}
+/**
+ * The Model column: the model's name when the traffic showed it ("Claude Sonnet"),
+ * "Provider only: Anthropic" when only the app or host says who, else "Not identified".
+ */
+export function modelLabel(it: Pick<Item, 'model'>): string {
+  const m = it.model
+  if (!m || m.identification === 'unknown') return 'Not identified'
+  const provider = m.provider ? PROVIDER_NAME[m.provider] ?? humanize(m.provider) : null
+  if (m.identification === 'observed' && m.model_id) {
+    const family = /^claude-(?:[\d.-]+-)?(opus|sonnet|haiku)/i.exec(m.model_id)?.[1]?.toLowerCase()
+    return family ? `Claude ${family.charAt(0).toUpperCase()}${family.slice(1)}` : m.model_id
+  }
+  return provider ? `Provider only: ${provider}` : 'Not identified'
+}
+
+/** Tool rows and findings have no model of their own; a chat message does. */
+export const hasModel = (it: Pick<Item, 'source' | 'tool' | 'tool_stages'>) =>
+  it.source !== 'mcp' && !it.tool && !it.tool_stages
+
+const MODEL_NOTE = 'Not identified means the traffic did not show the model. It does not mean no model was used.'
+
+/** A small, quiet chip with the model label; nothing for rows with no model concept. */
+export function ModelChip({ item }: { item: Pick<Item, 'source' | 'tool' | 'tool_stages' | 'model'> }) {
+  if (!hasModel(item)) return null
+  const label = modelLabel(item)
+  return (
+    <span className="tag model-chip" data-testid="model"
+      title={label === 'Not identified' ? MODEL_NOTE : undefined}>{label}</span>
+  )
+}
+
+export type Need = 'all' | 'warn' | 'bad' | 'mcp' | 'tools' | 'browser'
 export const NEED_OPTIONS: readonly (readonly [Need, string])[] = [
   ['all', 'All'], ['warn', 'Flagged'], ['bad', 'Blocked or high risk'],
-  ['mcp', 'Tool calls'], ['browser', 'In browser'],
+  ['tools', 'Tool requests'], ['mcp', 'Governed calls'], ['browser', 'In browser'],
 ]
 
 export function NeedFilter({ value, onChange }: { value: Need; onChange: (n: Need) => void }) {
@@ -439,5 +499,34 @@ export function FileEvidence({ item }: { item: Item }) {
         <span key={fl.rule} className={`tag ${flagTagClass(fl.tier)}`}>{ruleLabel(fl.rule)}</span>
       ))}
     </span>
+  )
+}
+
+/** Requested, run, result: three separate facts. A request is what the model asked for. */
+export function ToolStages({ stages, childStatus }: { stages: NonNullable<Item['tool_stages']>; childStatus?: string | null }) {
+  if (stages.reported && !stages.executed) {
+    return (
+      <>
+        <span className="tag info" title="The app told Shield this tool ran. Shield did not see it run">Reported by the app</span>
+        <span className="tag" title="Self-reported by the app, not confirmed by a collector Shield controls">Not confirmed by Shield</span>
+      </>
+    )
+  }
+  return (
+    <>
+      <span className="tag info" title="Requested by the model; not confirmed run">Requested</span>
+      {stages.executed
+        ? <span className="tag ok" title="Shield saw the MCP server answer this call through Coriqo's interposer on this Mac">Ran (observed by Shield)</span>
+        : childStatus === 'no_answer'
+          ? <span className="tag warn" title="Allowed and forwarded, but the MCP server never answered">Allowed; server gave no answer</span>
+          : childStatus === 'rpc_error'
+            ? <span className="tag warn" title="The MCP server answered with a protocol error">Allowed; server returned an error</span>
+            : stages.allowed
+          ? <span className="tag ok" title="Allowed by the mandate and forwarded; whether it ran is not confirmed">Allowed; run not confirmed</span>
+          : <span className="tag" title="Requested by the model; not confirmed run">Not confirmed run</span>}
+      {stages.result
+        ? <span className="tag ok">Result received</span>
+        : <span className="tag warn">No result seen</span>}
+    </>
   )
 }

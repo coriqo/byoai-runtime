@@ -88,9 +88,8 @@ def test_model_never_invented():
 def test_model_taken_only_when_row_carries_it():
     req = adapt_row({"kind": "desktop.chat.request", "app": "mistral",
                      "model": "mistral-large-latest"})[0]
-    assert req["model"] == {"identification": "observed", "name": "mistral-large-latest",
-                            "source": "request_field"}
-    resp = adapt_row({"kind": "desktop.chat.response", "model": "gpt-x"})[0]
+    assert req["model"] == {"identification": "unknown"}  # no family rule: never observed
+    resp = adapt_row({"kind": "desktop.chat.response", "provider": "openai", "model": "gpt-4o"})[0]
     assert resp["model"]["source"] == "response_field"
     bad = adapt_row({"kind": "desktop.chat.request", "model": "not a model!!"})[0]
     assert bad["model"] == {"identification": "unknown"}
@@ -244,11 +243,11 @@ def test_tool_error_that_is_not_a_denial_is_a_failure():
 def test_provider_goes_into_model_and_deployment_is_dropped():
     # The proxy's signature_fields put provider/deployment on desktop rows. The frozen
     # schema has model.provider only: a provider without a payload model is inferred.
-    req = adapt_row({"kind": "desktop.chat.request", "provider": "mistral",
-                     "deployment": "vendor_api", "model": "mistral-large"})[0]
+    req = adapt_row({"kind": "desktop.chat.request", "provider": "openai",
+                     "deployment": "vendor_api", "model": "gpt-4o"})[0]
     _check([req])
-    assert req["model"] == {"identification": "observed", "name": "mistral-large",
-                            "source": "request_field", "provider": "mistral"}
+    assert req["model"] == {"identification": "observed", "name": "gpt-4o",
+                            "source": "request_field", "provider": "openai"}
     assert "deployment" not in req and "provider" not in req
     resp = adapt_row({"kind": "desktop.chat.response", "provider": "openai",
                       "deployment": "vendor_api"})[0]

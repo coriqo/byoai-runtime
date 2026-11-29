@@ -4,7 +4,8 @@
  * Activity, the Ledger or the Timeline.
  */
 import { useEffect, useRef } from 'react'
-import { Banner, FileEvidence, HashChip, Icon, ReceiptButton, flagTagClass, ruleLabel, tierLabel, tierTagClass, toolLabel, useFocusTrap } from './shared'
+import { Banner, FileEvidence, HashChip, Icon, ModelChip, hasModel, modelLabel, ReceiptButton, flagTagClass, ruleLabel, tierLabel, tierTagClass, toolLabel, useFocusTrap } from './shared'
+import { ToolStages } from './shared'
 import type { Item } from './shared'
 
 const VERDICT: Record<Item['tier'], string> = {
@@ -51,6 +52,17 @@ export function Sheet({ item, onClose, onOpenTimeline }: {
           {item.chars != null && ` · ${item.chars.toLocaleString()} characters`}
         </p>
         <p className="sheet-line">{verb}</p>
+        {hasModel(item) && (<>
+          <h3 className="label">Model</h3>
+          <p><ModelChip item={item} /></p>
+          <p className="muted">
+            {modelLabel(item) === 'Not identified'
+              ? 'The traffic did not show which model answered. That is not the same as no model being used.'
+              : modelLabel(item).startsWith('Provider only')
+                ? 'Only the provider is known, from the app or host. The traffic did not name the model.'
+                : 'Read from the traffic itself.'}
+          </p>
+        </>)}
         <Banner tone={item.tier === 'ok' ? 'info' : item.tier === 'bad' ? 'bad' : 'warn'}>
           {item.unreadable
             ? <span><b>Not shown.</b> This entry is still in the ledger, but this window cannot read its details. Update Shield to see it.</span>
@@ -81,6 +93,21 @@ export function Sheet({ item, onClose, onOpenTimeline }: {
               ))}
             </ul>
           )}
+        </>)}
+
+        {item.tool_stages && (<>
+          <h3 className="label">Tool lifecycle</h3>
+          <p><ToolStages stages={item.tool_stages} childStatus={item.child_status} /></p>
+          <p className="muted">
+            {item.tool_stages.reported && !item.tool_stages.executed
+              ? 'The app reported that this tool ran. Shield did not observe it, so this is not a confirmed run.'
+              : item.tool_stages.executed
+              ? 'Shield saw the MCP server answer this call through the governed interposer on this Mac. Only its size and hash are kept.'
+              : item.tool_stages.allowed
+                ? 'The governed interposer allowed this call. Whether the tool ran is not confirmed.'
+                : 'Requested by the model; not confirmed run. A tool named in a reply is not proof the action happened.'}
+            {item.tool_stages.result || item.tool_stages.reported ? '' : ' No result has been seen for it.'}
+          </p>
         </>)}
 
         {(item.tools?.length ?? 0) > 0 && (<>

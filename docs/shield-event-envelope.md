@@ -95,7 +95,7 @@ A browser chat request row carries a model when the extension (0.11.4+) read a t
 
 ### `tool`
 
-`status` is `requested` (a request was seen), `result` (a result or error row exists) or `executed` (the call is known to have run). `destination` is a host or server name, never a URL with a path or query. `execution_source` is only allowed with `executed`, and its values are `governed_tool` and `instrumented_telemetry`.
+`status` is `requested` (a request was seen), `result` (a result or error row exists) or `executed` (the call is known to have run). `destination` is a host or server name, never a URL with a path or query. `execution_source` is only allowed with `executed`, and its values are `governed_tool`, `instrumented_telemetry` and `mcp_child_answer` (the interposer saw the child server answer).
 
 ## v2: `text_hmac` on browser requests
 
@@ -158,6 +158,9 @@ Shield restarts).
 | `desktop.health.unmatched` | `ai.collector.health` | `desktop_proxy` | `observed` |
 | `tool.call` | `ai.tool_call.requested` | `mcp_interposer` | `observed_requested` |
 | `tool.result`, `tool.error` | `ai.tool.result` | `mcp_interposer` | `observed` |
+| `tool.answered` (`child_status` `ok` or `tool_error`) | `ai.tool.executed` | `governed_tool` | `verified` |
+| `tool.answered` (`child_status` `rpc_error` or `no_answer`) | `ai.tool.result` | `mcp_interposer` | `observed` |
+| `tool.reported` (instrumentation hook) | `ai.tool.executed` | `governed_tool` | `observed` |
 | recorder `tool_use` | `ai.tool_call.requested` | `recorder` | `observed_requested` |
 | recorder `tool_result` | `ai.tool.result` | `recorder` | `observed` |
 | recorder `tool_result` from `@governed_tool` | `ai.tool.executed` | `governed_tool` | `verified` |
@@ -176,7 +179,8 @@ These are places the spec's table was silent or the code disagrees with it. Wave
 
 1. **`browser.chat.status` is in `BROWSER_KINDS` but not in the spec's table.** It carries `ok` and `status` for a send. Mapped to `ai.model.response` with `outcome: answered` or `failed`.
 2. **`desktop.meta` without `not_covered`** (a path matching `MEANS`, a means-of-chat host with no payload read) is also not in the table. Mapped to `ai.app.visited`.
-3. **`tool.result` is not execution.** `ReceiptSink.note` writes `tool.result` for an allowed call immediately, without seeing the tool run. So the row means "the gate allowed it", `tool.status` is `result`, and `ai.tool.executed` is not used for it. The spec's note ("execution is observed here only if the interposer ran the call") is not satisfied by the current code. Wave 2 unit U2.3 is where an interposer-observed execution would be added.
+3. **`tool.result` is not execution.** `ReceiptSink.note` writes `tool.result` for an allowed call immediately, without seeing the tool run. So the row means "the gate allowed it", `tool.status` is `result`, and `ai.tool.executed` is not used for it. Execution is a separate row: `tool.answered`, written by the interposer after the child server answers an allowed `tools/call`. It carries `child_status` (`ok`, `tool_error`, `rpc_error`, `no_answer`), `response_chars` and `response_sha256` (size and SHA-256 of the answer's `result` or `error` member, never its text), the tool name and the call id. `ok` and `tool_error` map to `ai.tool.executed` with `execution_source: mcp_child_answer` and `verified` (the seam Shield controls saw the answer); `rpc_error` and `no_answer` map to `ai.tool.result` with `outcome: failed`. The `execution_from_interposer_row` fixture still fails: an `mcp_interposer`-collector row cannot say executed.
+3a. **A report is not an observation.** `tool.reported` rows come from `byoai.integrations.shield_instrument.report_tool_executed` (an agent framework's own word). They map to `ai.tool.executed` with `execution_source: instrumented_telemetry` and `evidence_level: observed`, never `verified`; the schema rejects `verified` with that source. The feed labels them "Reported by the app" and keeps them out of the confirmed-run count.
 4. **Desktop `warn` is not a prompt.** See above.
 5. **Desktop rows may carry `preview`.** `inspect_text` adds a redacted 200-character `preview` when the admin enables `keep_text`. That is message-derived text in an existing field and is outside this envelope. The envelope forbids new text fields; it does not remove `preview`.
 

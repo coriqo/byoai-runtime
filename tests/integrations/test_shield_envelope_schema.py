@@ -19,7 +19,7 @@ EXISTING_KINDS = [
     "browser.chat.attachment", "browser.health.unmatched", "browser.health.core_missing",
     "desktop.chat.request", "desktop.chat.response", "desktop.chat.attachment",
     "desktop.verdict.denied", "desktop.meta", "desktop.health.unmatched",
-    "tool.call", "tool.result", "tool.error",
+    "tool.call", "tool.result", "tool.error", "tool.answered", "tool.reported",
     "tool_use", "tool_result", "mandate_verdict",
 ]
 

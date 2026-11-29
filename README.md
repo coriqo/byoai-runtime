@@ -174,7 +174,8 @@ the rest may change in a minor release, with the change listed in the
 - **Provisional.** The pipeline runtime and stages, providers, framework
   integrations, the Shield and Shield server, the MCP interposer, the console
   and the optional extras. The Shield base catalogs load through
-  `byoai.shield_signatures` (`load_catalog`, `load_app_catalog`); see
+  `byoai.shield_signatures` (`load_catalog`, `load_app_catalog`, `load_local_catalog`); unknown hosts stay unclassified and
+  new entries come only through a reviewed submission (`docs/shield-catalog-submissions.md`); see
   [CONFIGURATION.md](CONFIGURATION.md).
 
 ### 2. Hello world
@@ -292,6 +293,42 @@ byoai-shield examples/mcp_capture/captures.jsonl      # or point it at another l
 | `examples/desktop_proxy_capture.py` | Loads the packaged capture proxy (`byoai.integrations.shield_proxy`) against the example ledger: Claude Desktop chat sends and replies go through the same rules → redact → seal path (admin-consented CA + `NODE_EXTRA_CA_CERTS`). |
 | `src/byoai/browser_extension/` | Chrome (MV3) extension that records agent chat sends in the browser (claude.ai, chatgpt.com, gemini.google.com, copilot.microsoft.com, copilot.com, copilot.cloud.microsoft, m365.cloud.microsoft/chat) into the same ledger. With no Shield running it still checks in the page and keeps text-free counts in the browser; the popup's *See all activity* opens a full-page view (`dashboard.html`) laid out like the local Shield UI: *Overview* (totals, a per-day chart, per app and per rule, 7 or 30 days), *Timeline* (the newest 200 checks, kept in the browser as facts only: time, app, length, outcome, rule names) and *Coriqo* (optional connect). Load it unpacked from `chrome://extensions` → Developer mode → Load unpacked; it ships text-free facts to `POST /api/browser` on `127.0.0.1:17831` (endpoint configurable, enforced local-only, in the popup). On claude.ai and chatgpt.com it also applies Shield's mode in the page, before the message leaves the browser (on Gemini and Copilot the message box is checked and rewritten before you send, best effort and not yet confirmed on every page): what happens comes from the policy's `actions` (see "Privacy-first by default"): by default a detected secret stops the send (a `403`; the card offers *Mask it* to swap the secret for a placeholder in the box, so the next send goes through), personal details (emails, card and phone numbers, SSN-like numbers, wallet addresses) become numbered placeholders such as `[EMAIL_1]`, and flag-tier hits are only recorded; in *Record only* (`observe`) the message goes out unchanged. A tier set to *warn* holds the send behind a card in the page (*Send redacted*, *Send anyway*, *Cancel*; no answer in 60 s cancels, and the original is never sent on a timeout). The mode, actions and per-app toggles come from the paired Shield's `GET /api/policy` (defaults until it has heard from Shield), and an app switched off there is left alone. The rules are the desktop proxy's own: `shield-rules.js` is generated from `byoai.integrations.shield` by `python scripts/gen_extension_rules.py`, a test fails if it is stale, and `tests/fixtures/shield_redaction_cases.json` is checked against both the Python and the extension code. Gemini and Copilot send form-encoded or websocket traffic the extension can't safely rewrite on the network, so there the network layer records only; the input gate (0.10.0: it checks the message and files when you send, before the page's code runs, and uses `sites.json` for each app's message box and send button) covers them like the others. A file attached in the page is recorded as a fact (`browser.chat.attachment`: type and size), never read or scanned. If three send-looking POSTs to a chat host go unrecognised in ten minutes with none inspected, the extension emits `browser.health.unmatched` (a path prefix, no body) and the popup says Shield may be out of date for that app. The message text is never stored or sent off the computer: what lands in the ledger is "a message was sent, N characters", plus the names of the rules it matched and what was replaced (`flags`, `redactions`, `verdict`; the server keeps only known rule names), sealed like every other row. Since 0.11.1 (envelope v2) a request row also carries `text_hmac`, the desktop proxy's keyed fingerprint of the same message (as it left the page, so after in-page redaction it is the text with placeholders, which is what the proxy sees): the service worker hands the text once to the local Shield it pinned before that request (`POST /api/browser/hmac`, extension origin plus a pairing secret from `POST /api/browser/pair` signed by Shield's device key, rate-limited; the official extension ID and any in `BYOAI_SHIELD_EXTENSION_IDS` pair on their own, any other extension waits until you approve its full address with `byoai-shield approve-browser chrome-extension://<id>` (with no address it lists the waiting ones, official builds marked, for 15 minutes each; compare with the address the extension shows on its welcome page and popup; `--clear` empties the list); a blocked or cancelled send's text is never handed over), which hashes it with its own `fingerprint.key` and returns only the hash, so `byoai.integrations.shield_dedupe` can merge a message both collectors saw into one finding. From a copy of the reply stream it also records which tools the AI ran on its own servers for that reply (`tools`, e.g. `web.run` for ChatGPT's web search, and `sources`, how many sites a search returned), attached to and sealed with the message; Shield shows them as "Web search", "Code run" and so on. That is a record, not a control: those tools run after the message has left, so turning them off is a setting of the ChatGPT or Claude workspace. Version 0.6 asks for agreement again, since rewriting messages is new, and 0.11.1 asks again because the message is now handed to the local Shield for its fingerprint. Rows obey the per-app policy toggles, the queue survives service-worker restarts (session storage, 50-row cap), and retries are deduped by row id. Unpacked, it has a fixed extension ID (`jbbongpiablbbmfflcaafjbeejeododc`, set by the `key` in its manifest), so `BYOAI_SHIELD_EXTENSION_IDS` can be set once for every install; a Chrome Web Store copy gets the store's own ID, which the popup shows under Details. `python scripts/package_extension.py --minify` (or `npm run build:extension` from `web/`) builds the store zip, `dist/coriqo-shield-<version>.zip`, with every script minified and no sourcemaps; the readable source stays in this repo. The in-page checks need no desktop program: with no Shield installed the extension still stops secrets, replaces personal details and shows the warning card (default policy), and keeps its own text-free counts in `chrome.storage.local` `local_counts` (per app and day: messages checked, secrets stopped, personal details replaced, warnings shown, matches per rule name; last 30 days, cleared by *Turn capture off*), which the popup shows as "Protecting this browser" with this week's totals. Shield (the desktop app) is then an optional upgrade that adds the sealed record and covers apps outside the browser; the popup only reports it missing if one was paired or configured before (a calm "isn't answering" note, not an error). Nothing is recorded until you agree: installing opens a welcome page that says exactly what is noted, and capture stays off until you choose *Agree and turn on capture* (the popup's *Turn capture off* reverses it and clears anything waiting). It pairs with your Shield the first time it connects (Shield signs a fresh nonce with its device key; the extension pins the public key), and afterwards refuses to send anything to a different program listening on the same port. If Shield's sealed count is ever lower than the extension remembers, the popup warns and keeps warning (badge `!`) until you press Accept, even when the count later catches up. A Shield too old to answer the pairing check is retried every 30 seconds and recovers on its own once updated and restarted. Its popup shows reachability, whether it is talking to *your* Shield, when the last message on the current tab was noted, the seal chain height, the id to pin trust, and a direct link to the Shield UI (`/shield`), which is where the full experience lives (the extension itself has no timeline by design — the local server already has one). The popup and the welcome page each offer an optional *Connect to Coriqo* button (a click only; nothing signs in or is sent to Coriqo by itself, and the welcome page's "no other destination" holds unless you do). It opens the login page (with a *Skip for now* button that sends nothing and is remembered), which can sign in with OAuth (PKCE) and *Connect this computer*: it asks Coriqo for a one-time enrolment token for this device (Coriqo can refuse or bill extra devices) and hands it to the local Shield, which enrols on the unchanged `/v1/enroll`; set `BYOAI_CORIQO_LINK_HOSTS` to the Coriqo host first (see "Extension sign-in and device linking" in CONFIGURATION.md). With no Shield app on the computer (none answers and none was ever paired), *Connect this computer* links the browser on its own key instead (a non-extractable WebCrypto Ed25519 key kept in the extension's IndexedDB, enrolled as `device_kind: "browser"`), and a box on the connect screen, ticked by default, shares daily counts with that workspace: per app and day, messages checked, secrets blocked, personal details masked and matches per rule, at most hourly, signed with that key; never message text, replaced values, URLs or warnings. It can be unticked later in the popup, forced on or off by the managed key `coriqo_browser_sync` (`daily` / `off`), and it stops when Coriqo's admin turns browser sharing off or removes the browser. With the Shield app present the extension never uploads; Shield shares under its own policy. See its data-protection record in `src/byoai/browser_extension/PRIVACY.md`; real-browser end-to-end tests live in `web/tests/extension/` (they skip themselves unless a Chromium is available — see `CHROMIUM_PATH` in CONFIGURATION.md). |
 | `examples/ui/keepalive.sh` | launchd-friendly supervisor for the three surfaces (MCP gateway, capture proxy, shield): runs them as a group and exits nonzero if any dies, so `com.coriqo.keepalive` (see the script header) restarts what's missing — survives crashes and reboots. |
+
+### Shield tool lifecycle: requested, executed, result
+
+Shield keeps three facts apart for tool use. **Requested**: a model reply named a
+tool (Anthropic `tool_use`, OpenAI function/tool calls, Gemini `functionCall`, or an MCP
+`tools/call` seen on the wire); the browser extension and the desktop proxy only ever
+record this, as a name, never arguments or results, and the UI labels it "Requested by
+the model; not confirmed run". **Allowed** is what the `coriqo-mcp` interposer's result row proves (it writes it
+when it decides, before the call runs). **Ran (observed by Shield)** and **Result received**
+come from one place only: when the child MCP server answers an allowed `tools/call`, the
+interposer writes a `tool.answered` row holding the tool name, the call id, `child_status`
+(`ok`, `tool_error`, `rpc_error` or `no_answer`) and the answer's size in characters and
+SHA-256, never arguments or result text. `ok` and `tool_error` (the tool ran and reported
+its own failure) raise both stages; `rpc_error` and `no_answer` (the server errored, died,
+or the upstream was unreachable) leave the call listed as allowed with no result and mark
+it failed. A call that is simply never answered stays "Allowed; run not confirmed" and
+"No result seen". The feed's `tool_stages` is set from the kind of ledger row a collector
+wrote, never from a field a page or reply row sends, and an answer row only counts when it
+names a call the feed already holds as allowed.
+
+Agents that call tools outside MCP can report them with the instrumentation hook:
+
+```python
+from byoai.integrations.shield_instrument import report_tool_executed
+report_tool_executed("lookup_order", app="my-agent")        # ran, result received
+report_tool_executed("lookup_order", ok=False, app="my-agent")  # ran and failed
+```
+
+It appends a `tool.reported` row (tool name, call id, outcome and optional app name; there is
+no parameter for arguments or results) to the local ledger (`~/.byoai/shield/captures.jsonl`,
+or `ledger=`), and refuses unless that directory is owned by you and not writable by others.
+Shield shows these as **Reported by the app**, never as confirmed; they never move the
+*confirmed run* count and are counted apart as `tool_reported`. The Trust stat strip counts
+*tool requests* and *confirmed run* (observed by Shield only) separately; `GET /api/feed?need=tools`
+lists rows that carry a tool, and `summary` adds `tool_requested`, `tool_executed`,
+`tool_reported`, `tool_result` and `tool_no_result`.
 
 ### `coriqo-mcp` — check an MCP server's tool calls against a mandate
 
@@ -492,7 +529,8 @@ then shows as set by your organisation.
 API: `/api/feed` (limit/offset pagination, `need`/`since`/`sealed`/`q` filters applied before paging, `summary_since` for exact counts, `anchor` for a stable page), `/api/verify`, `/api/policy`
 GET+POST (validated; a bad value is a 400 that names the field),
 `/api/privacy` (what the ledger holds right now), `POST /api/privacy/scrub`,
-`/api/seen-apps` (read-only: the AI apps this device has seen, each with its weakest evidence level and the collector that saw it, matched to the app catalog; unmatched ones listed as unclassified),
+`/api/seen-apps` (read-only: the AI apps this device has seen, each with its vendor from the app catalog, first and last seen, message count, the collectors that saw it, its weakest evidence level, an approval status from the local `app_approval.json` (`approved`/`unapproved`/`unreviewed`; default unreviewed) and a policy outcome; apps found by `byoai-shield discover` (if its report is saved as `discover.json` beside the ledger) are listed apart as "found installed, not seen in traffic"; filters `app`, `vendor`, `approval`, `since`, `until`; unmatched apps are listed as unclassified; employee, department and device filters are org-level and live in Coriqo),
+every `/api/feed` row also carries `outcome` (`violation`, `no_violation_observed` or `insufficient_evidence`, never "compliant"), `outcome_reasons` and `approval`, and the feed takes `outcome` and `app` filters,
 and `/api/receipt/<seal>`, plus `POST /api/browser` for the Chrome
 extension (bulk rows: length and rule names, never text) — and the read-only fleet-console API
 `/v1/console/fleet`, `/fleet/devices`, `/fleet/findings`, `/fleet/coverage`,
@@ -551,7 +589,7 @@ was said**. With no settings changed:
   changes nothing. **Behaviour change:** in the default `redact` mode a
   detected secret now stops the send (`403`) instead of being replaced.
   Three noisy rules, `executable_masquerade`, `tool_intent` and
-  `password_said`, are log-only now. `warn` shows a bar in the browser
+  `password_said`, are log-only now. `warn` shows a card in the browser
   extension; the desktop proxy has no UI inside another app, so it treats
   `warn` as `redact`. Lowering a tier (or `observe`, or `keep_text`) through
   the settings API needs `"acknowledge": "less_private"`.
@@ -601,7 +639,7 @@ wrapping its network calls alone can't be trusted to stop a message. Since
 0.10.0 the extension also checks the message and any file when you hand them to
 the page: Enter, the send button, a form submit, a picked file, a drop or a
 paste. It runs before the page's own code and applies the same rules and
-policy (`block`, `warn` with the bar, or `redact` into `[EMAIL_1]`
+policy (`block`, `warn` with the card, or `redact` into `[EMAIL_1]`
 placeholders). It works on Gemini and Copilot too, where the network layer
 could only record. The text and files are read in your browser for rule names
 and hashes only; nothing is sent anywhere. Voice input, text the app sends
@@ -635,7 +673,7 @@ content. The browser extension does send the raw file name to your local Shield
 so that Shield can make that keyed hash; until it is delivered the name sits in
 the extension's in-memory session queue (`chrome.storage.session`, not written
 to disk), and Shield fingerprints it and drops it. The name is also shown in the
-on-page warn bar and nowhere else.
+on-page warn card and nowhere else.
 
 Text-like files up to 5 MB (`.txt .csv .tsv .json .jsonl .md .log .env .ini
 .cfg .conf .yaml .yml .xml .sql .py .js .ts .go .java .rb .sh .pem .key`, or
@@ -668,6 +706,8 @@ send-looking requests in ten minutes.
 accidents, not a determined user.
 
 ### The Shield screen — `/shield` in `web/`
+
+The activity list and the Ledger have a **Model** column. It shows the model name only when Shield read it from the traffic itself ("Claude Sonnet"), "Provider only: Anthropic" when only the app or host says who, and "Not identified" otherwise. Shield never guesses a model, and a name that does not fit its provider is ignored. See `CONFIGURATION.md`.
 
 Shield has one UI: the `/shield` route of the React app in `web/`. It is the
 screen for the person at one Mac, so it renders outside the admin console

@@ -59,6 +59,7 @@ from byoai.integrations.shield_extra_sites import (
 from byoai.integrations.shield_sync import SYNC_LEVELS, level_words, sync_level
 from byoai.recorder.keys import load_or_create_device_key
 from byoai.recorder.merkle import MerkleTree, checkpoint_leaf_hash
+from byoai.shield_signatures import APP_PROVIDER, model_view
 
 
 def _port_from_env(default: int = 17831) -> int:
@@ -1925,7 +1926,7 @@ def _stat_sig(path) -> tuple:
 
 FEED_PAGE_DEFAULT = 60   # rows served when a caller sends no ``limit``
 FEED_PAGE_MAX = 200      # hard ceiling per request; the reply echoes what it served
-FEED_NEEDS = ("all", "warn", "bad", "mcp", "browser")
+FEED_NEEDS = ("all", "warn", "bad", "mcp", "browser", "tools")
 
 
 def _qs_int(qs: dict, key: str, default: int, lo: int, hi: int | None = None) -> int:
@@ -1944,6 +1945,8 @@ def _need_ok(it: dict, need: str) -> bool:
         return it.get("tier") == need
     if need in ("mcp", "browser"):
         return it.get("source") == need
+    if need == "tools":
+        return bool(it.get("tool_stages"))
     return True
 
 
@@ -1957,22 +1960,87 @@ def _search_ok(it: dict, q: str) -> bool:
     return q in hay
 
 
-def _summary(items, since: str) -> dict:
+def _stage(it: dict, name: str) -> bool:
+    stages = it.get("tool_stages")
+    return isinstance(stages, dict) and stages.get(name) is True
+
+
+def _tool_stages(*, allowed: bool = False, executed: bool = False, result: bool = False,
+                 reported: bool = False) -> dict:
+    """Where a tool call got to. ``requested`` is always true on a row that has
+    one: a model asking for a tool, or a call reaching the interposer. Only the
+    kind of ledger row a collector wrote can raise ``allowed``; no field a page
+    or reply row carries can. ``executed`` and ``result`` are raised only by the
+    interposer's ``tool.answered`` row, written after the child MCP server really
+    answered: the ``tool.result`` row is written when it decides, before the call
+    runs, so it proves "allowed", not "ran". ``reported`` is the separate, weaker
+    claim of an agent framework that called the instrumentation hook
+    (``shield_instrument``): "reported by the app", never "confirmed"."""
+    return {"requested": True, "allowed": allowed, "executed": executed, "result": result,
+            "reported": reported}
+
+
+def _summary(items, since: str, ctx: "_OutcomeCtx | None" = None) -> dict:
     """Exact figures for the rows dated ``since`` or later, over every row Shield
     holds (never one page): what the Trust screen's stat strip shows."""
     rows = [it for it in items if not since or (it.get("date") or "")[:10] >= since]
-    return {"checked": len(rows),
+    outcomes = {}
+    if ctx is not None:
+        outcomes = {o: 0 for o in ctx.po.OUTCOMES}
+        for it in rows:
+            outcomes[ctx.judge(it)["outcome"]] += 1
+    return {"outcomes": outcomes, "checked": len(rows),
             "flagged": sum(it["tier"] == "warn" for it in rows),
             "high_risk": sum(it["tier"] == "bad" for it in rows),
             "mcp": sum(it.get("source") == "mcp" for it in rows),
+            # The tool lifecycle, counted apart: requested is not executed is not result.
+            "tool_requested": sum(_stage(it, "requested") for it in rows),
+            # Confirmed runs: the interposer saw the child server answer. App-reported
+            # runs are counted apart and never added in.
+            "tool_executed": sum(_stage(it, "executed") for it in rows),
+            "tool_reported": sum(_stage(it, "reported") for it in rows),
+            "tool_result": sum(_stage(it, "result") for it in rows),
+            "tool_no_result": sum(_stage(it, "requested") and not _stage(it, "result")
+                                  and not _stage(it, "reported") for it in rows),
             "browser": sum(it.get("source") == "browser" for it in rows)}
 
 
-def _public_item(it: dict) -> dict:
+class _OutcomeCtx:
+    """What the policy outcome of a feed row depends on: the local approval list (read once
+    per request) and the app catalog. See ``shield_policy_outcome``."""
+
+    def __init__(self, cfg: "ShieldConfig") -> None:
+        from byoai.integrations import shield_apps_view as av
+        from byoai.integrations import shield_policy_outcome as po
+        self.po, self.av = po, av
+        self.cat = av.catalog()
+        self.approvals = po.load_approvals(cfg.ledger.parent / po.APPROVAL_FILE)
+
+    def approval(self, tag: str | None) -> str:
+        entry = self.av.classify(self.cat, tag, None) if tag else None
+        return self.po.approval_for(self.approvals["entries"], tag,
+                                    entry.id if entry else None)
+
+    def judge(self, it: dict) -> dict:
+        tag = it.get("_app")
+        # Input-only apps (gemini, copilot) are not in COVERED_APPS, so they read
+        # insufficient_evidence: their payload is never read by the network collectors.
+        return {**self.po.item_outcome(
+            it, approval=self.approval(tag), covered_apps=COVERED_APPS,
+            uncovered_reason=it.get("_unmatched")), "approval": self.approval(tag)}
+
+
+def _public_item(it: dict, ctx: "_OutcomeCtx | None" = None) -> dict:
     """An item as the API serves it: private keys dropped, flag tiers in the
-    contract vocabulary. Stored items and their seals keep the raw tiers."""
+    contract vocabulary. Stored items and their seals keep the raw tiers.
+    With ``ctx`` it also carries ``outcome`` (violation | no_violation_observed |
+    insufficient_evidence), ``outcome_reasons`` and ``approval``."""
     out = {k: v for k, v in it.items() if not k.startswith("_")}
     out["flags"] = [{**f, "tier": contract_tier(f["tier"])} for f in it["flags"]]
+    if ctx is not None:
+        j = ctx.judge(it)
+        out["outcome"], out["outcome_reasons"], out["approval"] = (
+            j["outcome"], j["reasons"], j["approval"])
     return out
 
 
@@ -2005,8 +2073,15 @@ def feed_page(feed: Feed, qs: dict) -> dict:
     focus = qs.get("focus", [""])[0]
     sealed = qs.get("sealed", [""])[0].lower() in ("1", "true", "yes")
     text = qs.get("q", [""])[0].strip().lower()[:200]
+    ctx = _OutcomeCtx(feed.cfg)
+    want_outcome = qs.get("outcome", [""])[0]
+    want_outcome = want_outcome if want_outcome in ctx.po.OUTCOMES else ""
+    want_app = qs.get("app", [""])[0].strip().lower()[:60]
+
     def keep(it: dict) -> bool:
         return bool(_need_ok(it, need)
+                    and (not want_outcome or ctx.judge(it)["outcome"] == want_outcome)
+                    and (not want_app or str(it.get("_app") or "") == want_app)
                     and (not sealed or it.get("seal"))
                     and (not text or _search_ok(it, text))
                     and (not since or (it.get("date") or "")[:10] >= since))
@@ -2019,8 +2094,8 @@ def feed_page(feed: Feed, qs: dict) -> dict:
             # ``newer`` counts the hidden rows this view would have shown.
             newer, items = sum(1 for it in items[:idx] if keep(it)), items[idx:]
     pool = [it for it in items if keep(it)]
-    page = [_public_item(it) for it in pool[offset:offset + limit]]
-    focus_item = next((_public_item(it)
+    page = [_public_item(it, ctx) for it in pool[offset:offset + limit]]
+    focus_item = next((_public_item(it, ctx)
                        for it in feed.items if focus and it.get("id") == focus), None)
     out = {"counts": feed.counts(),
            "total": len(feed.items), "offset": offset, "limit": limit,
@@ -2029,7 +2104,7 @@ def feed_page(feed: Feed, qs: dict) -> dict:
            "capacity": feed.items.maxlen, "focus_item": focus_item,
            "newest_id": feed.items[0].get("id") if feed.items else None}
     if "summary_since" in qs:
-        out["summary"] = _summary(feed.items, qs["summary_since"][0][:10])
+        out["summary"] = _summary(feed.items, qs["summary_since"][0][:10], ctx)
     return out
 
 
@@ -2047,6 +2122,12 @@ class Feed:
         self._poll_lock = threading.Lock()
         self._seen_rows: dict[str, int] = {}
         self._current_id = ""
+        # Policy-outcome markers for the row being absorbed (see shield_policy_outcome)
+        # and the apps whose browser traffic went unrecognised (the canary).
+        self._cur_app: str | None = None
+        self._cur_unreadable = False
+        self._cur_warned = False
+        self._unmatched: dict[str, str] = {}
         # Rule hits for a browser row from an extension before 0.6, which
         # shipped length only: recorded clean. Newer rows carry their own
         # rule names (`flags`), found in the page.
@@ -2133,8 +2214,25 @@ class Feed:
         n = self._seen_rows[key] = self._seen_rows.get(key, 0) + 1
         return hashlib.sha256(f"{key}#{n}".encode()).hexdigest()[:10]
 
+    def _note_row(self, r: dict) -> None:
+        """Remember, for the row about to be added, which app it is and whether Shield
+        could actually read it. Read later by ``shield_policy_outcome.item_outcome``."""
+        kind = r.get("kind")
+        kind = kind if isinstance(kind, str) else ""
+        app = r.get("app") if isinstance(r.get("app"), str) else None
+        if kind == "browser.health.unmatched" and app:
+            self._unmatched[app] = "chat traffic not recognised"
+        elif kind == "browser.chat.request" and app in self._unmatched \
+                and r.get("chars") is not None:
+            del self._unmatched[app]  # a send of this app was inspected again
+        self._cur_app = None if kind.startswith("tool.") else (app or "claude")
+        from byoai.integrations.shield_policy_outcome import row_unreadable
+        self._cur_unreadable = row_unreadable(kind, r)
+        self._cur_warned = kind == "desktop.chat.request" and r.get("action") == "warn"
+
     def _absorb(self, r: dict) -> None:
         self._current_id = self._row_id_for(r)
+        self._note_row(r)
         kind = r.get("kind", "")
         wall = r.get("wall_clock", "")
         ts = wall.split()[-1] if wall else ""
@@ -2164,9 +2262,15 @@ class Feed:
                       verb=verb, date=date, flags_box=flags_box,
                       status="blocked" if blocked else "answered",
                       verdict=r.get("verdict"), text_hmac=r.get("text_hmac"),
-                      chars=chars, redactions=r.get("redactions"))
+                      chars=chars, redactions=r.get("redactions"),
+                      model=model_view(r.get("provider"), r.get("model"), app=app))
         elif kind == "desktop.chat.response":
-            self._attach_reply(r)
+            if r.get("mcp") is True:
+                self._add_mcp_requests(r)
+            else:
+                self._attach_reply(r)
+                self._attach_tools(r, APP_LABEL.get(r.get("app") or "claude", r.get("app") or "claude"),
+                                   "desktop")
         elif kind in BROWSER_KINDS:
             app = r.get("app") or "claude"
             label = APP_LABEL.get(app, app)
@@ -2221,14 +2325,20 @@ class Feed:
                       verb=verb, date=date, flags_box=flags_box,
                       status="blocked" if blocked else status,
                       verdict=r.get("verdict"), text_hmac=r.get("text_hmac"),
-                      chars=r.get("chars"), redactions=r.get("redactions"))
+                      chars=r.get("chars"), redactions=r.get("redactions"),
+                      model=model_view(None, r.get("model"), app=app))
             self.items[0]["ts"], self.items[0]["date"] = shown_ts, shown_date
             self.items[0]["_send_id"] = r.get("send_id")
         elif kind == "desktop.chat.attachment":
             self._absorb_file(r, "desktop", date, ts)
         elif kind == "tool.call":
             ident = r.get("identity") or {}
-            tool = r.get("tool") or "execute"
+            raw_tool = r.get("tool")
+            tool = (raw_tool if isinstance(raw_tool, str) and _TOOL_NAME.fullmatch(raw_tool)
+                    else "unnamed tool")
+            cid = r.get("call_id")
+            if cid and any(it.get("call_id") == cid for it in self.items):
+                return  # a replayed call row is not a second call
             legacy = r.get("input_preview")
             legacy = legacy if isinstance(legacy, str) else None
             flags_box = (_flags_from_row(r) if legacy is None
@@ -2244,6 +2354,7 @@ class Feed:
                       flags_box=flags_box, text_hmac=r.get("text_hmac"),
                       chars=chars)
             self.items[0]["call_id"] = r.get("call_id")
+            self.items[0]["tool_stages"] = _tool_stages()
             self.items[0]["_seal_payload"].update(_tool_join_keys(r))
         elif kind in ("tool.result", "tool.error"):
             # Seal on completion, so the seal binds the outcome too (and a
@@ -2251,7 +2362,70 @@ class Feed:
             self.close_seal(r.get("tool"), r.get("identity") or {},
                             r.get("usage") or {}, r.get("latency_ms"),
                             call_id=r.get("call_id"),
-                            status="failed" if kind == "tool.error" else "answered")
+                            status="failed" if kind == "tool.error" else "answered",
+                            ran=kind == "tool.result")
+        elif kind == "tool.answered":
+            self._absorb_answer(r)
+        elif kind == "tool.reported":
+            self._absorb_report(r, ts, date)
+
+    def _absorb_answer(self, r: dict) -> None:
+        """The interposer saw the child server answer (or not) an allowed call.
+        The only way a call reaches ``executed`` or ``result``. It must name a call
+        this feed already holds as allowed; a row that names nothing, an unknown
+        call, a refused call or an answer already recorded changes nothing."""
+        cid, status = r.get("call_id"), r.get("child_status")
+        chars, digest = r.get("response_chars"), r.get("response_sha256")
+        if not (isinstance(cid, str) and _CALL_ID.fullmatch(cid)
+                and status in ("ok", "tool_error", "rpc_error", "no_answer")
+                and isinstance(chars, int) and not isinstance(chars, bool)
+                and 0 <= chars <= 99999999
+                and isinstance(digest, str) and _SHA256.fullmatch(digest)):
+            return
+        match = next((it for it in self.items if it["source"] == "mcp"
+                      and it.get("call_id") == cid and not it.get("_reported")), None)
+        if match is None or not _stage(match, "allowed") or match.get("child_status"):
+            return
+        if r.get("tool") != match["tool"]:
+            return  # the answer names another tool than the call it claims to answer
+        ran = status in ("ok", "tool_error")
+        match["child_status"] = status
+        match["tool_stages"] = _tool_stages(allowed=True, executed=ran, result=ran)
+        if status != "ok":
+            match["status"] = "failed"
+        match["tier"] = _tier(match)
+        payload = {**match["_seal_payload"], "status": match["status"],
+                   "usage": match["usage"], "child_status": status,
+                   "response_chars": chars, "response_sha256": digest}
+        match["_seal_payload"] = payload
+        match["seal"] = self.seals.stamp(payload)
+
+    def _absorb_report(self, r: dict, ts: str, date: str) -> None:
+        """An agent framework said a tool ran (``shield_instrument``). Its own row,
+        marked as reported by the app: it never touches a call the interposer holds
+        and never sets ``executed``."""
+        raw_tool, cid = r.get("tool"), r.get("call_id")
+        if not (isinstance(raw_tool, str) and _TOOL_NAME.fullmatch(raw_tool)
+                and isinstance(cid, str) and _CALL_ID.fullmatch(cid)
+                and r.get("reported_by") == "app"):
+            return
+        if any(it.get("call_id") == cid for it in self.items):
+            return  # a replayed report, or an id that is not its own
+        ident = r.get("identity") or {}
+        who = ident.get("client_name") if isinstance(ident, dict) else None
+        who = who if isinstance(who, str) and _TOOL_NAME.fullmatch(who) else "an app"
+        failed = r.get("ok") is False
+        self._add(source="mcp", surface=f"{who} \u00b7 reported by the app", ts=ts,
+                  verb=f"{raw_tool} \u00b7 reported by the app",
+                  date=date, status="failed" if failed else "answered", tool=raw_tool,
+                  identity={"client_name": who} if who != "an app" else {},
+                  flags_box=[])
+        it = self.items[0]
+        it["call_id"] = cid
+        it["_reported"] = True
+        it["tool_stages"] = _tool_stages(reported=True)
+        it["_seal_payload"].update({"call_id": cid, "tool": raw_tool, "reported_by": "app"})
+        it["seal"] = self.seals.stamp(it["_seal_payload"])
 
     def _absorb_file(self, r: dict, source: str, date: str, ts: str) -> None:
         """A file that went (or was stopped) on its way to an AI app. Only rows
@@ -2283,7 +2457,7 @@ class Feed:
 
     def _add(self, *, source, surface, ts, verb, date, status="answered",
              tool=None, identity=None, flags_box, verdict=None, text_hmac=None,
-             chars=None, redactions=None, file=None):
+             chars=None, redactions=None, file=None, model=None):
         item = {
             "id": self._current_id, "source": source, "surface": surface,
             "ts": ts, "date": date, "verb": redact(verb), "status": status,
@@ -2292,10 +2466,16 @@ class Feed:
             "seal": "", "usage": {}, "latency_ms": None,
             "verdict": verdict, "chars": chars,
             "redactions": _as_list(redactions), "reply": None,
-            "tools": [], "sources": None,
+            "tools": [], "sources": None, "tool_stages": None, "child_status": None,
+            "model": model or model_view(),
         }
         if file:
             item["file"] = file
+        # Private (underscore keys never leave the process): see _public_item.
+        item["_app"] = self._cur_app
+        item["_unreadable"] = self._cur_unreadable
+        item["_warned"] = self._cur_warned
+        item["_unmatched"] = self._unmatched.get(self._cur_app or "")
         item["tier"] = _tier(item)
         # The seal binds what happened, not what was said: the message
         # fingerprint and length stand in for its text unless the admin
@@ -2309,6 +2489,8 @@ class Feed:
         }
         if file:
             item["_seal_payload"]["file"] = file
+        if item["model"]["identification"] != "unknown":
+            item["_seal_payload"]["model"] = item["model"]  # absent when unknown: old seals unchanged
         if self._policy.get("keep_text"):
             item["_seal_payload"]["text_redacted"] = item["verb"][:400]
         item["seal"] = (self.seals.stamp(item["_seal_payload"])
@@ -2319,7 +2501,7 @@ class Feed:
 
     def close_seal(self, tool: str | None, ident: dict, usage: dict,
                    latency_ms, *, call_id: str | None = None,
-                   status: str = "answered") -> None:
+                   status: str = "answered", ran: bool = False) -> None:
         """Reseal the matching running tool interaction once its result lands,
         so the seal binds the full interaction outcome, not the request only.
 
@@ -2333,6 +2515,8 @@ class Feed:
             match = next((it for it in running if it.get("call_id") == call_id),
                          None)
         else:
+            if not (isinstance(tool, str) and _TOOL_NAME.fullmatch(tool)):
+                tool = "unnamed tool"
             match = next((it for it in reversed(running)
                           if it["tool"] == tool
                           and (it["identity"] or {}).get("user_id")
@@ -2340,6 +2524,9 @@ class Feed:
         if match is None:
             return
         match["status"] = status
+        # The interposer's result row means it allowed the call; an error row
+        # (a refusal or a failure) never raises it.
+        match["tool_stages"] = _tool_stages(allowed=ran)
         match["response_stream"] = tool == "execute_stream"
         match["usage"] = usage or {}
         match["latency_ms"] = latency_ms
@@ -2349,7 +2536,7 @@ class Feed:
         match["seal"] = self.seals.stamp(payload)
         match["_pending"] = False
 
-    def _attach_tools(self, r: dict, label: str) -> None:
+    def _attach_tools(self, r: dict, label: str, source: str = "browser") -> None:
         """The tools an AI app ran for a browser reply land on the message it
         answers, and are sealed with it: a new seal over the message's payload
         plus the tool names and source count. The send id matches them, since
@@ -2361,16 +2548,32 @@ class Feed:
             return
         send_id = r.get("send_id")
         for it in self.items:                     # newest first
-            if it["source"] != "browser" or not it["surface"].startswith(label):
+            if it["source"] != source or not it["surface"].startswith(label):
                 continue
             if send_id and it.get("_send_id") != send_id:
                 continue
             it["tools"] = list(dict.fromkeys([*it["tools"], *tools]))
+            it["tool_stages"] = _tool_stages()  # a reply naming a tool: requested, nothing more
             if isinstance(r.get("sources"), int):
                 it["sources"] = (it["sources"] or 0) + r["sources"]
             it["seal"] = self.seals.stamp({**it["_seal_payload"], "tools": it["tools"],
                                            "sources": it["sources"]})
             break
+
+    def _add_mcp_requests(self, r: dict) -> None:
+        """tools/call requests the proxy saw on the wire: one row, requested and
+        nothing more. No result is ever inferred from the wire."""
+        names = [t for t in r.get("tools") or [] if isinstance(t, str) and _TOOL_NAME.fullmatch(t)]
+        if not names:
+            return
+        ts = (r.get("wall_clock") or "")[11:19]
+        date = (r.get("wall_clock") or "")[:10]
+        shown = ", ".join(dict.fromkeys(names))
+        self._add(source="mcp", surface=f"{r.get('target') or 'MCP server'} · desktop", ts=ts,
+                  verb=f"Tool requested: {shown}", date=date, flags_box=[])
+        self.items[0]["tool"] = names[0]
+        self.items[0]["tools"] = list(dict.fromkeys(names))
+        self.items[0]["tool_stages"] = _tool_stages()
 
     def _attach_reply(self, r: dict) -> None:
         """Reply-side rule hits land on the latest desktop message from the
@@ -2386,6 +2589,12 @@ class Feed:
                 continue
             it["reply"] = f"Reply · {_chars(r.get('chars'))}" if r.get("chars") \
                 else "Reply received"
+            # A reply can name the model the request did not (Gemini: modelVersion).
+            seen = model_view(r.get("provider") or it["model"]["provider"], r.get("model"))
+            if seen["identification"] == "observed" and it["model"]["identification"] != "observed":
+                it["model"] = seen
+                it["_seal_payload"]["model"] = seen
+                it["seal"] = self.seals.stamp(it["_seal_payload"])
             if flags:
                 seen = {f["rule"] for f in it["flags"]}
                 it["flags"] += [{"tier": t, "rule": ru} for t, ru, _ in flags
@@ -2717,6 +2926,7 @@ _MANDATE_VERDICTS = frozenset({"allowed", "flagged", "blocked", "pending_approva
 from byoai.integrations.shield_events import HMAC_RE as _NAME_HASH  # noqa: E402
 _RULES_VERSION = re.compile(r"[0-9a-f]{12}")
 _TOOL_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,48}")
+_CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _MIME = re.compile(r"[A-Za-z0-9!#$&^_.+-]{1,60}/[A-Za-z0-9!#$&^_.+-]{1,80}")
 _SEND_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
 
@@ -2758,9 +2968,15 @@ def clean_browser_row(row: object) -> dict | None:
         out["chars"] = chars
     # The model name the page's own request body stated (extension 0.11.4),
     # request rows only; shield_events turns it into envelope `model`.
+    # A model must fit the provider the app's host implies (a page claiming another
+    # vendor's model is a forgery or a mix-up and is dropped, the row stays "provider
+    # only"). The provider itself is never stored on a browser row: it is derived from
+    # the app when shown. A ``provider`` the page sends is ignored.
     model = row.get("model")
     if (row["kind"] == "browser.chat.request" and isinstance(model, str)
-            and _BROWSER_MODEL.fullmatch(model)):
+            and _BROWSER_MODEL.fullmatch(model) and out.get("app") in APP_PROVIDER
+            and model_view(APP_PROVIDER.get(out.get("app", "")), model)["identification"]
+            == "observed"):
         out["model"] = model
     for key, limit in (("wire", 60), ("sent_at", 40)):
         if isinstance(row.get(key), str):
@@ -3059,8 +3275,11 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 self._send(200, json.dumps(self._apps()).encode())
                 return
             if path == "/api/seen-apps":  # U3.5: read-only, see shield_apps_view
+                from urllib.parse import parse_qs, urlparse
+
                 from byoai.integrations.shield_apps_view import apps_view
-                self._send(200, json.dumps(apps_view(feed.cfg.ledger)).encode())
+                qs = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+                self._send(200, json.dumps(apps_view(feed.cfg.ledger, qs)).encode())
                 return
             if path == "/api/coriqo":
                 self._send(200, json.dumps(self._coriqo()).encode())

@@ -11,6 +11,8 @@ import re
 from collections.abc import Mapping, MutableSet
 from typing import Any
 
+from byoai.shield_signatures import model_view
+
 # Existing row fields an envelope row may keep. Everything else is dropped,
 # including `preview` (message-derived) and a raw file `name`.
 _KEEP = (
@@ -18,7 +20,8 @@ _KEEP = (
     "gate_id", "flags", "redactions", "verdict", "tools", "sources", "mime",
     "bytes", "sha256", "name_hash", "scanned", "rules_version", "ok", "status",
     "action", "text_hmac", "not_covered", "call_id", "payload_hash",
-    "mandate_verdict", "error_type",
+    "mandate_verdict", "error_type", "child_status", "response_chars", "response_sha256",
+    "reported_by",
 )
 
 
@@ -76,6 +79,10 @@ _CHECKS = {
     "payload_hash": _rx(r"(sha256:)?[0-9a-f]{64}"),
     "mandate_verdict": lambda v: v in ("allowed", "flagged", "blocked", "pending_approval"),
     "error_type": _rx(r"[a-z0-9_]{1,40}", 40),
+    "child_status": lambda v: v in ("ok", "tool_error", "rpc_error", "no_answer"),
+    "response_chars": _int(0, 99999999),
+    "response_sha256": _rx(r"[0-9a-f]{64}"),
+    "reported_by": lambda v: v == "app",
 }
 _COMMON = {"wall_clock", "chars", "verdict", "flags", "redactions", "status", "sha256", "bytes",
            "mime", "scanned", "rules_version", "name_hash"}
@@ -83,12 +90,15 @@ _ALLOWED = {  # which pass-through fields each row family may carry (schema prop
     "browser": _COMMON | {"wire", "sent_at", "row_id", "send_id", "gate_id", "stage", "tools",
                           "sources", "ok", "text_hmac"},
     "desktop": _COMMON | {"action", "not_covered", "text_hmac"},
-    "tool": {"wall_clock", "call_id", "chars", "payload_hash", "mandate_verdict", "error_type"},
+    "tool": {"wall_clock", "call_id", "chars", "payload_hash", "mandate_verdict", "error_type",
+             "child_status", "response_chars", "response_sha256", "reported_by"},
 }
 #: The schema's evidence_level vocabulary, weakest first. A test holds this to the
 #: schema enum, so a new level can't be added without placing it here.
 EVIDENCE_STRENGTH = ("unattested", "unobservable_payload", "inferred", "observed_requested",
                      "observed", "verified")
+_ANSWER_ONLY = ("child_status", "response_chars", "response_sha256")
+_GATE_ONLY = ("payload_hash", "mandate_verdict", "error_type")
 _REPLIES = ("browser.chat.reply", "desktop.chat.response")
 _APP = re.compile(r"^[a-z0-9_]{1,40}$")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,127}$")
@@ -119,6 +129,11 @@ _FIXED = {  # kind -> (ai_event_type, collector)
     "tool.call": ("ai.tool_call.requested", "mcp_interposer"),
     "tool.result": ("ai.tool.result", "mcp_interposer"),
     "tool.error": ("ai.tool.result", "mcp_interposer"),
+    # The interposer saw the child server answer (ok / tool_error), or did not
+    # (rpc_error / no_answer); resolved per row in adapt_row.
+    "tool.answered": ("ai.tool.executed", "governed_tool"),
+    # An agent framework said a tool ran: self-reported, never verified.
+    "tool.reported": ("ai.tool.executed", "governed_tool"),
 }
 
 
@@ -131,7 +146,10 @@ def _model(row: Mapping[str, Any], source: str) -> dict[str, str]:
     raw = row.get("provider")
     provider = raw if isinstance(raw, str) and raw != "unknown" and _PROVIDER.fullmatch(raw) \
         else None
-    if isinstance(name, str) and _MODEL.fullmatch(name):
+    # A name that does not fit its provider's family (a gateway or page naming another
+    # vendor's model) is dropped, not sealed as observed.
+    if isinstance(name, str) and _MODEL.fullmatch(name) \
+            and model_view(provider, name)["identification"] == "observed":
         out = {"identification": "observed", "name": name, "source": source}
         if provider:
             out["provider"] = provider
@@ -159,6 +177,8 @@ def _lenient(verdict: Any) -> Any:
 def _decision(kind: str, row: Mapping[str, Any]) -> tuple[str, str]:
     """(policy_action, outcome) for one existing row."""
     verdict = _lenient(row.get("verdict"))
+    if isinstance(verdict, str):
+        verdict = verdict.replace("\u2192", "->")
     if kind == "browser.chat.request":
         if isinstance(verdict, str) and verdict.startswith("redacted("):
             return "redact", "sent_redacted"
@@ -238,6 +258,12 @@ def adapt_row(row: Mapping[str, Any],
             continue  # an explicit "covered" marker, not a discovery
         if k not in _ALLOWED[family] or (k == "tools" and kind not in _REPLIES):
             continue  # foreign to this row family: not copied
+        if k in _ANSWER_ONLY and kind != "tool.answered":
+            continue
+        if k == "reported_by" and kind != "tool.reported":
+            continue
+        if k in _GATE_ONLY and kind in ("tool.answered", "tool.reported"):
+            continue
         if k == "not_covered" and isinstance(row[k], str):
             # Real proxy reasons carry commas and the like; fold them onto the schema's
             # character set instead of losing the discovery.
@@ -288,6 +314,33 @@ def adapt_row(row: Mapping[str, Any],
         env["model"] = _model(row, "request_field")
     elif kind in ("browser.chat.reply", "desktop.chat.response"):
         env["model"] = _model(row, "response_field")
+    elif kind == "tool.answered":
+        # Only the interposer writes this row, after the child server answered. An
+        # answer row without a call_id, a valid tool name, a known child_status and
+        # the response's size and hash is not evidence of anything.
+        named = isinstance(row.get("tool"), str) and _TOOL.fullmatch(row["tool"]) is not None
+        status = base.get("child_status")
+        if not (named and "call_id" in base and status and "response_chars" in base
+                and "response_sha256" in base):
+            return []
+        if status in ("ok", "tool_error"):
+            env["tool"] = {**_tool(row["tool"], "executed", row.get("call_id")),
+                           "execution_source": "mcp_child_answer"}
+            env["evidence_level"] = "verified"
+            env["policy_action"], env["outcome"] = "none", "answered" if status == "ok" else "failed"
+        else:
+            env.update(ai_event_type="ai.tool.result", collector="mcp_interposer",
+                       evidence_level="observed", policy_action="none", outcome="failed")
+            env["tool"] = _tool(row["tool"], "result", row.get("call_id"))
+    elif kind == "tool.reported":
+        named = isinstance(row.get("tool"), str) and _TOOL.fullmatch(row["tool"]) is not None
+        if not (named and "call_id" in base and base.get("reported_by") == "app"):
+            return []
+        env["tool"] = {**_tool(row["tool"], "executed", row.get("call_id")),
+                       "execution_source": "instrumented_telemetry"}
+        env["evidence_level"] = "observed"  # reported by the app, never verified
+        env["policy_action"] = "none"
+        env["outcome"] = "failed" if row.get("ok") is False else "answered"
     elif kind.startswith("tool."):
         env["tool"] = _tool(row.get("tool"), "requested" if kind == "tool.call" else "result",
                             row.get("call_id"))
