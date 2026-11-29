@@ -25,6 +25,7 @@ const [dir, scenario] = process.argv.slice(2)
   const fetch = async (url, init) => {
     url = String(url)
     if (url.includes('/api/identity')) throw new TypeError('no desktop shield')
+    if (url.endsWith('/v1/enroll')) return { ok: true, status: 200, json: async () => ({ device_id: 'dev1', tenant_slug: 'x' }) }
     if (url.endsWith('/v1/shield/policy')) return { status: 200, json: async () => ({ version: 1 }) }
     if (url.endsWith('/v1/shield/events')) {
       if (failUpload) throw new TypeError('offline')
@@ -64,9 +65,25 @@ const [dir, scenario] = process.argv.slice(2)
   } else if (scenario === 'withdraw') {
     await send('blocked'); await settle()
     store.receipts_acked = 0
+    store.coriqo_browser_state = { sent: {}, inflight: { batch_id: 'a'.repeat(16), rows: [], receipts: [{ seq: 0 }], receipt_head: { seq: 0, hash: '0'.repeat(64) } }, receipts_acked: 0 }
     out.before = (store.local_receipts || []).length
     await new Promise((res) => listener({ type: 'agent.setConsent', granted: false }, { id: 'shield-ext', url: 'chrome-extension://shield-ext/welcome.html' }, () => res()))
     out.after = (store.local_receipts || []).length
+    out.acked = store.receipts_acked
+    out.state = store.coriqo_browser_state
+  } else if (scenario === 'resume_share' || scenario === 'redeem') {
+    for (const v of ['blocked', 'redacted(1)', 'warned→sent']) await send(v)
+    await settle()
+    const page = { id: 'shield-ext', url: 'chrome-extension://shield-ext/popup.html' }
+    const ask = (msg) => new Promise((res) => listener(msg, page, (r) => res(r)))
+    if (scenario === 'resume_share') {
+      store.coriqo_browser_device = { base: 'https://c.example', device_id: 'dev1' }
+      store.coriqo_browser_share = { on: false }
+      out.reply = await ask({ type: 'agent.browserSetShare', on: true })
+    } else {
+      out.reply = await ask({ type: 'agent.browserRedeem', base: 'https://c.example', token: 'tok', tenant: 'x', share: true })
+    }
+    out.rows = store.local_receipts || []
     out.acked = store.receipts_acked
   } else if (scenario.startsWith('sync')) {
     const rec = (i) => ctx.ShieldReceipts.record({ kind: 'block', app: 'chatgpt', rule_ids: ['aws_access_key'], tier: 'secret', chars: i })
