@@ -1491,13 +1491,9 @@ def _read_pid() -> int | None:
 
 
 def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)  # signal 0 only checks existence/permission, doesn't kill
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True  # exists but owned by another user
-    return True
+    from byoai._proc import pid_alive
+
+    return pid_alive(pid)
 
 
 def _running_pid() -> int | None:
@@ -1626,7 +1622,8 @@ def _cmd_stop(args) -> int:
             break
         time.sleep(0.1)
     else:
-        os.kill(pid, signal.SIGKILL)
+        # Windows has no SIGKILL; SIGTERM there is already TerminateProcess.
+        os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
     try:
         os.remove(_PID_FILE)
     except FileNotFoundError:
