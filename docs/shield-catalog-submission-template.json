@@ -1,0 +1,16 @@
+{
+  "$comment": "Template only. Copy the entry into a pull request against src/byoai/shield_catalog_apps.json (app hosts) and its sidecar. Replace every value; the placeholder host never matches anything. See docs/shield-catalog-submissions.md.",
+  "id": "app.example-vendor.example-app-web",
+  "type": "app_domain",
+  "match": {"hosts": ["app.example-vendor.invalid"]},
+  "vendor": "Example Vendor",
+  "technology": "Example App web app",
+  "confidence": "possible",
+  "evidence_required": ["host_match"],
+  "false_positive_notes": "What looks like this host but is not AI use: marketing pages, docs, account pages, shared hosts.",
+  "source": {"name": "Example Vendor documentation", "url": "https://docs.example-vendor.invalid/hosts", "licence": "LicenseRef-Vendor-Public-Info"},
+  "first_seen": "2026-01-01T00:00:00Z",
+  "last_verified": "2026-01-01T00:00:00Z",
+  "version": 1,
+  "expires_at": "2027-01-01T00:00:00Z"
+}

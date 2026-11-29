@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "format": "coriqo.shield.signatures",
+  "kind": "base",
+  "file_version": 1,
+  "generated_at": "2026-11-29T00:00:00Z",
+  "publisher": "byoai-runtime",
+  "signatures": [
+    {
+      "id": "mcp.claude-desktop.config",
+      "type": "mcp_config_path",
+      "match": {
+        "config_paths": {
+          "darwin": [
+            "~/Library/Application Support/Claude/claude_desktop_config.json"
+          ],
+          "linux": [
+            "~/.config/Claude/claude_desktop_config.json"
+          ],
+          "windows": [
+            "%APPDATA%/Claude/claude_desktop_config.json"
+          ]
+        }
+      },
+      "vendor": "Anthropic",
+      "technology": "Claude Desktop MCP server config",
+      "confidence": "probable",
+      "evidence_required": [
+        "config_file_present"
+      ],
+      "false_positive_notes": "A config file existing means the client is installed or was configured, not that a server in it ran or that any model was called. Only server names and commands are read, never environment values or tokens.",
+      "source": {
+        "name": "Model Context Protocol docs: connect to local servers",
+        "url": "https://modelcontextprotocol.io/docs/develop/connect-local-servers",
+        "licence": "LicenseRef-Vendor-Public-Info"
+      },
+      "first_seen": "2026-11-29T00:00:00Z",
+      "last_verified": "2026-11-29T00:00:00Z",
+      "version": 1,
+      "expires_at": "2027-11-29T00:00:00Z"
+    },
+    {
+      "id": "mcp.claude-code.user-config",
+      "type": "mcp_config_path",
+      "match": {
+        "config_paths": {
+          "darwin": [
+            "~/.claude.json"
+          ],
+          "linux": [
+            "~/.claude.json"
+          ],
+          "windows": [
+            "~/.claude.json"
+          ]
+        }
+      },
+      "vendor": "Anthropic",
+      "technology": "Claude Code user and local scope MCP config",
+      "confidence": "possible",
+      "evidence_required": [
+        "config_file_present"
+      ],
+      "false_positive_notes": "A config file existing means the client is installed or was configured, not that a server in it ran or that any model was called. Only server names and commands are read, never environment values or tokens. ~/.claude.json also holds non-MCP Claude Code state, so the file alone proves only that Claude Code ran; the project-scope .mcp.json is relative to a project and is not listed.",
+      "source": {
+        "name": "Claude Code documentation: MCP",
+        "url": "https://code.claude.com/docs/en/mcp",
+        "licence": "LicenseRef-Vendor-Public-Info"
+      },
+      "first_seen": "2026-11-29T00:00:00Z",
+      "last_verified": "2026-11-29T00:00:00Z",
+      "version": 1,
+      "expires_at": "2027-11-29T00:00:00Z"
+    },
+    {
+      "id": "mcp.cline.cli-settings",
+      "type": "mcp_config_path",
+      "match": {
+        "config_paths": {
+          "darwin": [
+            "~/.cline/data/settings/cline_mcp_settings.json"
+          ],
+          "linux": [
+            "~/.cline/data/settings/cline_mcp_settings.json"
+          ],
+          "windows": [
+            "~/.cline/data/settings/cline_mcp_settings.json"
+          ]
+        }
+      },
+      "vendor": "Cline",
+      "technology": "Cline CLI MCP settings",
+      "confidence": "probable",
+      "evidence_required": [
+        "config_file_present"
+      ],
+      "false_positive_notes": "A config file existing means the client is installed or was configured, not that a server in it ran or that any model was called. Only server names and commands are read, never environment values or tokens. This is the CLI path; the IDE extension keeps its settings elsewhere and is not covered.",
+      "source": {
+        "name": "Cline documentation: configuring MCP servers",
+        "url": "https://docs.cline.bot/mcp/configuring-mcp-servers",
+        "licence": "LicenseRef-Vendor-Public-Info"
+      },
+      "first_seen": "2026-11-29T00:00:00Z",
+      "last_verified": "2026-11-29T00:00:00Z",
+      "version": 1,
+      "expires_at": "2027-11-29T00:00:00Z"
+    },
+    {
+      "id": "local.ollama.runtime",
+      "type": "local_runtime",
+      "match": {
+        "ports": [
+          11434
+        ]
+      },
+      "vendor": "Ollama",
+      "technology": "Ollama local model server",
+      "confidence": "possible",
+      "evidence_required": [
+        "port_listening"
+      ],
+      "false_positive_notes": "Port 11434 listening is the documented default, but any program can bind it. Without a process or bundle match this is possible at most, and it says nothing about which model is loaded.",
+      "source": {
+        "name": "Ollama FAQ",
+        "url": "https://docs.ollama.com/faq",
+        "licence": "LicenseRef-Vendor-Public-Info"
+      },
+      "first_seen": "2026-11-29T00:00:00Z",
+      "last_verified": "2026-11-29T00:00:00Z",
+      "version": 1,
+      "expires_at": "2027-11-29T00:00:00Z"
+    }
+  ]
+}
