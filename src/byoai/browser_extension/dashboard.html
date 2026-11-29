@@ -71,6 +71,8 @@
     .pill { margin-left: var(--space-sm); font-size: var(--text-xs); color: var(--ink-soft); border: 1px solid var(--line); border-radius: 999px; padding: 1px var(--space-sm); }
     .pager { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); margin-top: var(--space-md); }
     button:disabled { opacity: .5; cursor: default; }
+    .desktop { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); flex-wrap: wrap; }
+    .desktop p { flex: 1 1 360px; }
     .note { font-size: var(--text-sm); color: var(--ink-soft); margin-top: var(--space-lg); }
   </style>
 </head>
@@ -94,6 +96,11 @@
     <button type="button" role="tab" id="tab-timeline" aria-controls="view-timeline" aria-selected="false">Timeline</button>
     <button type="button" role="tab" id="tab-coriqo" aria-controls="view-coriqo" aria-selected="false">Coriqo</button>
   </nav>
+
+  <section id="desktop" class="desktop" hidden>
+    <p><b>Your Shield desktop app is running.</b> It keeps the full sealed record for this computer, including apps outside the browser. This page shows what the extension counted in this browser.</p>
+    <button type="button" class="primary" id="open-desktop">Open Shield</button>
+  </section>
 
   <h1 id="title">What Shield did in this browser</h1>
   <p class="lead" id="lead"></p>
