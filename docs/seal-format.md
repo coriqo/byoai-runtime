@@ -1278,17 +1278,19 @@ Produced by `python docs/seal-format-vectors.py` (install with
 from `SHA256` of fixed labels, the ids and clocks are fixed, and Ed25519
 signatures are deterministic. The keys are for testing only.
 
-The output below is verbatim. In vector 0, the character after `\n` in the
-`é` value is a literal U+2028, which may display as a space or line break.
+The output below is verbatim. In vector 0 the Python repr line shows the
+U+2028 as the escape `\u2028`; in the canonical text line the character after
+`\n` is a literal U+2028, which may display as a space or line break. The hex
+line is the authority.
 
 ```text
 ========================================================================
 Vector 0: canonical JSON
 ========================================================================
 input (Python repr):
-  {'z': 1.0, 'a': [1e+21, 0.1, -0.0, 1e-07], 'é': 'café\n ', '😀': 'astral key', 'ﬁ': 'BMP key above the surrogate range', 'n': None, 't': True}
+  {'z': 1.0, 'a': [1e+21, 0.1, -0.0, 1e-07], 'é': 'café\n\u2028', '😀': 'astral key', 'ﬁ': 'BMP key above the surrogate range', 'n': None, 't': True}
 canonical bytes (UTF-8, shown as text):
-  {"a":[1e+21,0.1,0,1e-7],"n":null,"t":true,"z":1,"é":"café\n ","😀":"astral key","ﬁ":"BMP key above the surrogate range"}
+  {"a":[1e+21,0.1,0,1e-7],"n":null,"t":true,"z":1,"é":"café\n ","😀":"astral key","ﬁ":"BMP key above the surrogate range"}
 canonical bytes (hex):
   7b2261223a5b31652b32312c302e312c302c31652d375d2c226e223a6e756c6c2c2274223a747275652c227a223a312c22c3a9223a22636166c3a95c6ee280a8222c22f09f9880223a2261737472616c206b6579222c22efac81223a22424d50206b65792061626f76652074686520737572726f676174652072616e6765227d
 sha256:
