@@ -121,6 +121,89 @@
     return total
   }
 
+  // One entry per day over the last `days` days, oldest first, for the dashboard's chart.
+  function series(stats, now, days) {
+    const clean = prune(stats, now)
+    return daysBack(now, days).reverse().map((day) => {
+      const row = { day, checked: 0, secrets: 0, personal: 0, warned: 0 }
+      for (const c of Object.values(clean.days[day] || {})) for (const f of FIELDS) row[f] += c[f]
+      return row
+    })
+  }
+
+  // Totals per app over the last `days` days, in the fixed app order, apps with nothing left out.
+  function byApp(stats, now, days) {
+    const clean = prune(stats, now)
+    const out = {}
+    for (const day of daysBack(now, days)) {
+      for (const [app, c] of Object.entries(clean.days[day] || {})) {
+        const t = (out[app] ||= { app, name: APP_NAMES[app], checked: 0, secrets: 0, personal: 0, warned: 0 })
+        for (const f of FIELDS) t[f] += c[f]
+      }
+    }
+    return Object.keys(APP_NAMES).filter((a) => out[a] && out[a].checked).map((a) => out[a])
+  }
+
+  // How often each rule matched over the last `days` days, most first (ties by name).
+  function topRules(stats, now, days) {
+    const clean = prune(stats, now)
+    const n = {}
+    for (const day of daysBack(now, days)) {
+      for (const c of Object.values(clean.days[day] || {})) {
+        for (const [r, k] of Object.entries(c.rules)) n[r] = (n[r] || 0) + k
+      }
+    }
+    return Object.entries(n).map(([rule, count]) => ({ rule, count }))
+      .sort((a, b) => b.count - a.count || a.rule.localeCompare(b.rule))
+  }
+
+  /*
+   * The activity log behind the dashboard's Timeline: one entry per checked
+   * message, the newest LOG_MAX within KEEP_DAYS, in chrome.storage.local under
+   * LOG_KEY. Facts only, as for the counts: when, which app, how long, what was
+   * found (rule names and their tier) and what happened. Never text, never a
+   * replaced value, never a URL. Removed with the counts when capture is turned off.
+   */
+  const LOG_KEY = 'local_log'
+  const LOG_MAX = 200
+  const OUTCOMES = new Set(['stopped', 'replaced', 'warned', 'checked'])
+
+  function logEntry(row, facts, now) {
+    if (!facts || !row) return null
+    const verdict = typeof row.verdict === 'string' ? row.verdict : ''
+    const stopped = verdict === 'blocked' || verdict === 'warned→cancelled'
+    const rules = []
+    for (const f of Array.isArray(row.flags) ? row.flags : []) {
+      if (typeof f !== 'string') continue
+      const [tier, name] = f.split(':')
+      if ((tier === 'secret' || tier === 'pii') && RULE.test(name || '') && !rules.some((r) => r.rule === name)) rules.push({ rule: name, tier })
+    }
+    const outcome = stopped ? 'stopped' : facts.personal || facts.secrets ? 'replaced' : facts.warned ? 'warned' : 'checked'
+    const chars = Number.isInteger(row.chars) && row.chars >= 0 ? row.chars : 0
+    return { at: now, app: facts.app, chars, outcome, rules: rules.slice(0, 12) }
+  }
+
+  // Well-formed entries from the last KEEP_DAYS days, oldest first, at most LOG_MAX.
+  function cleanLog(log, now) {
+    const since = now - KEEP_DAYS * 24 * 3600 * 1000
+    const src = log && Array.isArray(log.entries) ? log.entries : []
+    const out = []
+    for (const e of src) {
+      if (!e || !Number.isFinite(e.at) || e.at < since || e.at > now + 60000 || !APP_NAMES[e.app] || !OUTCOMES.has(e.outcome)) continue
+      const rules = (Array.isArray(e.rules) ? e.rules : [])
+        .filter((r) => r && RULE.test(r.rule || '') && (r.tier === 'secret' || r.tier === 'pii')).slice(0, 12)
+        .map((r) => ({ rule: r.rule, tier: r.tier }))
+      out.push({ at: e.at, app: e.app, chars: Number.isInteger(e.chars) && e.chars >= 0 ? e.chars : 0, outcome: e.outcome, rules })
+    }
+    return { v: 1, entries: out.slice(-LOG_MAX) }
+  }
+
+  function appendLog(log, entry, now) {
+    const clean = cleanLog(log, now)
+    if (entry) clean.entries.push(entry)
+    return cleanLog(clean, now)
+  }
+
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
   const list = (names) => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
 
@@ -158,7 +241,8 @@
     return shieldExpected(expect) ? 'away' : 'protecting'
   }
 
-  const api = { shieldExpected, standaloneState, KEY, KEEP_DAYS, APP_OF_HOST, APP_NAMES, dayKey, factsOf, prune, add, summarize, weekLine }
+  const api = { shieldExpected, standaloneState, KEY, KEEP_DAYS, APP_OF_HOST, APP_NAMES, dayKey, factsOf, prune, add, summarize, weekLine,
+    series, byApp, topRules, LOG_KEY, LOG_MAX, logEntry, cleanLog, appendLog }
   globalThis.ShieldStats = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })()

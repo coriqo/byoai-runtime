@@ -515,7 +515,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       const done = consentOn
         ? chrome.storage.local.set({ [CONSENT_KEY]: { version: CONSENT_VERSION, at: Date.now() } })
           .then(() => { getEndpoint().then((e) => refreshPolicy(e)) })
-        : chrome.storage.local.remove([CONSENT_KEY, LAST_CAPTURE_KEY, TODAY_KEY, POLICY_KEY, HEALTH_KEY, STATS.KEY])
+        : chrome.storage.local.remove([CONSENT_KEY, LAST_CAPTURE_KEY, TODAY_KEY, POLICY_KEY, HEALTH_KEY, STATS.KEY, STATS.LOG_KEY])
           .then(() => syncExtraSites([])) // withdrawn: admin-added sites stop too
       return done
     }).then(() => reply?.({ ok: true }), () => reply?.({ error: 'failed' }))
@@ -615,11 +615,15 @@ async function recordStats(url, row) {
     const host = new URL(url).host
     const facts = STATS.factsOf(row, host)
     if (!facts) return
-    const store = await chrome.storage.local.get([STATS.KEY, POLICY_KEY])
+    const store = await chrome.storage.local.get([STATS.KEY, STATS.LOG_KEY, POLICY_KEY])
     // An app Shield is set not to check is not counted as checked.
     if (store[POLICY_KEY]?.apps?.[facts.app] === false) return
     if (!consentOn) return // withdrawn while we were reading: write nothing back
-    await chrome.storage.local.set({ [STATS.KEY]: STATS.add(store[STATS.KEY], facts, Date.now()) })
+    const now = Date.now()
+    await chrome.storage.local.set({
+      [STATS.KEY]: STATS.add(store[STATS.KEY], facts, now),
+      [STATS.LOG_KEY]: STATS.appendLog(store[STATS.LOG_KEY], STATS.logEntry(row, facts, now), now),
+    })
   } catch { /* a note, not a dependency */ }
 }
 

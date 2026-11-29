@@ -19,8 +19,8 @@ The sign-in page has a *Skip for now* button (also Esc). Skipping sends nothing,
 
 ## What it does
 
-When you send a message on claude.ai, chatgpt.com (and chat.openai.com),
-gemini.google.com or copilot.microsoft.com (and copilot.com, copilot.cloud.microsoft, and m365.cloud.microsoft/chat), the extension notes the fact and
+When you send a message on Claude, ChatGPT, Gemini or Microsoft Copilot (the exact
+sites are listed in the extension's manifest), the extension notes the fact and
 hands it to **Shield, an optional desktop program running on your own computer**
 (`byoai-shield`). No other site is watched. The in-page checks (stopping
 secrets, replacing personal details, the warning card) run in the browser and
@@ -152,7 +152,7 @@ from them). *Record only* (`observe`) leaves messages unchanged, and so does
 an app switched off in Shield. Until the extension has heard from your Shield
 it uses the default, *redact*.
 
-On gemini.google.com and copilot.microsoft.com (and copilot.com, copilot.cloud.microsoft, and m365.cloud.microsoft/chat) the network requests are only
+On Gemini and Microsoft Copilot the network requests are only
 noted, never rewritten: those sites send messages as form-encoded or websocket
 traffic the extension can't safely rewrite. When those apps are turned on in
 Shield (they are off in Shield's default policy, and checked like the others
@@ -201,7 +201,8 @@ setting of Shield, off by default, not of this extension.
 | `chrome.storage.local` `shield_policy` | Shield's mode, its per-tier actions and which apps it covers, as your paired Shield reported them | refreshed from Shield; removed when you turn capture off |
 | `chrome.storage.local` `extra_sites_status` | whether each admin-added site was set up, or why not (host names and a short reason, no content) | overwritten on each policy refresh |
 | `chrome.storage.local` `health_unmatched` | the time the canary last fired, per app | until that app's sends are recognised again, or you turn capture off |
-| `chrome.storage.local` `local_counts` | per app (Claude, ChatGPT, Gemini, Copilot) and per day: how many messages were checked, secrets stopped, personal details replaced and warnings shown, and how often each rule matched, by rule name. Numbers only: no message text, no replaced values, no addresses. Shown in the popup. Never sent anywhere, except the daily counts described in "Daily counts from a browser connected on its own", when you connected this browser on its own and left sharing ticked | the last 30 days, older days dropped on each write; removed when you turn capture off. Not counted for an app Shield is set not to check |
+| `chrome.storage.local` `local_counts` | per app (Claude, ChatGPT, Gemini, Copilot) and per day: how many messages were checked, secrets stopped, personal details replaced and warnings shown, and how often each rule matched, by rule name. Numbers only: no message text, no replaced values, no addresses. Shown in the popup and on the activity page it opens (`dashboard.html`, "See all activity"), which reads only these counts and the activity log below. Never sent anywhere, except the daily counts described in "Daily counts from a browser connected on its own", when you connected this browser on its own and left sharing ticked | the last 30 days, older days dropped on each write; removed when you turn capture off. Not counted for an app Shield is set not to check |
+| `chrome.storage.local` `local_log` | one entry per checked message, for the Timeline on the activity page: when, which app (Claude, ChatGPT, Gemini, Copilot), the message length in characters, what happened (checked, details replaced, warned, stopped) and the names of the rules that matched with their tier (secret or personal detail). No message text, no replaced values, no addresses. Never sent anywhere | the newest 200 entries from the last 30 days; removed when you turn capture off. Not kept for an app Shield is set not to check |
 | `chrome.storage.local` `last_capture` / `today` | one "last message noted" time per app, and today's message count | overwritten on each send; removed when you turn capture off |
 
 | `chrome.storage.local` `coriqo_browser_device` / `coriqo_browser_share` / `coriqo_browser_state` | only for a browser connected to Coriqo on its own: the Coriqo address, the device id Coriqo gave it, the workspace name and the public key; whether you share daily counts; and which counts Coriqo already acknowledged (the same numbers as `local_counts`), the batch waiting for an answer, and why sending stopped, if it did | until you connect again |
