@@ -172,13 +172,15 @@
    * same increase made again later grows from a different `sent`, so it is a
    * new batch and is counted.
    */
-  async function batchId({ deviceId, rows, sent, subtle }) {
+  async function batchId({ deviceId, rows, sent, subtle, receipts }) {
     const basis = {}
     for (const r of rows) {
       const was = sent?.[r.date]?.[r.app]
       if (was) (basis[r.date] ||= {})[r.app] = was
     }
-    const text = `${deviceId}|${canonicalJson(rows)}|${canonicalJson(basis)}`
+    // Receipts join the basis only when present, so a batch without them keeps its old id.
+    const extra = receipts && receipts.length ? `|${canonicalJson(receipts.map((r) => r.seq))}` : ''
+    const text = `${deviceId}|${canonicalJson(rows)}|${canonicalJson(basis)}${extra}`
     return toHex(await subtle.digest('SHA-256', new TextEncoder().encode(text)))
   }
 
@@ -186,8 +188,24 @@
   const isoNow = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
   /* BatchIn, field for field: nothing that model does not name. */
-  function batchBody({ deviceId, batchId: id, rows, now }) {
-    return { device_id: deviceId, sent_at: isoNow(now), level: 'daily', batch_id: id, daily: rows }
+  function batchBody({ deviceId, batchId: id, rows, now, receipts, receiptHead }) {
+    const body = { device_id: deviceId, sent_at: isoNow(now), level: 'daily', batch_id: id, daily: rows }
+    if (receipts && receipts.length && receiptHead) { body.receipts = receipts; body.receipt_head = receiptHead }
+    return body
+  }
+
+  const MAX_RECEIPTS_PER_BATCH = 100
+
+  /* Oldest unsent first (seq above `acked`), at most 100, plus the head of THIS batch (Coriqo checks it against the
+     batch's last receipt, so a backlog goes up in order, 100 at a time). */
+  async function receiptBatch({ all, acked, signedBytes, subtle }) {
+    const list = Array.isArray(all) ? all.filter((r) => r && Number.isSafeInteger(r.seq)) : []
+    if (!list.length) return null
+    const floor = Number.isSafeInteger(acked) ? acked : -1
+    const batch = list.filter((r) => r.seq > floor).slice(0, MAX_RECEIPTS_PER_BATCH)
+    if (!batch.length) return null
+    const last = batch[batch.length - 1]
+    return { receipts: batch, head: { seq: last.seq, hash: toHex(await subtle.digest('SHA-256', signedBytes(last))) } }
   }
 
   function policyBody({ now, haveVersion }) {
@@ -251,7 +269,7 @@
    * Returns { state, outcome } where outcome is a classify() word, 'nothing'
    * or 'stopped'.
    */
-  async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {} }) {
+  async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {}, receipts }) {
     const state = { ...(was || {}) }
     if (state.stopped) return { state, outcome: 'stopped' }
     const call = (path, body) => postSigned({ fetchImpl, base: device.base, path, deviceId: device.device_id, body, sign })
@@ -270,19 +288,46 @@
     }
     if (!state.inflight) {
       const rows = deltaRows(localCounts, state.sent, tiers)
-      if (!rows.length) { state.last_error = null; return { state, outcome: 'nothing' } }
-      state.inflight = { batch_id: await batchId({ deviceId: device.device_id, rows, sent: state.sent, subtle }), rows }
+      let rb = null
+      // After Coriqo refuses a receipts part, leave receipts out for an hour so counts keep flowing.
+      const held = Number.isFinite(state.receipts_hold_until) && state.receipts_hold_until > now
+      try { rb = receipts && !held ? await receiptBatch({ ...receipts, subtle }) : null } catch { rb = null }
+      if (!rows.length && !rb) { state.last_error = null; return { state, outcome: 'nothing' } }
+      state.inflight = { batch_id: await batchId({ deviceId: device.device_id, rows, sent: state.sent, subtle, receipts: rb?.receipts }), rows }
+      if (rb) { state.inflight.receipts = rb.receipts; state.inflight.receipt_head = rb.head }
       await save(state)
     }
-    const { batch_id: id, rows } = state.inflight
-    const r = await call(EVENTS_PATH, batchBody({ deviceId: device.device_id, batchId: id, rows, now }))
+    const { batch_id: id, rows, receipts: sentReceipts, receipt_head: head } = state.inflight
+    const r = await call(EVENTS_PATH, batchBody({ deviceId: device.device_id, batchId: id, rows, now, receipts: sentReceipts, receiptHead: head }))
     const c = r.status === 0 ? 'retry' : classify(r.status, r.body)
+    const holdFor = 60 * 60 * 1000
+    if (c === 'rejected' && sentReceipts && sentReceipts.length) {
+      // A refusal of the shape may be the receipts part, so keep the counts for a retry and hold receipts back.
+      state.inflight = null
+      state.receipts_hold_until = now + holdFor
+      return settle('retry')
+    }
     if (c === 'ok' || c === 'rejected') {
       // A refused shape is dropped (and its counts with it): resending it would be refused forever.
       const keep = localCounts?.days && typeof localCounts.days === 'object' ? Object.keys(localCounts.days) : null
       state.sent = applySent(state.sent, rows, keep)
       state.inflight = null
-      if (c === 'ok') state.last_ok_at = now
+      if (c === 'ok') {
+        state.last_ok_at = now
+        if (sentReceipts && sentReceipts.length) {
+          // Only an accepted (or already stored) receipts part moves the ack; a 200 can still carry a refusal.
+          const st = r.body && r.body.receipts && r.body.receipts.status
+          if (st === 'accepted' || st === 'duplicate') {
+            state.receipts_acked = sentReceipts[sentReceipts.length - 1].seq
+            state.receipts_hold_until = null
+            state.receipts_rejected = null
+          } else {
+            state.receipts_hold_until = now + holdFor
+            state.receipts_rejected = typeof (r.body && r.body.receipts && r.body.receipts.reason) === 'string'
+              ? r.body.receipts.reason.slice(0, 32) : 'unknown'
+          }
+        }
+      }
     }
     return settle(c)
   }
@@ -305,7 +350,7 @@
   }
 
   const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
-    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, POLICY_PATH, EVENTS_PATH }
+    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, POLICY_PATH, EVENTS_PATH }
   root.BrowserSync = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)
