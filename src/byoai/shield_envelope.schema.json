@@ -24,6 +24,7 @@
             "browser.chat.attachment",
             "browser.health.unmatched",
             "browser.health.core_missing",
+            "browser.health.paused",
             "desktop.chat.request",
             "desktop.chat.response",
             "desktop.chat.attachment",
@@ -612,6 +613,37 @@
         "properties": {
           "kind": {
             "const": "browser.health.core_missing"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "ai_event_type": {
+            "enum": [
+              "ai.collector.health"
+            ]
+          },
+          "collector": {
+            "enum": [
+              "browser_extension"
+            ]
+          },
+          "evidence_level": {
+            "enum": [
+              "observed"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "browser.health.paused"
           }
         },
         "required": [

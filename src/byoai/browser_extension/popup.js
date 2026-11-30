@@ -6,7 +6,7 @@
  */
 const el = (id) => document.getElementById(id)
 
-const FALLBACK_ENDPOINT = 'http://127.0.0.1:17831/api/browser'
+const { FALLBACK_ENDPOINT, baseOf, withTimeout, send } = globalThis.ShieldCommon
 const LEGACY_ENDPOINT = 'http://127.0.0.1:8300/api/browser' // an old default, not a choice
 const APPS = {
   'claude.ai': 'Claude',
@@ -19,6 +19,8 @@ const APPS = {
   'm365.cloud.microsoft': 'Copilot',
 }
 let lastRender = null
+// Display name -> the app key Shield's policy, counts and pause use.
+const APP_KEY = Object.fromEntries(Object.entries(globalThis.ShieldStats.APP_NAMES).map(([key, name]) => [name, key]))
 const STALE_AFTER_MS = 7 * 24 * 3600 * 1000
 
 /*
@@ -58,13 +60,12 @@ function drawIcon(name) {
 
 document.addEventListener('DOMContentLoaded', async () => {
   drawIcon('pending')
-  el('ext-id').textContent = chrome.runtime.id
-  try { el('ext-origin').textContent = new URL(chrome.runtime.getURL('')).origin } catch { /* not shown */ }
   wire()
   await refresh()
 })
 
 let consented = false
+let currentEndpoint = FALLBACK_ENDPOINT // shown and changed on the Settings page
 
 /*
  * Admin-added sites that this browser has not allowed yet: one plain line per
@@ -122,8 +123,8 @@ async function renderCoriqo() {
     coriqoOff = !(await coriqoPolicy()).enabled
     btn.disabled = coriqoOff
     if (coriqoOff) {
-      line.textContent = 'Your organisation has turned off connecting to Coriqo.'
-      btn.textContent = 'Connect to Coriqo'
+      line.textContent = 'Turned off by your organisation.'
+      btn.textContent = 'Connect'
       return
     }
     if (L.sessionExpired(s.coriqo_session)) { // expired is signed out
@@ -132,16 +133,16 @@ async function renderCoriqo() {
     }
     if (s.coriqo_link && L.linkSummary(s.coriqo_link)) {
       line.textContent = L.linkSummary(s.coriqo_link)
-      btn.textContent = 'Coriqo account'
+      btn.textContent = 'Manage'
     } else if (s.coriqo_session) {
-      line.textContent = `Signed in${s.coriqo_session.email ? ` as ${s.coriqo_session.email}` : ''}. This computer isn't connected yet.`
-      btn.textContent = 'Connect this computer'
+      line.textContent = `Signed in${s.coriqo_session.email ? ` as ${s.coriqo_session.email}` : ''}. This computer isn't linked yet.`
+      btn.textContent = 'Link'
     } else if (s.coriqo_skipped) {
-      line.textContent = 'Not signed in. Shield works on this computer without it.'
+      line.textContent = 'Not signed in. Shield works fully without it.'
       btn.textContent = 'Sign in'
     } else {
-      line.textContent = 'Optional: link this computer to your Coriqo account.'
-      btn.textContent = 'Connect to Coriqo'
+      line.textContent = 'Link this computer to your team’s Coriqo workspace.'
+      btn.textContent = 'Connect'
     }
   } catch { /* the popup works without it */ }
 }
@@ -170,6 +171,37 @@ async function renderShare() {
   } catch { /* the popup works without it */ }
 }
 
+// Pause Shield's checks on this tab's app for an hour (personal installs only; the pause is recorded).
+async function renderPause(probed, app) {
+  const box = el('pause-box')
+  box.hidden = true
+  const appKey = APP_KEY[app?.name]
+  if (!appKey || !consented || probed.apps?.[appKey] === false) return
+  const st = await withTimeout(send({ type: 'agent.pauseState' }), 1500).catch(() => null)
+  if (!st) return
+  const until = st.paused?.[appKey]
+  // A browser linked to a Coriqo workspace follows its organisation: no new pause there.
+  const linked = !!(await chrome.storage.local.get('coriqo_link').catch(() => ({}))).coriqo_link
+  if (!until && (!st.allowed || linked)) return
+  const btn = el('pause-btn')
+  if (until) {
+    const at = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    el('pause-text').textContent = `Checks paused on ${app.name} until ${at}. Messages here go out unchecked, and the pause is noted in your record.`
+    btn.textContent = 'Resume'
+    box.classList.add('on')
+  } else {
+    el('pause-text').textContent = `Need to send something unchanged on ${app.name}?`
+    btn.textContent = 'Pause 1 hour'
+    box.classList.remove('on')
+  }
+  btn.onclick = async () => {
+    const r = await withTimeout(send({ type: 'agent.pauseApp', app: appKey, minutes: until ? 0 : 60 }), 3000).catch(() => null)
+    if (!r || r.error) { el('pause-text').textContent = r?.error ? `Could not pause: ${r.error}.` : 'Shield did not answer, try again.'; return }
+    renderPause(probed, app)
+  }
+  box.hidden = false
+}
+
 async function refresh() {
   renderCoriqo()
   renderShare()
@@ -178,7 +210,6 @@ async function refresh() {
   // showing "off" for someone whose capture is running.
   const asked = await withTimeout(send({ type: 'agent.getConsent' }), 3000).catch(() => null)
   consented = asked ? !!asked.granted : (await chrome.storage.local.get('consent')).consent?.version === globalThis.SHIELD_CONSENT_VERSION
-  el('consent-box').hidden = !consented
   if (!consented) {
     // Nothing is checked or shown as "working" until the user has agreed.
     const endpoint = (await withTimeout(send({ type: 'agent.getEndpoint' }), 1500).catch(() => null))?.endpoint
@@ -209,8 +240,14 @@ async function refresh() {
     probed.mode = stored.shield_policy?.mode || null
     probed.apps = stored.shield_policy?.apps || {}
   }
+  // The counts and the per-message log live in this browser in every state, so read them always.
+  const S = globalThis.ShieldStats
+  const local = await chrome.storage.local.get([S.KEY, S.LOG_KEY]).catch(() => ({}))
+  probed.counts ||= local[S.KEY]
+  probed.log = local[S.LOG_KEY]
   lastRender = { probed, app }
   render(probed, app)
+  renderPause(probed, app)
   await showGate(app)
 }
 
@@ -299,23 +336,14 @@ async function pageCheck() {
  * or '' when there is nothing to say. Values are those of data-shield-gate.
  */
 function gateLine(gate, check) {
-  if (!check) return 'Shield\'s page checks are not running in this tab. Reload the tab. If this stays, choose Copy page check and send it to us.'
+  if (!check) return 'Shield\'s page checks are not running in this tab. Reload the tab. If this stays, choose Report a problem and send it to us.'
   const g = check.gate || ''
   if (g.startsWith('off:')) return 'Shield\'s page checks did not finish starting here. Reload the tab, or update the extension at chrome://extensions.'
-  if (g.startsWith('skip:no-compose')) return 'Shield could not tell which box on this page is the message box, so your last message was not checked. Choose Copy page check and send it to us.'
+  if (g.startsWith('skip:no-compose')) return 'Shield could not tell which box on this page is the message box, so your last message was not checked. Choose Report a problem and send it to us.'
   if (g.startsWith('skip:excluded')) return 'Your last Enter was in a search, rename or dialog field, which Shield does not check.'
   if (g === 'skip:not-governing:nc:all' || g.startsWith('skip:not-governing:nc')) return 'Capture is off, so messages here are not checked. Choose Review and turn on.'
   if (g.startsWith('skip:not-governing')) return 'Shield is set not to check this app, so messages here are not checked. Turn it on in Shield, Settings.'
   return ''
-}
-
-const baseOf = (endpoint) => endpoint.replace(/\/api\/browser$/, '')
-
-function withTimeout(promise, ms) {
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), ms)),
-  ])
 }
 
 function ago(ms) {
@@ -326,12 +354,10 @@ function ago(ms) {
   return `${Math.round(hours / 24)} days ago`
 }
 
-const shortAddress = (endpoint) => { try { return new URL(endpoint).host } catch { return endpoint } }
 
-function render({ state, endpoint, verify, apps, mode, shorter, counts }, app) {
-  el('endpoint').value = endpoint
-  el('addr').textContent = shortAddress(endpoint)
-  el('addr').title = baseOf(endpoint)
+function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, app) {
+  el('stats').hidden = true
+  currentEndpoint = endpoint || FALLBACK_ENDPOINT
   el('version').textContent = `v${chrome.runtime.getManifest?.().version ?? ''}`
   const set = (kind, icon, title, detail) => {
     el('status').className = `status ${kind}`
@@ -345,7 +371,7 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts }, app) {
   el('trust').hidden = true
   el('accept').hidden = true
   primary.hidden = false
-  primary.textContent = 'Open Shield'
+  primary.textContent = 'Open the Shield app'
   el('tab').textContent = ''
 
   if (state === 'off') {
@@ -390,9 +416,18 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts }, app) {
   }
   const S = globalThis.ShieldStats
   const week = () => S.weekLine(S.summarize(counts, Date.now(), 7), S.summarize(counts, Date.now(), 1))
+  const week7 = S.summarize(counts, Date.now(), 7)
+  // Lead with what Shield did for you, in every working state.
+  if (week7.checked && (state === 'protecting' || state === 'away' || state === 'paired' || state === 'ok')) {
+    for (const k of ['secrets', 'personal', 'checked']) {
+      el(`stat-${k}`).textContent = week7[k]
+      el(`stat-${k}`).parentElement.classList.toggle('hit', k !== 'checked' && week7[k] > 0)
+    }
+    el('stats').hidden = false
+  }
   if (state === 'protecting') {
     // No desktop app, and none expected: the in-page checks are the product here.
-    set('ok', 'on', 'Protecting this browser', week())
+    set('ok', 'on', 'Protecting this browser', week7.checked ? 'Checks run on the page, before anything is sent.' : week())
     primary.hidden = true
     el('desktop-line').hidden = false
   } else if (state === 'away') {
@@ -417,20 +452,26 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts }, app) {
       `${v.incidents[0].at}: Shield could not read its record file and started a new one. The old file was kept.`)
   } else if (v.tamper_evident === false) {
     set('bad', 'failed', 'The record failed verification',
-      'An entry no longer matches the signed checkpoint. Open Shield to see where.')
+      'An entry no longer matches the signed checkpoint. Open the Shield app to see where.')
   } else {
     set('ok', 'verified', state === 'paired' ? 'Paired with your Shield' : 'Shield is on',
       typeof n === 'number'
         ? `${n} sealed ${n === 1 ? 'entry' : 'entries'}, all verified.`
         : 'The record is intact.')
   }
+  // A failure status must not sit under a reassuring summary.
+  if (el('status').classList.contains('bad')) el('stats').hidden = true
   const tab = el('tab')
-  const appKey = { Claude: 'claude', ChatGPT: 'chatgpt', Gemini: 'gemini', Copilot: 'copilot' }[app.name]
+  const appKey = APP_KEY[app.name]
   if (app.name && apps && apps[appKey] === false) {
     tab.textContent = `Shield is set not to record ${app.name}. Turn it on in Shield's settings and messages here will be noted.`
   } else if (app.name) {
     const b = Object.assign(document.createElement('b'), { textContent: app.name })
-    if (app.lastSeen && Date.now() - app.lastSeen < STALE_AFTER_MS) {
+    const last = S.lastFor(log, appKey, Date.now())
+    if (last && Date.now() - last.at < STALE_AFTER_MS) {
+      const b2 = Object.assign(document.createElement('b'), { textContent: `Your last message here (${ago(last.at)}): ` })
+      tab.append(b2, S.outcomeLine(last), ' Shield watches ', b, ' on this tab.')
+    } else if (app.lastSeen && Date.now() - app.lastSeen < STALE_AFTER_MS) {
       tab.append('Shield watches ', b, ` on this tab. Last message noted ${ago(app.lastSeen)}.`)
     } else {
       tab.append('Shield watches ', b, app.lastSeen
@@ -438,17 +479,23 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts }, app) {
         : ' on this tab. No message noted yet. Send one to check it works.')
     }
   } else if (app.host) {
-    tab.textContent = `This tab (${app.host}) is not one Shield covers.`
+    tab.textContent = `Shield doesn't watch this site (${app.host}).`
   }
   if (state === 'protecting' && !app.name) {
     tab.append((app.host ? ' ' : '') + 'Shield covers ChatGPT and Claude, where personal details are replaced before a message leaves the page, and Gemini and Copilot, where it checks the message box when you send (best effort).')
+  }
+  if (!app.name && state !== 'off') {
+    // The fastest way to see Shield work: open a chat it covers.
+    const go = Object.assign(document.createElement('a'), { href: 'https://chatgpt.com/', textContent: 'Try it on ChatGPT', className: 'try' })
+    go.addEventListener('click', (ev) => { ev.preventDefault(); chrome.tabs.create({ url: go.href }); window.close() })
+    tab.append(' ', go)
   }
   if (app.name && !(apps && apps[appKey] === false)) tab.append(' ' + protection(appKey, mode))
   if (app.outdated && app.outdated.length) {
     tab.append(` Shield may be out of date for ${app.outdated.join(' and ')}: chat traffic it does not recognise was seen.`)
   }
   if (app.notedToday > 0) {
-    tab.append(` Noted today across all apps: ${app.notedToday}.`)
+    tab.append(` ${app.notedToday} ${app.notedToday === 1 ? 'message' : 'messages'} noted today across all apps.`)
   }
 }
 
@@ -485,7 +532,7 @@ function wire() {
       return
     }
     if (ev.currentTarget.dataset.retry) { await refresh(); return }
-    const endpoint = el('endpoint').value || FALLBACK_ENDPOINT
+    const endpoint = currentEndpoint
     chrome.tabs.create({ url: baseOf(endpoint) + '/shield' })
     window.close()
   })
@@ -495,7 +542,7 @@ function wire() {
   })
   el('accept').addEventListener('click', async () => {
     const button = el('accept')
-    const check = await withTimeout(fetch(baseOf(el('endpoint').value || FALLBACK_ENDPOINT) + '/api/verify', { cache: 'no-store' }).then((r) => r.json()), 3000).catch(() => null)
+    const check = await withTimeout(fetch(baseOf(currentEndpoint) + '/api/verify', { cache: 'no-store' }).then((r) => r.json()), 3000).catch(() => null)
     if (check && Number.isInteger(check.sealed_total)) {
       const done = await withTimeout(send({ type: 'agent.acceptRecord', total: check.sealed_total }), 3000).catch(() => null)
       if (done && !done.error) { await refresh(); return }
@@ -505,83 +552,35 @@ function wire() {
     button.textContent = 'Shield did not answer, try again'
     setTimeout(() => { button.textContent = label }, 2500)
   })
-  el('turn-off').addEventListener('click', async () => {
-    const button = el('turn-off')
-    const done = await withTimeout(send({ type: 'agent.setConsent', granted: false }), 5000).catch(() => null)
-    await refresh() // shows the real state, even if the reply was slow
-    if ((done && !done.error) || !consented) return
-    const label = button.textContent
-    button.textContent = 'Could not turn off, try again'
-    setTimeout(() => { button.textContent = label }, 2500)
-  })
   el('open-privacy').addEventListener('click', (ev) => {
     ev.preventDefault()
     chrome.tabs.create({ url: chrome.runtime.getURL('PRIVACY.md') })
     window.close()
   })
-  el('copy-id').addEventListener('click', () => {
-    navigator.clipboard.writeText(chrome.runtime.id)
-    el('copy-id').textContent = 'Copied'
-    setTimeout(() => { el('copy-id').textContent = 'Copy id' }, 1200)
+  el('open-settings').addEventListener('click', () => {
+    chrome.runtime.openOptionsPage()
+    window.close()
   })
-  // An administrator who set the port owns it: no "change address", and a line saying who manages it.
-  withTimeout(send({ type: 'agent.getEndpoint' }), 1500).then((r) => {
-    if (!r?.managed) return
-    el('change-addr').hidden = true
-    el('addr').title = `Set by ${r.managedBy || 'your administrator'}`
-  }).catch(() => {})
-  el('change-addr').addEventListener('click', (ev) => {
+  // One click for support: the extension's state and what it found on this tab. Never anything you wrote.
+  el('report').addEventListener('click', async (ev) => {
     ev.preventDefault()
-    el('change-box').hidden = false
-    el('endpoint').focus()
-  })
-  el('copy-addr').addEventListener('click', () => {
-    navigator.clipboard.writeText(el('addr').title)
-    el('copy-addr').textContent = 'Copied'
-    setTimeout(() => { el('copy-addr').textContent = 'Copy' }, 1200)
-  })
-  el('copy-diag').addEventListener('click', () => {
-    const { probed, app } = lastRender || {}
-    const lines = [
-      `Coriqo Shield extension ${chrome.runtime.getManifest?.().version ?? '?'}`,
-      `Extension id: ${chrome.runtime.id}`,
-      `Browser: ${navigator.userAgent}`,
-      `Shield address: ${probed?.endpoint ?? '?'}`,
-      `State: ${probed?.state ?? '?'}`,
-      `Sealed entries: ${probed?.verify?.sealed_total ?? '?'}  Record intact: ${probed?.verify?.tamper_evident ?? '?'}`,
-      `Apps on in Shield: ${JSON.stringify(probed?.apps ?? {})}`,
-      `Noted today: ${app?.notedToday ?? 0}`,
-      `Last noted: ${JSON.stringify(Object.fromEntries(Object.entries(app?.seen ?? {}).map(([h, ms]) => [h, new Date(ms).toISOString()])))}`,
-    ]
-    navigator.clipboard.writeText(lines.join('\n'))
-    el('copy-diag').textContent = 'Copied'
-    setTimeout(() => { el('copy-diag').textContent = 'Copy details for a bug report' }, 1400)
-  })
-  el('copy-page').addEventListener('click', async () => {
     const check = await pageCheck()
-    const { probed } = lastRender || {}
-    const out = { extension: chrome.runtime.getManifest?.().version ?? '?', shield_state: probed?.state ?? '?',
-      page: check || 'no answer: the content scripts are not running in this tab' }
+    const { probed, app } = lastRender || {}
+    const out = {
+      extension: chrome.runtime.getManifest?.().version ?? '?',
+      extension_id: chrome.runtime.id,
+      browser: navigator.userAgent,
+      shield_address: probed?.endpoint ?? '?',
+      shield_state: probed?.state ?? '?',
+      sealed_entries: probed?.verify?.sealed_total ?? '?',
+      record_intact: probed?.verify?.tamper_evident ?? '?',
+      apps_on: probed?.apps ?? {},
+      noted_today: app?.notedToday ?? 0,
+      last_noted: Object.fromEntries(Object.entries(app?.seen ?? {}).map(([h, ms]) => [h, new Date(ms).toISOString()])),
+      page: check || 'no answer: the content scripts are not running in this tab',
+    }
     navigator.clipboard.writeText(JSON.stringify(out, null, 2))
-    el('copy-page').textContent = 'Copied'
-    setTimeout(() => { el('copy-page').textContent = 'Copy page check' }, 1400)
-  })
-  el('save').addEventListener('click', async () => {
-    const msg = el('msg')
-    const r = await send({ type: 'agent.setEndpoint', endpoint: el('endpoint').value.trim() })
-    msg.className = `msg ${r && r.ok ? 'ok' : 'bad'}`
-    msg.textContent = r && r.ok ? 'Saved.' : (r?.error || 'That is not a Shield address on this Mac.')
-    if (r && r.ok) await refresh()
-  })
-}
-
-function send(msg) {
-  return new Promise((resolve) => {
-    try {
-      chrome.runtime.sendMessage(msg, (r) => {
-        void chrome.runtime.lastError
-        resolve(r)
-      })
-    } catch { resolve(undefined) }
+    el('report').textContent = 'Copied. Paste it into your message to us.'
+    setTimeout(() => { el('report').textContent = 'Report a problem with this page' }, 2000)
   })
 }

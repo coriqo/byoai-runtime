@@ -124,6 +124,7 @@ _FIXED = {  # kind -> (ai_event_type, collector)
     "browser.chat.attachment": ("ai.data.attachment", "browser_extension"),
     "browser.health.unmatched": ("ai.collector.health", "browser_extension"),
     "browser.health.core_missing": ("ai.collector.health", "browser_extension"),
+    "browser.health.paused": ("ai.collector.health", "browser_extension"),
     "desktop.chat.request": ("ai.model.requested", "desktop_proxy"),
     "desktop.chat.response": ("ai.model.response", "desktop_proxy"),
     "desktop.chat.attachment": ("ai.data.attachment", "desktop_proxy"),

@@ -2339,7 +2339,7 @@ class Feed:
             if kind == "browser.chat.attachment":
                 self._absorb_file(r, "browser", date, ts)
                 return
-            if kind in ("browser.health.unmatched", "browser.health.core_missing"):
+            if kind in ("browser.health.unmatched", "browser.health.core_missing", "browser.health.paused"):
                 return  # facts for the ledger and seal, not a message row
             ts_raw = r.get("sent_at") or ""
             # Extension rows carry their own ISO timestamp; fall back to now.
@@ -2868,7 +2868,7 @@ def unpair_browser(cfg: ShieldConfig) -> bool:
 EXTENSION_SCHEMES = ("chrome-extension://", "moz-extension://")
 BROWSER_KINDS = ("browser.chat.request", "browser.chat.status", "browser.chat.reply",
                  "browser.chat.attachment", "browser.health.unmatched",
-                 "browser.health.core_missing")
+                 "browser.health.core_missing", "browser.health.paused")
 
 # Hosts the browser extension watches. The relay covers the whole page even
 # when the send itself bypassed fetch, so a bare host must classify like the
@@ -3116,6 +3116,12 @@ def clean_browser_row(row: object) -> dict | None:
         out["path"] = re.sub(r"[^A-Za-z0-9/_.:-]", "?", row["path"].split("?", 1)[0])[:60]
     if isinstance(row.get("ok"), bool):
         out["ok"] = row["ok"]
+    # browser.health.paused: the person paused checks on one app for this many
+    # minutes (0 = resumed early). Nothing else about the pause is kept.
+    minutes = row.get("minutes")
+    if (row["kind"] == "browser.health.paused" and isinstance(minutes, int)
+            and not isinstance(minutes, bool) and 0 <= minutes <= 60):
+        out["minutes"] = minutes
     if isinstance(row.get("status"), int) and not isinstance(row.get("status"), bool):
         out["status"] = row["status"]
     # The extension's evidence label (content.js sends observed_requested on a
