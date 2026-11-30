@@ -2141,6 +2141,9 @@ class Feed:
         self.cfg = cfg
         self.seals = SealChain(cfg)
         self.items: deque = deque(maxlen=cfg.max_interactions)
+        #: Apps seen on the network that Shield cannot read (Cursor and the
+        #: like), one per host per day. Not feed rows: they go to Coriqo as ``app_seen``.
+        self.sightings: dict[str, dict] = {}
         self._offset = 0
         self._byte_offset = 0  # bytes of the ledger already consumed (whole lines only)
         self._policy = load_policy(cfg)
@@ -2256,6 +2259,33 @@ class Feed:
         self._cur_unreadable = row_unreadable(kind, r)
         self._cur_warned = kind == "desktop.chat.request" and r.get("action") == "warn"
 
+    _SIGHTINGS_MAX = 200
+
+    def _note_sighting(self, r: dict, date: str, ts: str) -> None:
+        """A proxy row for a host it saw but could not read. Only the host and
+        the catalog's name for it are kept; there is no body to keep."""
+        host = r.get("target")
+        if not (r.get("not_covered") and r.get("app") is None and isinstance(host, str)):
+            return
+        from byoai.integrations.shield_apps_view import _slug, catalog, classify
+        host = host.strip().lower()
+        labels = host.split(".")
+        # The catalog lists the vendor's domain (cursor.sh), the proxy the host (api2.cursor.sh).
+        entry = next((e for e in (classify(catalog(), None, ".".join(labels[i:]))
+                                  for i in range(max(len(labels) - 1, 1))) if e), None)
+        key = f"{host} {date}"  # one sighting per host per day
+        if key in self.sightings:
+            return
+        self.sightings[key] = {
+            "_sighting": True, "id": self._current_id, "host": host,
+            "app": _slug(entry) if entry else None, "date": date, "ts": ts}
+        while len(self.sightings) > self._SIGHTINGS_MAX:
+            self.sightings.pop(next(iter(self.sightings)))
+
+    def sync_items(self) -> list[dict]:
+        """What Shield Sync reads: the feed rows and the unreadable-app sightings."""
+        return [*self.items, *self.sightings.values()]
+
     def _absorb(self, r: dict) -> None:
         self._current_id = self._row_id_for(r)
         self._note_row(r)
@@ -2264,6 +2294,9 @@ class Feed:
         ts = wall.split()[-1] if wall else ""
         date = wall[:10] or time.strftime("%Y-%m-%d")
         keep_text = bool(self._policy.get("keep_text"))
+        if kind == "desktop.meta":
+            self._note_sighting(r, date, ts)
+            return
         if kind in ("desktop.chat.request", "desktop.verdict.denied"):
             app = r.get("app") or "claude"
             label = APP_LABEL.get(app, app)
@@ -3131,7 +3164,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                           protection=lambda: protection_state(cfg),
                           managed_policy_path=cfg.managed_policy_path,
                           policy=lambda: load_policy(cfg),
-                          events=lambda: list(feed.items))
+                          events=feed.sync_items)
     publisher.start()  # background; sends only when enrolled and due
     # The console SPA's fleet screens read /v1/console/fleet*; here the fleet
     # is this one Mac, and the answers come from the local chain (see

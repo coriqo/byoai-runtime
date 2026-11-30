@@ -12,7 +12,8 @@ Levels (the ``sync`` key of the signed policy):
             events are built at this level)
 ``daily``   per-day totals per app, aggregated here so the server never holds
             per-message rows
-``events``  one row per message: app, time, length, verdict, rule ids
+``events``  one row per message: app, model, time, length, verdict, rule ids;
+            one row per app seen that Shield can't read
 
 Sending these to Coriqo is not wired up yet; today the level is only
 disclosed to the person (see ``/api/policy`` -> ``sharing``).
@@ -31,19 +32,23 @@ LEVEL_WORDS = {
     "seal": "{by} can check your record is intact. They see no activity.",
     "daily": ("{by} sees daily totals: how many messages per app, and how "
               "many were caught. Not individual messages."),
-    "events": ("{by} sees each message's app, time, length and whether it "
-               "was caught. Never what you wrote."),
+    "events": ("{by} sees each message's app, model, time, length and "
+               "whether it was caught. Never what you wrote."),
 }
 
 #: Every key an event may carry. The server's closed schema is this list; a
 #: test pins both to it.
 EVENT_FIELDS = ("event_id", "occurred_at", "device_id", "person_id", "source",
                 "app", "kind", "chars", "verdict", "flags", "redactions",
-                "tool", "seal")
+                "tool", "seal", "provider", "model", "covered")
 
 SOURCES = ("browser", "desktop", "mcp", "agent")
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9 ._-]{1,40}$")
+#: Provider and model ids as ``shield_signatures.model_view`` accepts them.
+_PROVIDER_RE = re.compile(r"^[a-z0-9_]{1,40}$")
+_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}$")
+_HOST_RE = re.compile(r"^[a-z0-9.-]{1,253}$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _SEAL_RE = re.compile(r"^[0-9a-f]{8,64}$")
 #: Rule and tier ids come from Shield's fixed rule set; anything else is
@@ -127,6 +132,39 @@ def _occurred_at(item: dict) -> str | None:
     return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _model(item: dict) -> tuple[str | None, str | None]:
+    """Provider and model id from the item's ``model_view``. A model id is
+    sent only when it was read from traffic (``observed``)."""
+    view = item.get("model")
+    if not isinstance(view, dict):
+        return None, None
+    prov, model = view.get("provider"), view.get("model_id")
+    prov = prov if isinstance(prov, str) and _PROVIDER_RE.match(prov) else None
+    model = (model if prov and view.get("identification") == "observed"
+             and isinstance(model, str) and _MODEL_RE.match(model) else None)
+    return prov, model
+
+
+def _sighting_event(item: dict, device_id: str, person_id: str | None) -> dict | None:
+    """An app Shield saw on the network but cannot read (pinned or binary
+    traffic, Cursor and the like): its host and nothing else. No seal, since
+    nothing about the traffic was recorded beyond the sighting."""
+    event_id, host = item.get("id"), item.get("host")
+    occurred_at = _occurred_at(item)
+    if not (isinstance(event_id, str) and _ID_RE.match(event_id)
+            and isinstance(host, str) and _HOST_RE.match(host) and occurred_at):
+        return None
+    app = item.get("app")
+    return {
+        "event_id": event_id, "occurred_at": occurred_at, "device_id": device_id,
+        "person_id": person_id, "source": "desktop",
+        "app": app if isinstance(app, str) and _NAME_RE.match(app) else host[:40].rstrip("."),
+        "kind": "app_seen", "chars": None, "verdict": "observed", "flags": [],
+        "redactions": 0, "tool": None, "seal": None,
+        "provider": None, "model": None, "covered": False,
+    }
+
+
 def build_event(item: dict, *, device_id: str,
                 person_id: str | None = None) -> dict | None:
     """One sync event from one feed item, or ``None`` when the item can't be
@@ -136,6 +174,10 @@ def build_event(item: dict, *, device_id: str,
     conversions below."""
     if not isinstance(item, dict) or not _ID_RE.match(str(device_id or "")):
         return None
+    if not (isinstance(person_id, str) and _ID_RE.match(person_id)):
+        person_id = None
+    if item.get("_sighting") is True:
+        return _sighting_event(item, device_id, person_id)
     event_id, seal = item.get("id"), item.get("seal")
     if not (isinstance(event_id, str) and _ID_RE.match(event_id)):
         return None
@@ -151,12 +193,12 @@ def build_event(item: dict, *, device_id: str,
         chars = None
     is_tool = source == "mcp"
     redactions = item.get("redactions")
+    provider, model = _model(item)
     return {
         "event_id": event_id,
         "occurred_at": occurred_at,
         "device_id": device_id,
-        "person_id": person_id if isinstance(person_id, str)
-        and _ID_RE.match(person_id) else None,
+        "person_id": person_id,
         "source": source,
         "app": _app(item),
         "kind": "tool_call" if is_tool else "message",
@@ -166,6 +208,11 @@ def build_event(item: dict, *, device_id: str,
         "redactions": len(redactions) if isinstance(redactions, list) else 0,
         "tool": _name(item.get("tool")) if is_tool else None,
         "seal": seal,
+        "provider": provider,
+        "model": model,
+        # False when Shield could not read this send (no rule names, an
+        # unscanned file, an app whose chat traffic went unrecognised).
+        "covered": not (item.get("_unreadable") is True or bool(item.get("_unmatched"))),
     }
 
 
@@ -175,7 +222,9 @@ def aggregate_daily(events: list[dict]) -> list[dict]:
     per-message rows are never sent."""
     days: dict[tuple[str, str], dict] = {}
     for ev in events:
-        when = _dt.datetime.strptime(ev["occurred_at"], "%Y-%m-%dT%H:%M:%SZ")
+        if ev.get("kind") == "app_seen":
+            continue  # a sighting is not a message
+        when =_dt.datetime.strptime(ev["occurred_at"], "%Y-%m-%dT%H:%M:%SZ")
         local_day = when.replace(tzinfo=_dt.timezone.utc).astimezone().strftime("%Y-%m-%d")
         key = (local_day, ev["app"])
         row = days.setdefault(key, {"date": key[0], "app": key[1],

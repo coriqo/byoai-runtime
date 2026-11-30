@@ -99,6 +99,9 @@ SYNC_OUTBOX_CAP = 5000   # events kept while offline; older ones become a gap
 SYNC_BATCHES_PER_TICK = 10  # batches sent in one window
 SYNC_SEEN_CAP = 2000     # ids remembered so a sent event is never rebuilt
 SYNC_EVERY_S = {"events": 60, "daily": 3600}
+#: A desktop message waits this long for its reply before it is sent: some
+#: providers (Gemini) name the model only in the reply.
+SYNC_REPLY_WAIT_S = 120
 
 # -- managed policy ------------------------------------------------------------
 #
@@ -226,6 +229,8 @@ class Publisher:
         self._policy = policy
         self._events = events
         self._seen_cap = SYNC_SEEN_CAP  # grown to the feed's size by _collect
+        #: Events waiting for their reply: id -> (latest build, when first held).
+        self._held: dict[str, tuple[dict, float]] = {}
         self.key_dir = Path(key_dir)
         self.state_path = Path(state_dir) / STATE_FILE
         #: Where verified managed policy is stored; see
@@ -424,6 +429,30 @@ class Publisher:
                     break
             return sent
 
+    def _awaits_reply(self, item: dict, ev: dict) -> bool:
+        """A recent desktop message whose provider is known but whose model is
+        not yet: the reply may still name it."""
+        if (ev["source"] != "desktop" or ev["kind"] != "message"
+                or ev["model"] or not ev["provider"]):
+            return False
+        if item.get("reply") is not None or item.get("status") != "answered":
+            return False
+        # Timed from when this process first held it, not from the row's own
+        # time, so a clock change or an odd timestamp can't stretch the wait.
+        now = self._now()
+        first = self._held.get(ev["event_id"], (ev, now))[1]
+        if 0 <= now - first < SYNC_REPLY_WAIT_S:
+            self._held[ev["event_id"]] = (ev, first)
+            return True
+        return False
+
+    def _queue(self, ev: dict, since: str, old_ids: list[str]) -> None:
+        if ev["occurred_at"] < since:
+            old_ids.append(ev["event_id"])  # from before sharing began: never sent
+        else:
+            assert self.state.sync_outbox is not None
+            self.state.sync_outbox.append(ev)
+
     def _collect(self, policy: dict) -> bool:
         """Turn new feed items into outbox events. Returns whether anything
         changed."""
@@ -445,18 +474,27 @@ class Publisher:
         device_id = self._sync_device_id()
         changed = False
         old_ids: list[str] = []
+        held_before = set(self._held)
+        in_feed: set[str] = set()
         for item in reversed(items):  # the feed is newest first
             eid = item.get("id") if isinstance(item, dict) else None
             if not eid or eid in seen or eid in queued:
                 continue
+            in_feed.add(eid)
             ev = build_event(item, device_id=device_id)
             if ev is None:
                 continue  # not sealed yet: picked up on a later tick
-            if ev["occurred_at"] < since:
-                old_ids.append(eid)  # from before sharing began: never sent
-            else:
-                s.sync_outbox.append(ev)
+            if self._awaits_reply(item, ev):
+                continue
+            self._held.pop(eid, None)
+            self._queue(ev, since, old_ids)
             changed = True
+        # A held row that left the feed while waiting goes as last built.
+        for eid in held_before - in_feed:
+            ev, _ = self._held.pop(eid)
+            if eid not in seen and eid not in queued:
+                self._queue(ev, since, old_ids)
+                changed = True
         if old_ids:
             self._mark_seen(old_ids)
         if s.sync_outbox:

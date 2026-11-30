@@ -19,7 +19,7 @@ who receives what (`GET /api/policy` → `sharing`).
 |---|---|
 | `seal` (default) | Only the signed checkpoint (`POST /v1/checkpoints/batch`). No activity. |
 | `daily` | Per day, per app: message count, caught count per rule, redacted and blocked counts. Aggregated on the device, so per-message rows are never sent. |
-| `events` | One row per message or tool call, fields below. |
+| `events` | One row per message or tool call, fields below, and one `app_seen` row per AI app seen on the network that Shield can't read. |
 
 Turning sharing on does not send the past: only activity after the level
 changed is sent. Turning it down drops anything still waiting to be sent.
@@ -74,15 +74,35 @@ with `x-coriqo-device` and `x-coriqo-signature`.
   "person_id": null,
   "source": "browser | desktop | mcp | agent",
   "app": "claude | chatgpt | gemini | copilot | <mcp client name>",
-  "kind": "message | tool_call",
+  "kind": "message | tool_call | app_seen",
   "chars": 184,
   "verdict": "allowed | redacted | blocked | observed",
   "flags": [{"tier": "pii", "rule": "emails"}],
   "redactions": 1,
   "tool": "search_files",
-  "seal": "a1b2c3d4e5f60718"
+  "seal": "a1b2c3d4e5f60718",
+  "provider": "google",
+  "model": "gemini-2.5-pro",
+  "covered": true
 }
 ```
+
+- `provider` and `model` are ids, never text. `provider` is the model vendor
+  Shield read or inferred from the app (`anthropic`, `openai`, `google`, …) or
+  `null`. `model` is sent only when Shield read the model name from the traffic
+  and it fits the provider's naming; otherwise `null`. A desktop message whose
+  provider is known but whose model isn't waits up to two minutes for its
+  reply, since some providers (Gemini) name the model only there.
+- `covered` is `false` when Shield could not read the send (no rule names, a
+  file it did not scan, an app whose chat traffic went unrecognised). Coriqo
+  must not count such an event as checked.
+- `kind: "app_seen"` is an app Shield saw on the network but cannot read
+  (pinned or binary traffic: Cursor, Codeium, Windsurf, Perplexity), at most
+  once per host per day. It carries `app` (the app catalog's id, as Shield's
+  apps view names it, else the host), `occurred_at`, `covered: false`
+  and nothing else: `seal`, `chars`, `tool`, `provider` and `model` are `null`,
+  `flags` is empty, `verdict` is `observed`. It has no seal because nothing
+  about the traffic was recorded. At `daily` level it is not counted.
 
 - `flags` are rule ids from Shield's fixed rule set; the text a rule matched
   is never included.

@@ -175,3 +175,64 @@ def test_feed_items_are_local_time_for_every_source(monkeypatch):
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+def test_event_carries_provider_and_an_observed_model_only():
+    seen = {"provider": "anthropic", "model_id": "claude-sonnet-4-5", "identification": "observed"}
+    ev = build_event(item(model=seen), device_id=DEV)
+    assert (ev["provider"], ev["model"]) == ("anthropic", "claude-sonnet-4-5")
+    guessed = {"provider": "google", "model_id": "gemini-x", "identification": "inferred"}
+    ev = build_event(item(model=guessed), device_id=DEV)
+    assert (ev["provider"], ev["model"]) == ("google", None)
+    junk = {"provider": "Bad Provider!", "model_id": SECRET, "identification": "observed"}
+    ev = build_event(item(model=junk), device_id=DEV)
+    assert (ev["provider"], ev["model"]) == (None, None)
+    assert build_event(item(), device_id=DEV)["provider"] is None
+
+
+def test_an_unreadable_send_is_not_covered():
+    assert build_event(item(), device_id=DEV)["covered"] is True
+    assert build_event(item(_unreadable=True), device_id=DEV)["covered"] is False
+    assert build_event(item(_unmatched="chat traffic not recognised"),
+                       device_id=DEV)["covered"] is False
+
+
+def test_a_sighting_carries_only_the_host_and_app():
+    s = {"_sighting": True, "id": "seen1", "host": "api2.cursor.sh", "app": None,
+         "date": "2026-09-26", "ts": "10:02:11", "preview": SECRET, "verb": SECRET}
+    ev = build_event(s, device_id=DEV)
+    assert set(ev) == set(EVENT_FIELDS) and SECRET not in json.dumps(ev)
+    assert (ev["kind"], ev["app"], ev["covered"], ev["seal"]) == (
+        "app_seen", "api2.cursor.sh", False, None)
+    assert build_event({**s, "host": "not a host!"}, device_id=DEV) is None
+    assert aggregate_daily([ev]) == []
+
+
+def test_feed_keeps_a_sighting_for_an_unreadable_host_only(tmp_path):
+    cfg = shield.ShieldConfig(ledger=tmp_path / "c.jsonl", seal_path=tmp_path / "s.json",
+                              key_dir=tmp_path / "keys")
+    rows = [
+        {"kind": "desktop.meta", "wall_clock": "2026-09-26 10:02:11", "target": "api2.cursor.sh",
+         "app": None, "not_covered": "pinned or binary protocol"},
+        {"kind": "desktop.meta", "wall_clock": "2026-09-26 10:02:12", "target": "claude.ai",
+         "app": "claude", "path": "/desktop/features"},
+    ]
+    cfg.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    feed = shield.Feed(cfg)
+    feed.scan_initial()
+    assert list(feed.items) == []
+    (s,) = feed.sightings.values()
+    assert s["host"] == "api2.cursor.sh" and s["app"] == "cursor-sh"
+    assert s in feed.sync_items()
+
+
+def test_a_host_is_sighted_once_a_day(tmp_path):
+    cfg = shield.ShieldConfig(ledger=tmp_path / "c.jsonl", seal_path=tmp_path / "s.json",
+                              key_dir=tmp_path / "keys")
+    rows = [{"kind": "desktop.meta", "wall_clock": f"2026-09-{d} 10:02:{s:02d}",
+             "target": "api2.cursor.sh", "app": None, "not_covered": "pinned"}
+            for d in (26, 27) for s in range(5)]
+    cfg.ledger.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    feed = shield.Feed(cfg)
+    feed.scan_initial()
+    assert sorted(s["date"] for s in feed.sightings.values()) == ["2026-09-26", "2026-09-27"]
