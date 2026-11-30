@@ -1393,3 +1393,69 @@ def test_a_correctly_addressed_batch_in_flight_stays_frozen(sync):
     pub.state.sync_outbox[1]["device_id"] = "dev-previous-workspace"
     pub.tick()
     assert coriqo.events[0]["batch_id"] == "frozen"
+
+
+def test_a_desktop_message_waits_for_the_reply_to_name_its_model(sync):
+    """Gemini names the model only in the reply: the event waits for it."""
+    pub, coriqo, clock, policy, add = sync
+    gemini = {"provider": "google", "model_id": None, "identification": "inferred"}
+    add(surface="Gemini · desktop", model=gemini)
+    pub.tick()
+    assert not any(b.get("events") for b in coriqo.events)
+    coriqo.events.clear()
+    feed_item = pub._events()[0]
+    feed_item["reply"] = "Reply received"
+    feed_item["model"] = {"provider": "google", "model_id": "gemini-2.5-pro",
+                          "identification": "observed"}
+    clock.t += 3600
+    pub.tick()
+    sent = [e for b in coriqo.events for e in b.get("events", [])]
+    assert [(e["provider"], e["model"]) for e in sent] == [("google", "gemini-2.5-pro")]
+
+
+def test_a_message_with_no_reply_still_goes_after_the_wait(sync):
+    pub, coriqo, clock, policy, add = sync
+    add(surface="Gemini · desktop",
+        model={"provider": "google", "model_id": None, "identification": "inferred"})
+    pub.tick()
+    clock.t += 3600
+    pub.tick()
+    sent = [e for b in coriqo.events for e in b.get("events", [])]
+    assert [(e["provider"], e["model"]) for e in sent] == [("google", None)]
+
+
+def test_an_unreadable_app_sighting_is_sent_with_no_seal(sync):
+    pub, coriqo, clock, policy, add = sync
+    add()
+    at = time.localtime(clock.t)
+    pub._events().append({"_sighting": True, "id": "seen00001", "host": "api2.cursor.sh",
+                          "app": "cursor", "date": time.strftime("%Y-%m-%d", at),
+                          "ts": time.strftime("%H:%M:%S", at)})
+    pub.tick()
+    sent = {e["kind"]: e for b in coriqo.events for e in b.get("events", [])}
+    seen = sent["app_seen"]
+    assert set(seen) == set(EVENT_FIELDS)
+    assert (seen["app"], seen["covered"], seen["seal"]) == ("cursor", False, None)
+    assert sent["message"]["covered"] is True
+
+
+def test_a_clock_set_back_does_not_stretch_the_wait(sync):
+    pub, coriqo, clock, policy, add = sync
+    add(surface="Gemini · desktop",
+        model={"provider": "google", "model_id": None, "identification": "inferred"})
+    pub.tick()
+    clock.t -= 6 * 3600
+    pub.tick()
+    sent = [e for b in coriqo.events for e in b.get("events", [])]
+    assert len(sent) == 1
+
+
+def test_a_held_message_that_leaves_the_feed_is_still_sent(sync):
+    pub, coriqo, clock, policy, add = sync
+    add(surface="Gemini · desktop",
+        model={"provider": "google", "model_id": None, "identification": "inferred"})
+    pub.tick()
+    pub._events().clear()  # rolled off a full feed while waiting
+    pub.tick()
+    sent = [e for b in coriqo.events for e in b.get("events", [])]
+    assert [e["provider"] for e in sent] == ["google"]
