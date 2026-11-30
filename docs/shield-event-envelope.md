@@ -147,7 +147,7 @@ Shield restarts).
 | `browser.chat.reply` (one derived row per entry of `tools[]`) | `ai.tool_call.requested` | `browser_extension` | `observed_requested` |
 | `browser.chat.status` | `ai.model.response` | `browser_extension` | `observed` |
 | `browser.chat.attachment` | `ai.data.attachment` | `browser_extension` | `observed` |
-| `browser.health.unmatched`, `browser.health.core_missing` | `ai.collector.health` | `browser_extension` | `observed` |
+| `browser.health.unmatched`, `browser.health.core_missing`, `browser.health.paused` | `ai.collector.health` | `browser_extension` | `observed` |
 | `desktop.chat.request` | `ai.model.requested` | `desktop_proxy` | `observed` |
 | `desktop.chat.response` | `ai.model.response` | `desktop_proxy` | `observed` |
 | `desktop.chat.response` (derived, per tool) | `ai.tool_call.requested` | `desktop_proxy` | `observed_requested` |

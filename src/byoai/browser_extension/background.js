@@ -282,14 +282,68 @@ async function markPageWatched(tabId) {
   if (await hasConsent()) {
     // Each watched page load re-reads Shield's mode, at most once a minute.
     if (Date.now() - policyAskedAt > 60_000) getEndpoint().then((e) => refreshPolicy(e))
-    chrome.action.setBadgeText({ tabId, text: WATCHED_BADGE })
+    const n = await caughtToday()
+    chrome.action.setBadgeText({ tabId, text: n || WATCHED_BADGE })
     chrome.action.setBadgeBackgroundColor({ tabId, color: '#16a34a' })
-    chrome.action.setTitle({ tabId, title: WORKING_TITLE })
+    chrome.action.setTitle({ tabId, title: n ? `Shield caught ${n} today on this computer. ${WORKING_TITLE}` : WORKING_TITLE })
   } else {
     chrome.action.setBadgeText({ tabId, text: 'off' })
     chrome.action.setBadgeBackgroundColor({ tabId, color: '#6b7280' })
     chrome.action.setTitle({ tabId, title: 'Shield capture is off. Open this popup to review and turn it on.' })
   }
+}
+
+// Today's catches for the badge, unless the person turned the count off in Settings.
+async function caughtToday() {
+  try {
+    const v = await chrome.storage.local.get([STATS.KEY, 'badge_count'])
+    return v.badge_count === false ? '' : STATS.badgeCount(v[STATS.KEY], Date.now())
+  } catch { return '' }
+}
+
+/*
+ * Pause on one app: the person turns Shield's checks off there for up to an
+ * hour. Refused when an administrator manages the extension (any managed
+ * setting); the popup also hides it in a browser linked to a Coriqo workspace. Each pause and each
+ * early resume is queued as a browser.health.paused row (app and minutes, 0 =
+ * resumed), so it lands in the log and the sealed record like any other fact.
+ */
+const PAUSE_KEY = 'paused_apps'
+// Over the cap, the oldest rows go first, but a pause row is kept: an unchecked hour must not
+// vanish from the record because chat rows piled up while Shield was away.
+function trimQueue() {
+  while (queue.length > MAX_QUEUED) {
+    const i = queue.findIndex((r) => r.kind !== 'browser.health.paused')
+    queue.splice(i < 0 ? 0 : i, 1)
+  }
+}
+const PAUSE_MAX_MIN = 60
+async function pauseAllowed() {
+  let raw = {}
+  try { raw = (await chrome.storage.managed?.get(null)) || {} } catch { /* none */ }
+  return !Object.keys(raw).length
+}
+async function pauseState() {
+  const now = Date.now()
+  const v = await chrome.storage.local.get(PAUSE_KEY).catch(() => ({}))
+  const paused = {}
+  for (const [app, until] of Object.entries(v[PAUSE_KEY] || {})) if (STATS.APP_NAMES[app] && until > now) paused[app] = until
+  return { allowed: await pauseAllowed(), paused }
+}
+async function pauseApp(app, minutes) {
+  if (!STATS.APP_NAMES[app] || !Number.isInteger(minutes) || minutes < 0 || minutes > PAUSE_MAX_MIN) return { error: 'bad request' }
+  await restore()
+  if (!consentOn) return { error: 'capture is off' }
+  if (minutes > 0 && !(await pauseAllowed())) return { error: 'set by your administrator' }
+  const { paused } = await pauseState()
+  if (minutes > 0) paused[app] = Date.now() + minutes * 60_000
+  else delete paused[app]
+  await chrome.storage.local.set({ [PAUSE_KEY]: paused })
+  queue.push({ kind: 'browser.health.paused', app, minutes, sent_at: new Date().toISOString(), row_id: crypto.randomUUID() })
+  trimQueue()
+  persist()
+  scheduleFlush()
+  return { ok: true, paused }
 }
 
 const WORKING_TITLE = 'Shield on this page: personal details are replaced before sending; app, time and length are noted. No message content leaves.'
@@ -498,7 +552,10 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     restore().then(async () => {
       if (!consentOn) { reply?.({ error: 'capture is off' }); return }
       noteCapture(sender.tab?.url, row.kind)
-      noteStats(sender.tab?.url, row)
+      noteStats(sender.tab?.url, row).then(() => {
+        // Only a sent message can change today's count; replies and status rows leave the badge alone.
+        if (sender.tab && row.kind === 'browser.chat.request') markPageWatched(sender.tab.id)
+      })
       noteReceipt(sender.tab?.url, row)
       noteHealth(row)
       // Queued now, in arrival order (a request before its reply). Its hash is
@@ -506,7 +563,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       // that, at most HASH_WAIT_MS, then the row goes without one.
       const entry = { ...row, sent_at: sentAt, row_id: crypto.randomUUID() }
       queue.push(entry)
-      if (queue.length > MAX_QUEUED) queue = queue.slice(-MAX_QUEUED)
+      trimQueue()
       if (row.kind === 'browser.chat.request' && typeof hashText === 'string' && hashText) {
         const job = textHmac(hashText).then((mac) => {
           if (mac && consentOn) { entry.text_hmac = mac; persist() }
@@ -517,6 +574,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       scheduleFlush()
       reply?.({ queued: queue.length })
     }, () => reply?.({ error: 'failed' }))
+    return true
+  } else if (msg?.type === 'agent.pauseState') {
+    pauseState().then((r) => reply?.(r), () => reply?.({ allowed: false, paused: {} }))
+    return true
+  } else if (msg?.type === 'agent.pauseApp') {
+    // Only the popup may pause, never a page; and only on a personal install.
+    if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
+    pauseApp(msg.app, msg.minutes).then((r) => reply?.(r), () => reply?.({ error: 'failed' }))
     return true
   } else if (msg?.type === 'agent.checkServer') {
     getEndpoint().then(async (endpoint) => {

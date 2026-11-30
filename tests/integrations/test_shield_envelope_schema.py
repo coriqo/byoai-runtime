@@ -16,7 +16,7 @@ FIXTURES = ROOT / "tests" / "fixtures" / "shield_envelope"
 #: Every existing row kind in the spec's section 3.1 mapping.
 EXISTING_KINDS = [
     "browser.chat.request", "browser.chat.reply", "browser.chat.status",
-    "browser.chat.attachment", "browser.health.unmatched", "browser.health.core_missing",
+    "browser.chat.attachment", "browser.health.unmatched", "browser.health.core_missing", "browser.health.paused",
     "desktop.chat.request", "desktop.chat.response", "desktop.chat.attachment",
     "desktop.verdict.denied", "desktop.meta", "desktop.health.unmatched",
     "tool.call", "tool.result", "tool.error", "tool.answered", "tool.reported",

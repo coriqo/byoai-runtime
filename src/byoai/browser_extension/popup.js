@@ -19,6 +19,8 @@ const APPS = {
   'm365.cloud.microsoft': 'Copilot',
 }
 let lastRender = null
+// Display name -> the app key Shield's policy, counts and pause use.
+const APP_KEY = Object.fromEntries(Object.entries(globalThis.ShieldStats.APP_NAMES).map(([key, name]) => [name, key]))
 const STALE_AFTER_MS = 7 * 24 * 3600 * 1000
 
 /*
@@ -169,6 +171,37 @@ async function renderShare() {
   } catch { /* the popup works without it */ }
 }
 
+// Pause Shield's checks on this tab's app for an hour (personal installs only; the pause is recorded).
+async function renderPause(probed, app) {
+  const box = el('pause-box')
+  box.hidden = true
+  const appKey = APP_KEY[app?.name]
+  if (!appKey || !consented || probed.apps?.[appKey] === false) return
+  const st = await withTimeout(send({ type: 'agent.pauseState' }), 1500).catch(() => null)
+  if (!st) return
+  const until = st.paused?.[appKey]
+  // A browser linked to a Coriqo workspace follows its organisation: no new pause there.
+  const linked = !!(await chrome.storage.local.get('coriqo_link').catch(() => ({}))).coriqo_link
+  if (!until && (!st.allowed || linked)) return
+  const btn = el('pause-btn')
+  if (until) {
+    const at = new Date(until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    el('pause-text').textContent = `Checks paused on ${app.name} until ${at}. Messages here go out unchecked, and the pause is noted in your record.`
+    btn.textContent = 'Resume'
+    box.classList.add('on')
+  } else {
+    el('pause-text').textContent = `Need to send something unchanged on ${app.name}?`
+    btn.textContent = 'Pause 1 hour'
+    box.classList.remove('on')
+  }
+  btn.onclick = async () => {
+    const r = await withTimeout(send({ type: 'agent.pauseApp', app: appKey, minutes: until ? 0 : 60 }), 3000).catch(() => null)
+    if (!r || r.error) { el('pause-text').textContent = r?.error ? `Could not pause: ${r.error}.` : 'Shield did not answer, try again.'; return }
+    renderPause(probed, app)
+  }
+  box.hidden = false
+}
+
 async function refresh() {
   renderCoriqo()
   renderShare()
@@ -214,6 +247,7 @@ async function refresh() {
   probed.log = local[S.LOG_KEY]
   lastRender = { probed, app }
   render(probed, app)
+  renderPause(probed, app)
   await showGate(app)
 }
 
@@ -428,7 +462,7 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
   // A failure status must not sit under a reassuring summary.
   if (el('status').classList.contains('bad')) el('stats').hidden = true
   const tab = el('tab')
-  const appKey = { Claude: 'claude', ChatGPT: 'chatgpt', Gemini: 'gemini', Copilot: 'copilot' }[app.name]
+  const appKey = APP_KEY[app.name]
   if (app.name && apps && apps[appKey] === false) {
     tab.textContent = `Shield is set not to record ${app.name}. Turn it on in Shield's settings and messages here will be noted.`
   } else if (app.name) {
@@ -449,6 +483,12 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
   }
   if (state === 'protecting' && !app.name) {
     tab.append((app.host ? ' ' : '') + 'Shield covers ChatGPT and Claude, where personal details are replaced before a message leaves the page, and Gemini and Copilot, where it checks the message box when you send (best effort).')
+  }
+  if (!app.name && state !== 'off') {
+    // The fastest way to see Shield work: open a chat it covers.
+    const go = Object.assign(document.createElement('a'), { href: 'https://chatgpt.com/', textContent: 'Try it on ChatGPT', className: 'try' })
+    go.addEventListener('click', (ev) => { ev.preventDefault(); chrome.tabs.create({ url: go.href }); window.close() })
+    tab.append(' ', go)
   }
   if (app.name && !(apps && apps[appKey] === false)) tab.append(' ' + protection(appKey, mode))
   if (app.outdated && app.outdated.length) {

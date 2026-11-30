@@ -82,7 +82,7 @@
     site.send.splice(0, site.send.length, ...((mine && mine.send) || []), ...baseSend)
   }
   const gateApp = site.app
-  let cfg = { consented: false, mode: 'redact', apps: null, actions: {}, files: {} }
+  let cfg = { consented: false, mode: 'redact', apps: null, paused: [], actions: {}, files: {} }
   const eng = gateApp && RULES && core && core.engine(RULES, () => cfg)
   // Why the gate did or didn't act, readable from the page for support (no text,
   // no rule matches: a state word only).
@@ -100,6 +100,29 @@
   let stopKeyUntil = 0 // a stopped Enter keydown: its keypress and keyup are stopped too
   let lastPointer = null
 
+  // Apps the person paused from the popup (key -> until). A pause never applies in an install an
+  // administrator manages or a browser linked to a Coriqo workspace, even one started before that.
+  let paused = {}
+  let pauseTimer = null
+  let pauseBlocked = true // until both reads below have answered
+  function activePaused() {
+    if (pauseBlocked) return []
+    const now = Date.now()
+    return Object.keys(paused).filter((k) => /^[a-z0-9_-]{1,40}$/.test(k) && Number(paused[k]) > now)
+  }
+  function setPaused(v) {
+    paused = v && typeof v === 'object' ? v : {}
+    clearTimeout(pauseTimer)
+    const next = Math.min(...Object.values(paused).map(Number).filter((t) => t > Date.now()))
+    if (Number.isFinite(next)) pauseTimer = setTimeout(() => tellPage(), next - Date.now() + 500)
+  }
+  async function checkPauseBlocked() {
+    let managed = {}, link = null
+    try { managed = (await chrome.storage.managed.get(null)) || {} } catch { /* none */ }
+    try { link = (await chrome.storage.local.get('coriqo_link')).coriqo_link } catch { /* keep blocked */ return }
+    pauseBlocked = Object.keys(managed).length > 0 || !!link
+    tellPage()
+  }
   function syncCfg() {
     applyExtra()
     if (!eng) return
@@ -107,6 +130,7 @@
       consented: consented === true,
       mode: ['observe', 'redact', 'block'].includes(policy && policy.mode) ? policy.mode : 'redact',
       apps: policy && policy.apps && typeof policy.apps === 'object' ? policy.apps : null,
+      paused: activePaused(),
       actions: eng.cleanActions(policy && policy.actions),
       files: eng.cleanFiles(policy && policy.files),
     }
@@ -115,7 +139,7 @@
     syncCfg()
     if (!toPage) return
     toPage.postMessage({ t: 'config', consented: consented === true, mode: policy?.mode,
-      apps: policy?.apps ?? null, actions: policy?.actions ?? null, files: policy?.files ?? null })
+      apps: policy?.apps ?? null, paused: activePaused(), actions: policy?.actions ?? null, files: policy?.files ?? null })
   }
   /*
    * One private MessageChannel to the page-world capture, transferred in a
@@ -141,15 +165,20 @@
   } catch { toPage = null }
 
   try {
-    chrome.storage.local.get(['consent', 'shield_policy'], (v) => {
+    chrome.storage.local.get(['consent', 'shield_policy', 'paused_apps'], (v) => {
       policy = v?.shield_policy ?? null
+      setPaused(v?.paused_apps)
+      checkPauseBlocked()
       settle(v?.consent)
       announce()
       refreshNudge()
     })
     chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'managed') { checkPauseBlocked(); return }
       if (area !== 'local') return
       if (changes.shield_policy) { policy = changes.shield_policy.newValue ?? null; tellPage() }
+      if (changes.paused_apps) { setPaused(changes.paused_apps.newValue); tellPage() }
+      if (changes.coriqo_link) checkPauseBlocked()
       if (changes.shield_policy || changes.account_rows || changes.nudge_dismissed) refreshNudge()
       if (!changes.consent) return
       settle(changes.consent.newValue)
@@ -413,7 +442,7 @@
    * network wrapper uses (shield-core.js), and that wrapper stays as the
    * backstop.
    */
-  const governing = () => !disabled && eng && cfg.consented && (cfg.apps === null || cfg.apps[gateApp] === true || (isExtra && cfg.apps[gateApp] === undefined))
+  const governing = () => !disabled && eng && cfg.consented && !cfg.paused.includes(gateApp) && (cfg.apps === null || cfg.apps[gateApp] === true || (isExtra && cfg.apps[gateApp] === undefined))
   const newId = () => (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID()
     : Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join(''))
 

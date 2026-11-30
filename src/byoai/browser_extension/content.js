@@ -66,7 +66,7 @@
    * paired Shield). Until it arrives nothing is rewritten; with no policy
    * heard from Shield yet, the privacy-first default applies: redact.
    */
-  let config = { consented: false, mode: 'redact', apps: null, actions: {}, files: {} }
+  let config = { consented: false, mode: 'redact', apps: null, paused: [], actions: {}, files: {} }
   const { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime } = core
     ? core.engine(RULES, () => config)
     : {
@@ -95,6 +95,8 @@
         consented: c.consented === true,
         mode: ['observe', 'redact', 'block'].includes(c.mode) ? c.mode : 'redact',
         apps: c.apps && typeof c.apps === 'object' ? c.apps : null,
+        // Apps the person paused for a while from the popup: left alone until the pause ends.
+        paused: Array.isArray(c.paused) ? c.paused.filter((a) => typeof a === 'string') : [],
         actions: cleanActions(c.actions),
         files: cleanFiles(c.files),
       }
@@ -116,7 +118,7 @@
 
   // Rewriting applies only where the user agreed, the app can be read, and
   // Shield governs it (an app turned off in Shield is left alone).
-  const governing = () => config.consented && covered &&
+  const governing = () => config.consented && covered && !config.paused.includes(app) &&
     (config.apps === null || config.apps[app] === true)
 
   // --- the same logic as byoai.integrations.shield, in the same order ---
@@ -578,7 +580,7 @@
   }
 
   // Files are checked only where the user agreed and Shield governs the app.
-  const filesGoverned = () => config.consented && (config.apps === null || config.apps[app] === true)
+  const filesGoverned = () => config.consented && !config.paused.includes(app) && (config.apps === null || config.apps[app] === true)
 
   /*
    * Which tools the AI ran for this reply, read from a copy of the reply

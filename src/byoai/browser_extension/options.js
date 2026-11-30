@@ -41,6 +41,10 @@ document.addEventListener('DOMContentLoaded', () => {
   try { el('ext-origin').textContent = new URL(chrome.runtime.getURL('')).origin } catch { /* not shown */ }
   renderCapture()
   renderEndpoint()
+  chrome.storage.local.get('badge_count').then((v) => { el('badge-count').checked = v.badge_count !== false }).catch(() => {})
+  el('badge-count').addEventListener('change', () => {
+    chrome.storage.local.set({ badge_count: el('badge-count').checked }) // the icon updates on the next chat page load or send
+  })
 
   el('turn-off').addEventListener('click', async () => {
     const done = await withTimeout(send({ type: 'agent.setConsent', granted: false }), 5000).catch(() => null)

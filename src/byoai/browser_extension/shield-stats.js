@@ -219,6 +219,13 @@
     return today.checked ? `${head} Today: ${plural(today.checked, 'message', 'messages')} checked.` : head
   }
 
+  // Toolbar badge: what Shield caught today (secrets stopped + details replaced), '' when none.
+  function badgeCount(stats, now) {
+    const t = summarize(stats, now, 1)
+    const n = t.secrets + t.personal
+    return n <= 0 ? '' : n > 99 ? '99+' : String(n)
+  }
+
   // The newest log entry for one app, or null. Used for "your last message here".
   function lastFor(log, app, now) {
     const entries = cleanLog(log, now).entries
@@ -262,7 +269,7 @@
   }
 
   const api = { shieldExpected, standaloneState, KEY, KEEP_DAYS, APP_OF_HOST, APP_NAMES, dayKey, factsOf, prune, add, summarize, weekLine,
-    series, byApp, topRules, LOG_KEY, LOG_MAX, logEntry, cleanLog, appendLog, lastFor, outcomeLine }
+    series, byApp, topRules, LOG_KEY, LOG_MAX, logEntry, cleanLog, appendLog, lastFor, outcomeLine, badgeCount }
   globalThis.ShieldStats = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })()

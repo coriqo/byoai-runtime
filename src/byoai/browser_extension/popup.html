@@ -106,6 +106,13 @@
     .stats span { display: block; margin-top: 2px; font-size: 10.5px; white-space: nowrap; color: var(--ink-soft); line-height: 1.25; }
     .stats .hit b { color: var(--validated); }
     .stats-cap { grid-column: 1 / -1; margin: 0 4px; font-size: 10.5px; color: var(--ink-soft); }
+    .tab a.try { font-weight: 600; text-decoration: none; }
+    .tab a.try::after { content: " ›"; }
+    .pause { display: flex; align-items: center; gap: 8px; margin: -4px 0 12px; padding: 8px 12px; border-radius: 10px;
+      background: var(--field); outline: .5px solid var(--line); font-size: 12px; }
+    .pause span { flex: 1; min-width: 0; color: var(--ink-soft); }
+    .pause.on { background: var(--pending-bg); outline-color: transparent; }
+    .pause.on span { color: var(--ink); }
     .footer { margin: 10px 4px 0; font-size: 11px; }
     .footer a { color: var(--ink-soft); }
     .glyph svg { width: 14px; height: 14px; }
@@ -147,6 +154,10 @@
     <p class="stats-cap">Last 7 days</p>
   </div>
   <p class="tab" id="tab"></p>
+  <div class="pause" id="pause-box" hidden>
+    <span id="pause-text"></span>
+    <button class="link" id="pause-btn"></button>
+  </div>
   <p class="help" id="gate-line" hidden></p>
   <div id="extra-sites" hidden></div>
   <button class="small" id="trust" hidden>I reinstalled Shield. Trust this one.</button>

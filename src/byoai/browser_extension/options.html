@@ -31,6 +31,13 @@
     input { flex: 1; min-width: 0; min-height: 30px; padding: 4px 8px; border: 1px solid var(--control); border-radius: 8px;
       background: var(--field); color: var(--ink); font: 12px var(--font-mono); }
     .msg { margin: 6px 16px 0; font-size: 11.5px; min-height: 1em; }
+    .switch { appearance: none; flex: none; position: relative; width: 38px; height: 22px; min-height: 0; padding: 0; border: 0; border-radius: 11px;
+      background: var(--line); cursor: pointer; transition: background var(--motion-fast) var(--ease); }
+    .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--field);
+      box-shadow: var(--shadow-sm); transition: transform var(--motion-fast) var(--ease); }
+    .switch:checked { background: var(--validated); }
+    .switch:checked::after { transform: translateX(16px); }
+    label.row { cursor: pointer; }
     .msg:empty { display: none; }
     .msg.ok { color: var(--validated); } .msg.bad { color: var(--off-scope); }
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
@@ -50,6 +57,15 @@
     </div>
   </div>
   <p class="note" id="capture-note">Turning capture off stops recording and removes anything still waiting to be sent.</p>
+
+  <h2>Toolbar</h2>
+  <div class="group">
+    <label class="row" for="badge-count">
+      <span class="label">Show today's count on the icon</span>
+      <input type="checkbox" id="badge-count" class="switch" role="switch" />
+    </label>
+  </div>
+  <p class="note">The number of secrets stopped and details replaced today, shown on Shield's icon on chat pages.</p>
 
   <h2>Shield app on this Mac</h2>
   <div class="group">
