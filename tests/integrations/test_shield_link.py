@@ -436,3 +436,18 @@ console.log(JSON.stringify({both:g({tenant:'acme_eu',region:'uk'}),region:g({reg
                           capture_output=True, text=True, timeout=20)
     g = json.loads(done.stdout)
     assert g == {"both": ["acme_eu", None], "region": [None, "uk"], "bad": [None, None], "none": [None, None]}
+
+
+def test_workspace_slugs_coriqo_makes_are_all_accepted_and_nothing_else():
+    node = shutil.which("node")
+    code = """
+const L=require(process.argv[1]);
+const ok=['coriqo_msp_usa','acme_eu','1st_national','a'.repeat(64),'a','abc_123'];
+const bad=['a'.repeat(65),'Acme','_acme','acme-eu','acme\\n','','a b','//evil.example'];
+console.log(JSON.stringify({ok:ok.map(L.isTenantSlug),bad:bad.map(L.isTenantSlug),
+  url:new URL(L.buildAuthorizeUrl({base:'https://c.test',redirectUri:'https://x.chromiumapp.org/',challenge:'c',state:'s',tenant:'1st_national'})).searchParams.get('tenant')}))
+"""
+    done = subprocess.run([node, "-e", code, str(Path(__file__).parents[2] / "src/byoai/browser_extension/coriqo-link.js")],
+                          capture_output=True, text=True, timeout=20)
+    g = json.loads(done.stdout)
+    assert all(g["ok"]) and not any(g["bad"]) and g["url"] == "1st_national"
