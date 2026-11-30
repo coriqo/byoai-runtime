@@ -612,10 +612,10 @@ was said**. With no settings changed:
 
 **Which apps.** The proxy reads Claude (claude.ai, the Claude desktop app,
 the Anthropic API) and ChatGPT (chatgpt.com, the OpenAI Chat Completions and
-Responses APIs; off until turned on). Gemini and Copilot don't send JSON the
-proxy can read; their toggles can be turned on for the browser extension's
-input gate, which checks what you send and attach there (the proxy and the
-network layer still only record them).
+Responses APIs). Gemini and Copilot don't send JSON the proxy can read; the
+browser extension's input gate checks what you send and attach there (the
+proxy and the network layer still only record them). Every app toggle is on by
+default; turn one off in Settings to leave that app alone.
 
 All of these are keys in `policy.json`, edited from Shield's Settings tab.
 
@@ -690,8 +690,8 @@ To settle "that isn't the file I sent", run `byoai shield check-file <path>`
 `hash: match|different`, `rules reproduce: yes|no` and `seal verifies: yes|no`.
 
 **Which apps are covered?** Browser: Claude and ChatGPT are checked at input
-and on the network; Gemini and Copilot are checked at input (when turned on). Desktop proxy: Claude, ChatGPT, and (off by
-default) GitHub Copilot chat, Mistral, DeepSeek, Groq, OpenRouter, Together
+and on the network; Gemini and Copilot are checked at input. Desktop proxy: Claude, ChatGPT,
+GitHub Copilot chat, Mistral, DeepSeek, Groq, OpenRouter, Together
 the Gemini API and Azure OpenAI. Those last eight are built from public API docs
 and are untested against live traffic. Cursor, Windsurf and Perplexity are not covered.
 Hosts match exactly or on a dot boundary (`*.example.com`), so

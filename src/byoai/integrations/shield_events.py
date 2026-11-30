@@ -110,7 +110,11 @@ _PROVIDER = re.compile(r"^[a-z0-9_]{1,40}$")
 
 _MANDATE = {"allowed": ("allow", "allowed"), "flagged": ("flag", "allowed"),
             "blocked": ("block", "denied"), "pending_approval": ("pending_approval", "unknown")}
+#: Policy modes written as the verdict of a send no rule touched: nothing was enforced.
+_MODE_WORDS = ("redact", "block")
+
 _BROWSER_VERDICT = {"blocked": ("block", "blocked"), "observe": ("observe", "sent"),
+                    "redact": ("none", "sent"), "block": ("none", "sent"),
                     "warned->sent": ("warn", "sent"), "warned->cancelled": ("warn", "cancelled")}
 
 _FIXED = {  # kind -> (ai_event_type, collector)
@@ -163,10 +167,15 @@ def _lenient(verdict: Any) -> Any:
     """Fold a verdict that fails the strict emit check onto the nearest policy word.
 
     Non-strings pass through (the callers ignore them). A redact or block is never lost.
+    The bare mode names ``redact`` and ``block`` pass through too: the proxy and the
+    extension write the policy mode as the verdict of a send no rule touched, so folding
+    them would turn every clean send into a redaction or a block.
     """
     if not isinstance(verdict, str):
         return verdict
     v = verdict.strip().lower()
+    if v in _MODE_WORDS:
+        return v
     if v.startswith("redact"):
         return "redacted(1)"
     if v.startswith("block"):
@@ -177,6 +186,8 @@ def _lenient(verdict: Any) -> Any:
 def _decision(kind: str, row: Mapping[str, Any]) -> tuple[str, str]:
     """(policy_action, outcome) for one existing row."""
     verdict = _lenient(row.get("verdict"))
+    if verdict in _MODE_WORDS and row.get("redactions"):
+        verdict = "redacted(1)"  # a mode word beside real redactions: the redaction stands
     if isinstance(verdict, str):
         verdict = verdict.replace("\u2192", "->")
     if kind == "browser.chat.request":

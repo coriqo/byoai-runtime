@@ -32,6 +32,7 @@ from __future__ import annotations
 # BYOAI_SHIELD_PORT and enter the same port in the extension popup.
 import base64
 import contextlib as _contextlib
+import copy
 import hashlib
 import json
 import os as _os
@@ -1108,6 +1109,9 @@ class SealChain:
             return self._stamp(payload)
 
     def _stamp(self, payload: dict) -> str:
+        # The entry keeps its own copy: a caller that later edits the dict it passed
+        # (a reply naming the model, say) must not rewrite what was already sealed.
+        payload = copy.deepcopy(payload)
         leaf = self._leaf(payload)
         if leaf in self._leaf_set:            # already sealed: replay adds nothing
             return leaf.hex()[:16]
@@ -1334,11 +1338,13 @@ def default_policy() -> dict:
     return {
         "policy_version": POLICY_VERSION,
         "mode": "redact",
-        "apps": {"claude": True, "chatgpt": False, "gemini": False,
-                 "copilot": False, "github_copilot": False, "mistral": False,
-                 "deepseek": False, "groq": False, "openrouter": False,
-                 "together": False, "gemini_api": False,
-                 "azure_openai": False},
+        # Every app Shield knows is checked by default: an app left off is AI use
+        # nobody sees. A policy file keeps whatever toggles it already holds.
+        "apps": {"claude": True, "chatgpt": True, "gemini": True,
+                 "copilot": True, "github_copilot": True, "mistral": True,
+                 "deepseek": True, "groq": True, "openrouter": True,
+                 "together": True, "gemini_api": True,
+                 "azure_openai": True},
         "keep_text": False,
         "retention_days": 30,
         "notice": True,
@@ -1504,7 +1510,8 @@ def _validate_managed_policy(policy: dict) -> None:
 
 
 def apply_managed_envelope(envelope: object, *, tenant_slug: str | None, device_id: str,
-                           public_key: str | None, path: Path | None = None) -> dict:
+                           public_key: str | None, path: Path | None = None,
+                           enrolled_device_id: str | None = None) -> dict:
     """Verify a signed policy envelope from Coriqo and, if valid, store it as
     this device's managed policy. Never raises — every refusal reason comes
     back as ``{"ok": False, "error": ...}``, and on refusal the previously
@@ -1516,7 +1523,9 @@ def apply_managed_envelope(envelope: object, *, tenant_slug: str | None, device_
     pinned — an envelope signed with any other ``key_id`` is refused before
     this function is even called, since the caller wouldn't have a
     ``public_key`` to hand it); ``tenant_slug`` matches this device's own
-    tenant; ``device_id`` is null (tenant default) or this device's own;
+    tenant; ``device_id`` is null (tenant default) or this device's own (its
+    key-derived id, or ``enrolled_device_id``, the id Coriqo assigned this device at
+    enrolment and names in the policies it signs);
     ``version`` is a newer integer than whatever is currently stored
     (rollback refused); and, if ``policy`` isn't null, that it passes the same
     validation a local Settings edit would.
@@ -1555,7 +1564,8 @@ def apply_managed_envelope(envelope: object, *, tenant_slug: str | None, device_
     if doc.get("tenant_slug") != tenant_slug:
         return {"ok": False, "error": "policy for a different tenant"}
     doc_device = doc.get("device_id")
-    if doc_device is not None and doc_device != device_id:
+    own_ids = {i for i in (device_id, enrolled_device_id) if isinstance(i, str) and i}
+    if doc_device is not None and not (isinstance(doc_device, str) and doc_device in own_ids):
         return {"ok": False, "error": "policy for a different device"}
     new_version = doc.get("version")
     if not isinstance(new_version, int) or isinstance(new_version, bool):
@@ -2440,7 +2450,8 @@ class Feed:
         it["call_id"] = cid
         it["_reported"] = True
         it["tool_stages"] = _tool_stages(reported=True)
-        it["_seal_payload"].update({"call_id": cid, "tool": raw_tool, "reported_by": "app"})
+        it["_seal_payload"] = {**it["_seal_payload"], "call_id": cid, "tool": raw_tool,
+                               "reported_by": "app"}
         it["seal"] = self.seals.stamp(it["_seal_payload"])
 
     def _absorb_file(self, r: dict, source: str, date: str, ts: str) -> None:
@@ -2609,7 +2620,7 @@ class Feed:
             seen = model_view(r.get("provider") or it["model"]["provider"], r.get("model"))
             if seen["identification"] == "observed" and it["model"]["identification"] != "observed":
                 it["model"] = seen
-                it["_seal_payload"]["model"] = seen
+                it["_seal_payload"] = {**it["_seal_payload"], "model": seen}
                 it["seal"] = self.seals.stamp(it["_seal_payload"])
             if flags:
                 seen = {f["rule"] for f in it["flags"]}
@@ -3085,9 +3096,26 @@ def clean_browser_row(row: object) -> dict | None:
     return out
 
 
+def shared_key_dir_problem(key_dir: Path) -> str | None:
+    """Why Shield must not sign with the key in ``key_dir``, or ``None``.
+
+    The agent recorder (``coriqo-mcp``) keeps its ledger next to its key. A key
+    folder holding one is the recorder's: Shield signing with it puts one device
+    id on two chains, and Coriqo reads every checkpoint from either as a conflict."""
+    if (Path(key_dir) / "ledger.db").exists():
+        return (f"{key_dir} holds the agent recorder's key and ledger. Shield and the "
+                "recorder each need their own key folder: one device id on two records "
+                "reads as a conflict in Coriqo. Point Shield at its own folder "
+                "(the default is ~/.byoai/shield/keys).")
+    return None
+
+
 def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
           feed: Feed | None = None) -> None:
     """Run the capture shield (API + static UI) until interrupted."""
+    problem = shared_key_dir_problem(cfg.key_dir)
+    if problem:
+        raise SystemExit(f"byoai-shield: {problem}")
     feed = feed or Feed(cfg)
     if cfg.policy_path and cfg.policy_path.exists():
         try:

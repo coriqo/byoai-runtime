@@ -377,3 +377,17 @@ def test_enroll_cli_accepts_and_reports_a_tenant(tmp_path, capsys):
     assert rc == 0
     assert "acme_bank" in capsys.readouterr().out
     assert load_enrollment_state(key_dir).tenant_slug == "acme_bank"
+
+
+def test_enroll_keeps_the_address_it_was_given_not_the_advertised_one(tmp_path):
+    # E2E bug: the server's advertised URL (another stack, or plain http) replaced
+    # the address the caller enrolled against, and every later send went there.
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(201, json={"device_id": "dev_XYZ",
+                                         "coriqo_base_url": "http://elsewhere.example"})
+
+    state = enroll(coriqo_base_url="https://coriqo.example.com/", token="cik_live_abc123",
+                   key_dir=tmp_path / "device",
+                   http_client=httpx.Client(transport=_mock_transport(handler)))
+    assert state.coriqo_base_url == "https://coriqo.example.com"
+    assert load_enrollment_state(tmp_path / "device").coriqo_base_url == "https://coriqo.example.com"

@@ -119,6 +119,22 @@ def test_browser_request_verdicts(verdict, action, outcome):
     _check([e])
 
 
+@pytest.mark.parametrize("kind", ["browser.chat.request", "desktop.chat.request"])
+@pytest.mark.parametrize("mode", ["redact", "block"])
+def test_mode_word_on_a_clean_send_is_not_an_enforcement(kind, mode):
+    # The proxy and the extension write the policy mode as the verdict of a send no
+    # rule touched. A clean chat in redact or block mode is not a redaction or a block.
+    e = adapt_row({"kind": kind, "verdict": mode, "redactions": []})[0]
+    assert (e["policy_action"], e["outcome"]) == ("none", "sent")
+    _check([e])
+
+
+def test_mode_word_beside_real_redactions_still_counts():
+    e = adapt_row({"kind": "desktop.chat.request", "verdict": "redact",
+                   "redactions": ["emails"]})[0]
+    assert (e["policy_action"], e["outcome"]) == ("redact", "sent_redacted")
+
+
 def test_desktop_warn_outcome_depends_on_redactions():
     warn = {"kind": "desktop.chat.request", "action": "warn", "verdict": "observe"}
     a = adapt_row({**warn, "redactions": ["email"], "verdict": "redacted(1)"})[0]

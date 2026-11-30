@@ -1962,3 +1962,18 @@ def test_receipt_endpoint_returns_the_receipt_body(tmp_path):
     assert rc["merkle"]["checkpoint"]["sig"].startswith("ed25519:")
     code, _, body = _get(base + "/api/receipt/not-a-seal")
     assert code == 404 and json.loads(body) == {"error": "unknown seal"}
+
+
+def test_shield_refuses_the_recorders_key_folder(tmp_path):
+    # E2E bug: Shield and coriqo-mcp sharing one key folder put one device id on two
+    # chains, and Coriqo marked both checkpoints as conflicts.
+    from byoai.integrations.shield import serve, shared_key_dir_problem
+    keys = tmp_path / "recorder"
+    keys.mkdir()
+    assert shared_key_dir_problem(keys) is None
+    (keys / "ledger.db").write_bytes(b"")
+    cfg = ShieldConfig(ledger=tmp_path / "c.jsonl", seal_path=tmp_path / "s.json",
+                       key_dir=keys, policy_path=tmp_path / "p.json")
+    with pytest.raises(SystemExit, match="own key folder"):
+        serve(cfg, "127.0.0.1", 0)
+    assert not list(keys.glob("*.pem")) and not (tmp_path / "s.json").exists()
