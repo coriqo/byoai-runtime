@@ -219,6 +219,26 @@
     return today.checked ? `${head} Today: ${plural(today.checked, 'message', 'messages')} checked.` : head
   }
 
+  // The newest log entry for one app, or null. Used for "your last message here".
+  function lastFor(log, app, now) {
+    const entries = cleanLog(log, now).entries
+    for (let i = entries.length - 1; i >= 0; i--) if (entries[i].app === app) return entries[i]
+    return null
+  }
+
+  // What happened to one logged message, in plain words. Rule names only, never text.
+  function outcomeLine(entry) {
+    if (!entry) return ''
+    const shown = entry.rules.slice(0, 3).map((r) => r.rule.replace(/_/g, ' '))
+    const extra = entry.rules.length - shown.length
+    const names = extra > 0 ? shown.join(', ') : list(shown)
+    const more = extra > 0 ? ` and ${extra} more` : ''
+    if (entry.outcome === 'stopped') return names ? `stopped before sending: ${names}${more}.` : 'stopped before sending.'
+    if (entry.outcome === 'replaced') return names ? `${names}${more} replaced before sending.` : 'personal details replaced before sending.'
+    if (entry.outcome === 'warned') return names ? `you were warned about ${names}${more}.` : 'you were warned before sending.'
+    return 'checked, nothing to change.'
+  }
+
   /*
    * Is a desktop Shield expected on this computer? Yes when one was paired (a
    * pinned key), when someone saved their own address for it, or when an
@@ -242,7 +262,7 @@
   }
 
   const api = { shieldExpected, standaloneState, KEY, KEEP_DAYS, APP_OF_HOST, APP_NAMES, dayKey, factsOf, prune, add, summarize, weekLine,
-    series, byApp, topRules, LOG_KEY, LOG_MAX, logEntry, cleanLog, appendLog }
+    series, byApp, topRules, LOG_KEY, LOG_MAX, logEntry, cleanLog, appendLog, lastFor, outcomeLine }
   globalThis.ShieldStats = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })()

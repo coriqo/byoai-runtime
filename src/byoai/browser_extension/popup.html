@@ -46,7 +46,7 @@
     a { color: var(--azure-soft); text-underline-offset: 2px; }
 
     .promise { margin: var(--space-lg) 0 0; padding-top: var(--space-md); border-top: 1px solid var(--line); font-size: var(--text-xs); color: var(--ink-soft); text-wrap: pretty; }
-    .promise a { display: inline-block; margin-top: var(--space-xs); }
+    .promise a { white-space: nowrap; }
 
     details { margin-top: var(--space-md); font-size: var(--text-xs); border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper-2); }
     summary { cursor: pointer; color: var(--ink); font-weight: var(--weight-medium); min-height: var(--target-min); padding: var(--space-sm) var(--space-md); list-style: none;
@@ -73,6 +73,56 @@
       background: var(--field); font: var(--text-xs) var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; }
     .mono { font: var(--text-xs)/1.45 var(--font-mono); word-break: break-all; margin: 0 0 var(--space-sm); padding: var(--space-sm);
       border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--field); user-select: all; }
+    button.link { flex: none; min-height: var(--target-min); padding: 0 var(--space-sm); border: 0; background: none; cursor: pointer;
+      color: var(--azure-soft); font: inherit; font-weight: var(--weight-semibold); }
+    button.link:hover { text-decoration: underline; text-underline-offset: 2px; }
+    button.link:disabled { color: var(--ink-soft); cursor: default; text-decoration: none; }
+
+    /* Apple-style layer: system type, soft materials, inset grouped list, 44pt-feel rows. */
+    body { width: 340px; padding: 16px; font-size: 13px; letter-spacing: -.003em; }
+    .brand { font-size: 13px; font-weight: 600; }
+    .status { margin: 14px 0 10px; padding: 14px; border: 0; border-radius: 14px; box-shadow: none;
+      background: var(--field); outline: .5px solid var(--line); }
+    .status .icon { width: 36px; height: 36px; border-radius: 10px; }
+    .status h1 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+    .status p { font-size: 12px; }
+    .tab { margin: 0 4px 14px; font-size: 12px; line-height: 1.45; }
+    .primary { min-height: 36px; border-radius: 10px; font-size: 13px; letter-spacing: -.005em;
+      transition: background var(--motion-fast) var(--ease), transform 120ms var(--ease); }
+    .primary:active, .row-btn:active { transform: scale(.985); }
+    .group { margin-top: 12px; border-radius: 12px; overflow: hidden; background: var(--field); outline: .5px solid var(--line); }
+    .row-btn { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 12px;
+      border: 0; background: none; color: var(--ink); font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+      transition: background var(--motion-fast) var(--ease); }
+    button.row-btn:hover { background: var(--paper-2); }
+    .row-btn + .row-btn::before { content: ""; position: absolute; top: 0; left: 46px; right: 0; border-top: .5px solid var(--line); }
+    .row-btn.account { cursor: default; }
+    .glyph { flex: none; width: 24px; height: 24px; display: grid; place-items: center; border-radius: 7px;
+      background: var(--action); color: var(--on-action); }
+    .account .glyph, .gear { background: var(--ink-soft); }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin: 0 0 12px; }
+    .stats > div { padding: 10px 8px 8px; border-radius: 12px; background: var(--field); outline: .5px solid var(--line); text-align: center; }
+    .stats b { display: block; font-size: 20px; font-weight: 600; letter-spacing: -.02em; line-height: 1.1; font-variant-numeric: tabular-nums; }
+    .stats span { display: block; margin-top: 2px; font-size: 10.5px; white-space: nowrap; color: var(--ink-soft); line-height: 1.25; }
+    .stats .hit b { color: var(--validated); }
+    .stats-cap { grid-column: 1 / -1; margin: 0 4px; font-size: 10.5px; color: var(--ink-soft); }
+    .footer { margin: 10px 4px 0; font-size: 11px; }
+    .footer a { color: var(--ink-soft); }
+    .glyph svg { width: 14px; height: 14px; }
+    .label { flex: 1; min-width: 0; font-weight: 500; }
+    .sub { display: block; margin-top: 1px; color: var(--ink-soft); font-size: 11px; font-weight: 400; line-height: 1.35; }
+    .sub:empty { display: none; }
+    .chev { flex: none; width: 7px; height: 7px; border-right: 1.6px solid var(--ink-soft); border-top: 1.6px solid var(--ink-soft);
+      transform: rotate(45deg); opacity: .7; }
+    button.link { font-size: 13px; border-radius: 8px; }
+    .promise { margin: 14px 4px 0; padding: 0; border: 0; font-size: 11px; line-height: 1.45; }
+    details { margin-top: 12px; border: 0; border-radius: 12px; background: var(--field); outline: .5px solid var(--line); font-size: 12px; }
+    summary { min-height: 40px; padding: 8px 12px; color: var(--ink-soft); }
+    .help { font-size: 11.5px; }
+    #share-row, #share-line, #desktop-line, #help, #gate-line { margin-left: 4px; margin-right: 4px; }
+    .group + * , #help { margin-top: 10px; }
+    @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } .primary:active, .row-btn:active { transform: none; } }
+    @media (prefers-contrast: more) { .status, .group, details { outline-width: 1px; } .sub, .help, .tab { color: var(--ink); } }
 </style>
 </head>
 <body>
@@ -90,16 +140,34 @@
     </div>
   </div>
 
+  <div class="stats" id="stats" hidden aria-label="What Shield did in the last 7 days">
+    <div><b id="stat-secrets">0</b><span>secrets stopped</span></div>
+    <div><b id="stat-personal">0</b><span>details replaced</span></div>
+    <div><b id="stat-checked">0</b><span>messages checked</span></div>
+    <p class="stats-cap">Last 7 days</p>
+  </div>
   <p class="tab" id="tab"></p>
   <p class="help" id="gate-line" hidden></p>
   <div id="extra-sites" hidden></div>
   <button class="small" id="trust" hidden>I reinstalled Shield. Trust this one.</button>
 
   <button class="small" id="accept" hidden>I reset it on purpose. Accept the current record.</button>
-  <button class="primary" id="open-shield">Open Shield</button>
-  <button class="small wide" id="open-dashboard">See all activity</button>
-  <button class="small wide" id="connect-coriqo">Connect to Coriqo</button>
-  <p class="help" id="coriqo-line"></p>
+  <button class="primary" id="open-shield">Open the Shield app</button>
+  <div class="group" role="group" aria-label="More">
+    <button class="row-btn" id="open-dashboard">
+      <span class="glyph" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M4 5h12M4 10h12M4 15h8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg></span>
+      <span class="label">Message log</span><span class="chev" aria-hidden="true"></span>
+    </button>
+    <div class="row-btn account">
+      <span class="glyph" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="10" cy="7" r="3.2" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M3.8 16.5c1.2-2.7 3.4-4 6.2-4s5 1.3 6.2 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg></span>
+      <span class="label">Coriqo account<span class="sub" id="coriqo-line"></span></span>
+      <button class="link" id="connect-coriqo">Connect</button>
+    </div>
+    <button class="row-btn" id="open-settings">
+      <span class="glyph gear" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="2.6" stroke="currentColor" stroke-width="1.8" fill="none"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></span>
+      <span class="label">Settings</span><span class="chev" aria-hidden="true"></span>
+    </button>
+  </div>
   <label class="help" id="share-row" hidden><input type="checkbox" id="share-counts" />
     Share daily counts with <b id="share-ws"></b>: how many messages were checked, blocked or masked, per app. Never your messages.</label>
   <p class="help" id="share-line" hidden></p>
@@ -107,53 +175,18 @@
   <p class="help" id="help" hidden>Start it with <code>byoai-shield</code>. To have it start every time you log in, run <code>byoai-shield --install-login-item</code>.</p>
 
   <p class="promise">
-    Shield records that you sent a message: which app, when, and how long. Your words are checked in the page. By default they are not stored or sent.
-    <a id="open-privacy" href="#">Read exactly what is recorded</a>
+    Shield logs which app you used, when, and the message length. Your words are checked on this page and, by default, they are not stored or sent.
+    <a id="open-privacy" href="#">What's recorded</a>
   </p>
 
-  <details>
-    <summary>Details</summary>
-    <div class="body">
-      <p class="field-label">Shield address on this Mac</p>
-      <div class="row">
-        <code class="addr" id="addr"></code>
-        <button class="small" id="copy-addr">Copy</button>
-      </div>
-      <p class="help">Set by Shield. You only change it if you started Shield on a different port.
-        <a id="change-addr" href="#">Change address</a></p>
-      <div id="change-box" hidden>
-        <div class="row">
-          <input type="text" id="endpoint" spellcheck="false" aria-label="Shield address" />
-          <button class="small" id="save">Save</button>
-        </div>
-        <p class="msg" id="msg"></p>
-      </div>
-
-      <p class="field-label">This install's id</p>
-      <p class="mono" id="ext-id"></p>
-      <button class="small" id="copy-id">Copy id</button>
-      <p class="help">To accept records only from this install, start Shield with <code>BYOAI_SHIELD_EXTENSION_IDS=&lt;id&gt;</code>.</p>
-      <p class="help">Shield lists this install as <code id="ext-origin"></code>. Compare it with what <code>byoai-shield approve-browser</code> shows before approving.</p>
-
-      <div id="consent-box" hidden>
-        <p class="field-label">Capture</p>
-        <button class="small" id="turn-off">Turn capture off</button>
-        <p class="help">Stops recording and removes anything still waiting to be sent.</p>
-      </div>
-
-      <p class="field-label">Something wrong?</p>
-      <button class="small" id="copy-diag">Copy details for a bug report</button>
-      <p class="help">Copies the version, the state above and when each app was last noted. It never includes anything you wrote.</p>
-      <button class="small" id="copy-page">Copy page check</button>
-      <p class="help">Open the chat page first. Copies which message box and send button Shield found on it (tag, role and label only). It never includes anything you wrote.</p>
-    </div>
-  </details>
+  <p class="footer"><a id="report" href="#">Report a problem with this page</a></p>
   <script src="coriqo-link.js"></script>
   <script src="consent.js"></script>
   <script src="extra-sites.js"></script>
   <script src="shield-optional.js"></script>
   <script src="managed-settings.js"></script>
   <script src="shield-stats.js"></script>
+  <script src="shield-common.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

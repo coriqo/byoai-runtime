@@ -1,0 +1,61 @@
+/**
+ * Settings: the rarely-changed controls that used to sit in the popup's
+ * Details section. Capture on/off, the Shield address, and this install's id.
+ */
+const el = (id) => document.getElementById(id)
+const { FALLBACK_ENDPOINT, baseOf, withTimeout, send } = globalThis.ShieldCommon
+const host = (endpoint) => { try { return new URL(endpoint).host } catch { return endpoint } }
+const flash = (button, text, ms = 1200) => {
+  const label = button.textContent
+  button.textContent = text
+  setTimeout(() => { button.textContent = label }, ms)
+}
+
+async function renderCapture() {
+  const asked = await withTimeout(send({ type: 'agent.getConsent' }), 3000).catch(() => null)
+  const on = asked ? !!asked.granted
+    : (await chrome.storage.local.get('consent')).consent?.version === globalThis.SHIELD_CONSENT_VERSION
+  el('capture-state').textContent = on ? 'Capture is on' : 'Capture is off'
+  el('turn-off').hidden = !on
+  el('turn-on').hidden = on
+  el('capture-note').textContent = on
+    ? 'Turning capture off stops recording and removes anything still waiting to be sent.'
+    : 'Shield is not recording anything from this browser.'
+  return on
+}
+
+async function renderEndpoint() {
+  const r = await withTimeout(send({ type: 'agent.getEndpoint' }), 1500).catch(() => null)
+  const endpoint = r?.endpoint || FALLBACK_ENDPOINT
+  el('addr').textContent = host(endpoint)
+  el('addr').title = baseOf(endpoint)
+  el('endpoint').value = endpoint
+  if (r?.managed) { // an administrator who set the port owns it
+    el('addr-note').textContent = `Set by ${r.managedBy || 'your administrator'}.`
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  el('version').textContent = `v${chrome.runtime.getManifest?.().version ?? ''}`
+  el('ext-id').textContent = chrome.runtime.id
+  try { el('ext-origin').textContent = new URL(chrome.runtime.getURL('')).origin } catch { /* not shown */ }
+  renderCapture()
+  renderEndpoint()
+
+  el('turn-off').addEventListener('click', async () => {
+    const done = await withTimeout(send({ type: 'agent.setConsent', granted: false }), 5000).catch(() => null)
+    const stillOn = await renderCapture() // shows the real state, even if the reply was slow
+    if (stillOn && !(done && !done.error)) flash(el('turn-off'), 'Could not turn off, try again', 2500)
+  })
+  el('turn-on').addEventListener('click', () => { location.href = chrome.runtime.getURL('welcome.html') })
+  el('change-addr').addEventListener('click', () => { el('change-box').hidden = false; el('endpoint').focus() })
+  el('copy-addr').addEventListener('click', () => { navigator.clipboard.writeText(el('addr').title); flash(el('copy-addr'), 'Copied') })
+  el('copy-id').addEventListener('click', () => { navigator.clipboard.writeText(chrome.runtime.id); flash(el('copy-id'), 'Copied') })
+  el('save').addEventListener('click', async () => {
+    const msg = el('msg')
+    const r = await send({ type: 'agent.setEndpoint', endpoint: el('endpoint').value.trim() })
+    msg.className = `msg ${r && r.ok ? 'ok' : 'bad'}`
+    msg.textContent = r && r.ok ? 'Saved.' : (r?.error || 'That is not a Shield address on this Mac.')
+    if (r && r.ok) renderEndpoint()
+  })
+})
