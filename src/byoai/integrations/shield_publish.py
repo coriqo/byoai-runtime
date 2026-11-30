@@ -442,7 +442,7 @@ class Publisher:
         self._seen_cap = max(SYNC_SEEN_CAP, 4 * len(items))
         seen = set(s.sync_seen)
         queued = {e["event_id"] for e in s.sync_outbox}
-        device_id = self.seals._key.device_id
+        device_id = self._sync_device_id()
         changed = False
         old_ids: list[str] = []
         for item in reversed(items):  # the feed is newest first
@@ -498,6 +498,27 @@ class Publisher:
             s = self.state  # send() replaces the state object
             if s.outbox is not None or self.has_new():
                 return False
+        # Events queued under this device's key-derived id (before this fix) were
+        # never accepted: Coriqo refuses any event whose device_id is not the
+        # enrolled one. Re-address only those. An event naming any other id was
+        # queued under an earlier enrolment, maybe another workspace: it is
+        # dropped (and shown as a gap), never handed to this one.
+        device_id = self._sync_device_id()
+        key_id = self.seals._key.device_id
+        outbox_now = s.sync_outbox or []
+        moved = [e for e in outbox_now if e.get("device_id") == key_id != device_id]
+        foreign = [e for e in outbox_now if e.get("device_id") not in (device_id, key_id)]
+        if moved or foreign:
+            for e in moved:
+                e["device_id"] = device_id
+            self._drop_events(foreign)
+            # Unfreeze the in-flight batch only if it held one of these: Coriqo
+            # refused it whole, so it was never counted. A batch of correctly
+            # addressed events stays frozen and is resent byte for byte.
+            touched = {e["event_id"] for e in [*moved, *foreign]}
+            if s.sync_inflight and touched & set(s.sync_inflight.get("ids") or []):
+                s.sync_inflight = None
+            self._save()
         # Resend exactly what is in flight; otherwise freeze the next batch
         # before sending it, so a lost reply can be retried byte for byte.
         flight = s.sync_inflight
@@ -517,7 +538,7 @@ class Publisher:
             self._save()
         batch_id = flight["batch_id"]
         body: dict = {
-            "device_id": self.seals._key.device_id,
+            "device_id": device_id,
             "sent_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
             "level": level,
             "policy_version": self._managed_policy_version(),
@@ -551,6 +572,16 @@ class Publisher:
         s.sync_last_sent_at = now
         self._save()
         return True
+
+    def _sync_device_id(self) -> str:
+        """The id activity events carry: the one Coriqo assigned at enrolment.
+
+        Coriqo finds the device by the signing key, then requires the batch and
+        every event in it to name that enrolled id, so the key-derived id the
+        seal chain uses would be refused. Before enrolment nothing is sent, and
+        the key id stands in."""
+        e = self.enrolment()
+        return e.device_id if e is not None and e.device_id else self.seals._key.device_id
 
     def _mark_seen(self, ids) -> None:
         """Remember event ids so the feed never rebuilds them. The list is
@@ -713,7 +744,7 @@ class Publisher:
             result = apply_managed_envelope(
                 envelope, tenant_slug=enrollment.tenant_slug,
                 device_id=self.seals._key.device_id, public_key=public_key,
-                path=self._policy_key_path())
+                path=self._policy_key_path(), enrolled_device_id=enrollment.device_id)
             self.state.policy_last_error = result.get("error")
             self._save()
 

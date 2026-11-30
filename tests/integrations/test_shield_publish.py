@@ -615,9 +615,9 @@ def test_protecting_when_the_proxy_runs_and_redacts(tmp_path):
 
 
 def test_not_protecting_names_each_reason(tmp_path):
-    from byoai.integrations.shield import protection_state
+    from byoai.integrations.shield import default_policy, protection_state
     cfg = _protection_cfg(tmp_path, {"mode": "observe",
-                                     "apps": {"claude": False, "chatgpt": False}})
+                                     "apps": dict.fromkeys(default_policy()["apps"], False)})
     got = protection_state(cfg, system_proxy=lambda: (True, 8080))
     assert got["protecting"] is False and got["mode"] == "observe"
     assert got["reasons"] == ["capture_stopped", "policy_monitor_only", "no_apps_enabled"]
@@ -1287,3 +1287,109 @@ def test_status_never_calls_an_unreadable_policy_off(sync):
     pub._policy = broken
     st = pub.status()["sync"]
     assert st["level"] is None and st["pending"] == 2 and st["failures"] == 1
+
+
+# ---- E2E bug: the device id Coriqo enrolled is not the key-derived one ------------
+
+def test_events_name_the_enrolled_device_not_the_key_id(sync):
+    # Coriqo finds the device by its key, then refuses any batch or event whose
+    # device_id is not the id it assigned at enrolment.
+    pub, coriqo, clock, policy, add = sync
+    add(2)
+    pub.tick()
+    (body,) = coriqo.events
+    assert body["device_id"] == "dev-enrolled-1" != pub.seals._key.device_id
+    assert {e["device_id"] for e in body["events"]} == {"dev-enrolled-1"}
+
+
+def test_events_queued_under_the_key_id_are_re_addressed(sync):
+    pub, coriqo, clock, policy, add = sync
+    add(2)
+    pub._collect(policy)
+    for e in pub.state.sync_outbox:          # as queued before the fix
+        e["device_id"] = pub.seals._key.device_id
+    pub.state.sync_inflight = {"ids": [e["event_id"] for e in pub.state.sync_outbox],
+                               "gap": None, "level": "events", "batch_id": "old"}
+    pub.tick()
+    (body,) = coriqo.events
+    assert {e["device_id"] for e in body["events"]} == {"dev-enrolled-1"}
+    assert body["batch_id"] != "old"
+
+
+@pytest.mark.parametrize(("doc_device", "ok"), [
+    ("dev-enrolled-1", True),      # the id Coriqo assigned this device
+    (None, True),                  # the tenant default
+    ("dev-enrolled-2", False),     # another device's policy
+    ("", False),
+])
+def test_device_policy_is_bound_to_the_enrolled_id(setup, tmp_path, doc_device, ok):
+    seals, coriqo, clock, pub, cfg = setup
+    key = _server_key()
+    coriqo.enrol_policy_key = {"key_id": "coriqo-v1", "public_key": _pub_hex(key)}
+    pub.managed_policy_path = tmp_path / "managed.json"
+    _enrol(cfg, coriqo)
+    coriqo.policy_changed = True
+    coriqo.policy_envelope = _policy_envelope(key, device_id=doc_device)
+    pub.poll_policy(force=True)
+    stored = load_managed_policy(pub.managed_policy_path)
+    if ok:
+        assert stored["envelope"]["document"]["version"] == 1
+        assert pub.policy_status()["error"] is None
+    else:
+        assert stored is None
+        assert pub.policy_status()["error"] == "policy for a different device"
+
+
+def test_the_key_id_still_binds_a_policy(setup, tmp_path):
+    seals, coriqo, clock, pub, cfg = setup
+    key = _server_key()
+    coriqo.enrol_policy_key = {"key_id": "coriqo-v1", "public_key": _pub_hex(key)}
+    pub.managed_policy_path = tmp_path / "managed.json"
+    _enrol(cfg, coriqo)
+    coriqo.policy_changed = True
+    coriqo.policy_envelope = _policy_envelope(key, device_id=seals._key.device_id)
+    pub.poll_policy(force=True)
+    assert load_managed_policy(pub.managed_policy_path)["envelope"]["document"]["version"] == 1
+
+
+def test_events_queued_under_an_earlier_enrolment_are_dropped_not_re_addressed(sync):
+    # Review finding: an out-of-band re-enrol must not hand the old workspace's
+    # queued events to the new one.
+    pub, coriqo, clock, policy, add = sync
+    add(2)
+    pub._collect(policy)
+    for e in pub.state.sync_outbox:
+        e["device_id"] = "dev-previous-workspace"
+    pub.tick()
+    sent = [e for b in coriqo.events for e in b.get("events", [])]
+    assert all(e["device_id"] == "dev-enrolled-1" for e in sent)
+    assert not any(e["event_id"] in ("row00000", "row00001") for e in sent)
+    assert any("gap" in b for b in coriqo.events)   # shown as "no data", not silence
+
+
+@pytest.mark.parametrize("bad", [["dev-enrolled-1"], {"id": "dev-enrolled-1"}, 7])
+def test_a_non_string_device_id_is_refused_without_raising(setup, tmp_path, bad):
+    seals, coriqo, clock, pub, cfg = setup
+    key = _server_key()
+    coriqo.enrol_policy_key = {"key_id": "coriqo-v1", "public_key": _pub_hex(key)}
+    pub.managed_policy_path = tmp_path / "managed.json"
+    _enrol(cfg, coriqo)
+    coriqo.policy_changed = True
+    coriqo.policy_envelope = _policy_envelope(key, device_id=bad)
+    pub.poll_policy(force=True)
+    assert load_managed_policy(pub.managed_policy_path) is None
+    assert pub.policy_status()["error"] == "policy for a different device"
+
+
+def test_a_correctly_addressed_batch_in_flight_stays_frozen(sync):
+    # Review finding: dropping a stray event must not re-freeze a batch Coriqo
+    # may already have counted under its batch_id.
+    pub, coriqo, clock, policy, add = sync
+    add(2)
+    pub._collect(policy)
+    ids = [e["event_id"] for e in pub.state.sync_outbox]
+    pub.state.sync_inflight = {"ids": ids[:1], "gap": None, "level": "events",
+                               "batch_id": "frozen"}
+    pub.state.sync_outbox[1]["device_id"] = "dev-previous-workspace"
+    pub.tick()
+    assert coriqo.events[0]["batch_id"] == "frozen"

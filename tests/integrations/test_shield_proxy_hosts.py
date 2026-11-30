@@ -66,9 +66,9 @@ def test_lookalike_host_is_never_inspected_even_when_the_app_is_on(proxy):
     assert "a@x.co" in flow.request.get_text() and not proxy.ledger.exists()
 
 
-def test_every_covered_app_has_a_host_entry_and_new_ones_are_off_by_default():
+def test_every_covered_app_has_a_host_entry_and_every_app_is_on_by_default():
     assert {e["app"] for e in HOSTS if e["app"] in COVERED_APPS} == set(COVERED_APPS)
-    assert all(not default_policy()["apps"][a] for a in NEW_APPS)
+    assert all(default_policy()["apps"][a] for a in [*NEW_APPS, *COVERED_APPS])
     assert all(e["verified"] is False for e in HOSTS if e["app"] in NEW_APPS)
 
 
@@ -77,10 +77,12 @@ def test_fixture_is_redacted_for_each_new_app(proxy, app):
     fx = json.loads((FIXTURES / f"{app}.json").read_text())
     assert app_for_host(fx["host"]) == app
     body = json.dumps(fx["body"])
+    _enable(proxy, apps={app: False})
     off = _Flow(fx["host"], fx["path"], body)
-    proxy.request(off)                       # default policy: app is off
+    proxy.request(off)                       # turned off: left alone
     assert off.request.get_text() == body and not proxy.ledger.exists()
-    _enable(proxy, apps={app: True})
+    proxy.policy_path.unlink()               # back to the default policy: on
+    proxy._policy = None
     flow = _Flow(fx["host"], fx["path"], body)
     proxy.request(flow)
     sent = flow.request.get_text()

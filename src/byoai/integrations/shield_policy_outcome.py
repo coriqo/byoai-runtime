@@ -35,8 +35,10 @@ APPROVAL_FILE = "app_approval.json"
 _MAX_BYTES = 200_000
 _ENTRY = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,100}$")
 
-#: Enforcement words a feed row's ``verdict`` can carry. ``observe`` is not one of them.
-_ENFORCED = re.compile(r"^(blocked|block|redact|redacted\(\d+\)|warned(?:->|\u2192).*)$")
+#: Enforcement words a feed row's ``verdict`` can carry. The bare mode names ``observe``,
+#: ``redact`` and ``block`` are not among them: the proxy and the extension write the
+#: policy mode as the verdict of a send no rule touched, so they mean "nothing fired".
+_ENFORCED = re.compile(r"^(blocked|redacted\(\d+\)|warned(?:->|\u2192).*)$")
 
 
 #: What a discover item's app name and a report's timestamp must look like to be shown.

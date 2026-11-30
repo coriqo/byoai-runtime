@@ -128,7 +128,10 @@ def enroll(
         policy_key = None
     state = EnrollmentState(
         device_id=device_id,
-        coriqo_base_url=body.get("coriqo_base_url") or coriqo_base_url,
+        # The address the caller enrolled against, never the one the server
+        # advertises: an advertised URL can name another stack, or plain http
+        # where the caller insisted on https, and everything signed goes there.
+        coriqo_base_url=coriqo_base_url.rstrip("/"),
         enrolled_at=now_ts_device(),
         tenant_slug=body.get("tenant_slug") or tenant_slug or None,
         policy_key=policy_key,

@@ -134,6 +134,15 @@ def test_blocked_secret_is_violation(tmp_path):
     assert it["outcome"] == "violation" and "enforced_rule_fired" in it["outcome_reasons"]
 
 
+def test_clean_send_in_redact_or_block_mode_is_no_violation(tmp_path):
+    # E2E bug: a benign chat in redact mode carries verdict "redact" and read as a violation.
+    feed = make_feed(tmp_path, [desk(verdict="redact"), brow(verdict="block")])
+    assert [o for _, o, _ in outcomes(feed)] == ["no_violation_observed"] * 2
+    apps = build_apps([desk(verdict="redact"), brow(verdict="block")])["apps"]
+    assert apps[0]["policy"]["outcome"] == "no_violation_observed"
+    assert apps[0]["policy"]["enforced_events"] == 0
+
+
 def test_redacted_secret_is_violation(tmp_path):
     it = one(make_feed(tmp_path, [desk(verdict="redacted(2)", flags=["secret:aws_key"])]))
     assert it["outcome"] == "violation"

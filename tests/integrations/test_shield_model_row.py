@@ -150,3 +150,20 @@ def test_a_name_cannot_carry_a_sentence_after_a_family_prefix():
                        ("anthropic", "claude-sonnet-4-5"), ("anthropic", "claude-3-5-haiku-20241022"),
                        ("google", "gemini-2.0-flash-001")):
         assert model_view(prov, name)["model_id"] == name, name
+
+
+def test_model_from_the_reply_does_not_break_the_seal_chain(tmp_path):
+    # E2E bug: Gemini names the model only in the reply. The reply merge edited the
+    # request's sealed payload in place, so /api/verify reported a hash mismatch.
+    rows = []
+    for t in ("10:00:00", "10:01:00"):
+        rows += [{"wall_clock": f"2026-11-29 {t}", "kind": "desktop.chat.request",
+                  "app": "gemini", "target": "generativelanguage.googleapis.com",
+                  "provider": "google", "chars": 3, "flags": [], "verdict": "observe"},
+                 {"wall_clock": f"2026-11-29 {t}", "kind": "desktop.chat.response",
+                  "app": "gemini", "target": "generativelanguage.googleapis.com",
+                  "provider": "google", "model": "gemini-2.5-flash", "chars": 9}]
+    feed = _feed(tmp_path, rows)
+    assert all(it["model"]["model_id"] == "gemini-2.5-flash" for it in feed.items)
+    v = feed.seals.verify_chain()
+    assert v["tamper_evident"] is True and "reason" not in v

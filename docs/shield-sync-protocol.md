@@ -42,6 +42,11 @@ with `x-coriqo-device` and `x-coriqo-signature`.
 }
 ```
 
+- `device_id`, in the body and in every event, is the id Coriqo returned at
+  enrolment (`enrollment.json`), not the key-derived id the seal chain and
+  `x-coriqo-device` carry. Coriqo finds the device by its signing key and
+  refuses a batch that names any other id. Events queued under another id
+  before an upgrade are re-addressed before they are sent.
 - `level` must equal the level Coriqo has assigned to the device. If not:
   `409 {"error": "level_mismatch", "assigned": "daily"}` and the device
   re-fetches its policy.

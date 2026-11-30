@@ -121,12 +121,13 @@ def test_reply_text_reads_sse_and_json():
     assert reply_text(json.dumps({"content": [{"type": "text", "text": "x"}]})) == "x"
 
 
-def test_chatgpt_is_governed_once_turned_on(proxy):
+def test_chatgpt_is_governed_by_default_and_left_alone_once_turned_off(proxy):
     body = {"messages": [{"content": {"content_type": "text", "parts": [SECRET]}}]}
+    proxy.policy_path.write_text(json.dumps({"apps": {"chatgpt": False}}))
     flow = _Flow("chatgpt.com", "/backend-api/conversation", json.dumps(body))
-    proxy.request(flow)                       # off by default: untouched
+    proxy.request(flow)                       # turned off: untouched
     assert not proxy.ledger.exists()
-    proxy.policy_path.write_text(json.dumps({"apps": {"chatgpt": True}}))
+    proxy.policy_path.unlink()                # the default policy: on
     proxy._policy = None
     flow = _Flow("chatgpt.com", "/backend-api/conversation", json.dumps(body))
     proxy.request(flow)
