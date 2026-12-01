@@ -113,6 +113,10 @@ describe('gating', () => {
     expect(go({ managed: 'off' })).toBe('managed_off')
     expect(go({ choice: undefined })).toBe('off')
     expect(go({ choice: { on: false } })).toBe('off')
+    expect(go({ managed: 'on', choice: undefined })).toBe('go')
+    expect(go({ managed: 'on', choice: { on: false } })).toBe('go')
+    expect(go({ managed: 'on', permission: false })).toBe('no_permission')
+    expect(go({ managed: 'on', consent: false })).toBe('no_consent')
     expect(go({ permission: false })).toBe('no_permission')
     expect(go({ consent: false })).toBe('no_consent')
     expect(go({ shield: true })).toBe('shield')
@@ -281,8 +285,8 @@ describe('manifest and managed schema', () => {
     expect(manifest.host_permissions).not.toContain(A.ORIGIN)
     expect(manifest.permissions).not.toContain(A.ORIGIN)
   })
-  it('an administrator can force it off', () => {
-    expect(schema.properties.rekor_anchor.enum).toEqual(['off'])
+  it('an administrator can force it on or off', () => {
+    expect(schema.properties.rekor_anchor.enum).toEqual(['on', 'off'])
   })
   it('the worker loads the module after the receipts it reads', () => {
     const bg = readFileSync(path.join(EXT, 'background.js'), 'utf8')

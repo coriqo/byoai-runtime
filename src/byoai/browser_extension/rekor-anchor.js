@@ -143,7 +143,7 @@
    */
   function decide({ managed, choice, permission, consent, shield, headSeq, state, now }) {
     if (managed === 'off') return 'managed_off'
-    if (!(choice && choice.on === true)) return 'off'
+    if (managed !== 'on' && !(choice && choice.on === true)) return 'off'
     if (!permission) return 'no_permission'
     if (!consent) return 'no_consent'
     if (shield) return 'shield'

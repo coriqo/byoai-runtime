@@ -42,9 +42,13 @@ async function renderRekor() {
   if (!r || r.error) return
   if (r.managedOff) { el('rekor-section').hidden = true; return }
   el('rekor-on').checked = r.on && r.permission
+  // Turned on by the organization: the switch only asks for the permission, it cannot turn it off.
+  el('rekor-on').disabled = !!r.managedOn && r.permission
   const msg = el('rekor-msg')
   msg.className = 'msg'
   if (r.shield) msg.textContent = 'The Shield app on this computer timestamps its own records, so this browser does not.'
+  else if (r.managedOn && !r.permission) msg.textContent = 'Your organization turned this on. Switch it on to allow rekor.sigstore.dev.'
+  else if (r.managedOn) msg.textContent = r.lastAt ? `Turned on by your organization. Last timestamp ${new Date(r.lastAt).toLocaleString()}.` : 'Turned on by your organization.'
   else if (r.on && !r.permission) msg.textContent = 'Off: permission to reach rekor.sigstore.dev was not given.'
   else if (r.on && r.lastError) { msg.className = 'msg bad'; msg.textContent = 'The last try failed. It is tried again later.' }
   else if (r.on && r.lastAt) msg.textContent = `Last timestamp ${new Date(r.lastAt).toLocaleString()}.`

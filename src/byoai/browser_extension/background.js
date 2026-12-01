@@ -1154,7 +1154,8 @@ async function handleBrowserLink(msg) {
 /*
  * Rekor anchoring of the receipt chain head (rekor-anchor.js), for a browser with no Shield app: with Shield, Shield
  * anchors. Off until the person turns it on in Settings, which asks for the optional rekor.sigstore.dev permission;
- * an administrator can force it off with the managed `rekor_anchor: "off"`. The alarm is hourly; runOnce sends at
+ * an administrator can force it off with the managed `rekor_anchor: "off"`, or on with `"on"` (the setting
+ * an organization uses to make it on by default; the person then grants the permission once from Settings). The alarm is hourly; runOnce sends at
  * most once a day and only when the chain grew. Nothing here blocks or delays anything else.
  */
 const REKOR_ALARM = 'rekor-anchor'
@@ -1167,7 +1168,8 @@ async function rekorPermission() {
 async function ensureRekorAlarm() {
   try {
     const choice = (await chrome.storage.local.get(globalThis.RekorAnchor.CHOICE_KEY))[globalThis.RekorAnchor.CHOICE_KEY]
-    if (choice?.on === true && (await managedRekor()) !== 'off') chrome.alarms?.create(REKOR_ALARM, { periodInMinutes: 60 })
+    const managed = await managedRekor()
+    if (managed === 'on' || (choice?.on === true && managed !== 'off')) chrome.alarms?.create(REKOR_ALARM, { periodInMinutes: 60 })
     else chrome.alarms?.clear(REKOR_ALARM)
   } catch { /* the next start tries again */ }
 }
@@ -1209,8 +1211,10 @@ async function handleRekor(msg) {
   const A = globalThis.RekorAnchor
   const managed = await managedRekor()
   if (msg.type === 'agent.setRekorAnchor') {
-    if (managed === 'off') return { error: 'set by your administrator' }
-    await chrome.storage.local.set({ [A.CHOICE_KEY]: { on: msg.on === true } })
+    if (managed === 'off' || managed === 'on') {
+      // The switch is the administrator's; the page may still have just got the permission.
+      if (!(managed === 'on' && msg.on === true)) return { error: 'set by your administrator' }
+    } else await chrome.storage.local.set({ [A.CHOICE_KEY]: { on: msg.on === true } })
     await ensureRekorAlarm()
     if (msg.on === true) rekorTick()
   }
@@ -1218,7 +1222,8 @@ async function handleRekor(msg) {
   const state = store[A.STATE_KEY] || {}
   const anchors = Array.isArray(store[A.ANCHORS_KEY]) ? store[A.ANCHORS_KEY] : []
   return {
-    managedOff: managed === 'off', on: store[A.CHOICE_KEY]?.on === true, permission: await rekorPermission(),
+    managedOff: managed === 'off', managedOn: managed === 'on',
+    on: managed === 'on' || store[A.CHOICE_KEY]?.on === true, permission: await rekorPermission(),
     shield: !!(await chrome.storage.local.get(PIN_KEY))[PIN_KEY], anchors: anchors.length,
     lastAt: Number.isFinite(state.last_at) ? state.last_at : null, lastError: state.last_error || null,
   }

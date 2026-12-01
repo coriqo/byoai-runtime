@@ -107,7 +107,7 @@ were not rewritten after. With the Shield app present the extension never anchor
 
 **When.** Off until the person turns on *Timestamp receipts in Sigstore's public log* on the Settings page. That click
 asks for the optional host permission `https://rekor.sigstore.dev/*`; it is never asked for at install, and turning the
-switch off gives the permission back. An administrator can force it off with the managed key `rekor_anchor: "off"`
+switch off gives the permission back. An administrator can force it on with the managed key `rekor_anchor: "on"` (the person still allows the permission once in Settings, as Chrome policy cannot grant it) or off with `rekor_anchor: "off"`
 (the switch is then hidden). While on, an hourly alarm checks and anchors at most once every 24 hours, only when the
 chain's newest `seq` is higher than the last anchored one, only while capture is on, and only while no Shield app
 answers or was ever paired. A failure is retried after 1, 2, 4 ... minutes, up to 6 hours apart, and never blocks
