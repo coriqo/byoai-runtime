@@ -48,12 +48,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from byoai.integrations.shield_site_profiles import clean_site_profiles, validate_site_profiles
 from byoai.integrations.shield_extra_sites import (
     clean_extra_sites,
     removed_hosts,
     validate_extra_sites,
 )
+from byoai.integrations.shield_site_profiles import clean_site_profiles, validate_site_profiles
 from byoai.integrations.shield_sync import SYNC_LEVELS, level_words, sync_level
 from byoai.integrations.shield_work_scope import (
     clean_discovery_mode,
