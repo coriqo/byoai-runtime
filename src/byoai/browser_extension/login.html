@@ -13,7 +13,20 @@
     [hidden] { display: none !important; }
     body { margin: 0; padding: var(--space-xxl) var(--space-xl) var(--space-xxxl); background: var(--paper); color: var(--ink);
       font: var(--text-base)/1.6 var(--font-ui); -webkit-font-smoothing: antialiased; }
-    main { max-width: 440px; margin: 0 auto; }
+    main { max-width: 720px; margin: 0 auto; }
+    #step-join, #step-done { max-width: 440px; }
+    .paths { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-md); align-items: stretch; }
+    @media (max-width: 600px) { .paths { grid-template-columns: 1fr; } }
+    .paths .path { display: flex; flex-direction: column; margin: 0; }
+    .paths .path p + p { margin-top: var(--space-sm); }
+    .paths .path button { margin-top: auto; }
+    .paths .path .offer { margin: var(--space-md) 0 var(--space-lg); padding: var(--space-sm) var(--space-md);
+      border-radius: var(--radius-sm); background: var(--paper-2); font-size: var(--text-xs); color: var(--ink); }
+    .paths .path .offer p { margin: 0; font-size: var(--text-xs); color: var(--ink); }
+    .paths .path > p:last-of-type { margin-bottom: var(--space-lg); }
+    .quiet { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm) var(--space-lg); margin-top: var(--space-lg); }
+    .quiet details.sees { flex: 1 1 100%; margin: 0; }
+    .quiet .fine { margin: 0; }
     .brand { display: flex; align-items: center; gap: var(--space-sm); margin: 0 0 var(--space-lg);
       font-weight: var(--weight-semibold); font-size: var(--text-md); letter-spacing: -.02em; }
     .brand svg { flex: none; width: var(--icon-nav); height: var(--icon-nav); color: var(--seal); }
@@ -74,9 +87,6 @@
     .path p { margin: 0; font-size: var(--text-sm); color: var(--ink-soft); }
     .path p b { color: var(--ink); }
     .path button { margin-top: var(--space-md); }
-    #email-link input, #email-link label, #email-link button { margin-left: var(--space-md); margin-right: var(--space-md); }
-    #email-link input { width: calc(100% - var(--space-md) * 2); }
-    #email-link button.primary { width: calc(100% - var(--space-md) * 2); margin-bottom: var(--space-md); }
     .step { display: none; }
     .step.active { display: block; }
   </style>
@@ -89,66 +99,47 @@
   </div>
   <h1>Connect Shield to Coriqo</h1>
   <p class="lead" id="lead">
-    Optional. Shield protects you on this computer either way, and pairing it with a Shield on this
-    Mac needs no account and no payment. Connecting links it to your Coriqo workspace, so your team
-    can see that it is protected. Coriqo never receives what you type or what an AI replies.
+    Optional. Shield keeps working either way, and pairing it with a Shield on this Mac
+    needs no account and no payment. Connecting links it to your Coriqo workspace, so your team can see this computer is
+    protected. Coriqo never receives what you type or what an AI replies.
   </p>
 
   <section class="step active" id="step-request">
-    <div class="path">
-      <h2>I have a Coriqo account</h2>
-      <p>Sign in with your work account. If your organisation already uses Coriqo, connecting
-        is covered by your organisation: no payment.</p>
-      <button class="primary" id="oauth-start">Sign in with Coriqo</button>
-    </div>
+    <div class="paths">
+      <div class="path">
+        <h2>I have a Coriqo account</h2>
+        <p>Sign in with your work account.</p>
+        <button class="primary" id="oauth-start">Sign in with Coriqo</button>
+      </div>
 
-    <div class="path">
-      <h2>I'm new to Coriqo</h2>
-      <p><b>Personal and non-business accounts need a paid plan.</b> You pay on Coriqo and choose a
-        password. If you tick the box there, Shield then connects this computer for you. Any email works.</p>
-      <p id="join-cost"></p>
-      <p>Work for an organisation that uses Coriqo? Don't pay here: ask your administrator to add you. That is
-        covered by your organisation, at no cost to you.</p>
-      <p id="join-cost"></p>
-      <button class="secondary" id="join-new">Join Coriqo</button>
+      <div class="path">
+        <h2>I'm new to Coriqo</h2>
+        <p><b>Personal and non-business accounts need a paid plan.</b></p>
+        <div class="offer" id="join-offer" hidden>
+          <p id="join-cost" hidden></p>
+          <p id="join-workspace" hidden></p>
+        </div>
+        <button class="primary" id="join-new" disabled>Join Coriqo</button>
+        <p>Work for an organisation that uses Coriqo? Ask your administrator to add you; that's free for you.</p>
+      </div>
     </div>
 
     <p class="msg" id="request-msg"></p>
 
-    <details class="sees" id="email-link">
-      <summary>Sign in with an email link instead</summary>
-      <label for="email">Email</label>
-      <input type="email" id="email" autocomplete="email" placeholder="you@company.com" />
-      <label for="workspace">Coriqo workspace</label>
-      <input type="text" id="workspace" autocomplete="off" spellcheck="false" placeholder="e.g. acme-msp" />
-      <button class="primary" id="send" disabled>Send sign-in link</button>
-    </details>
-
-    <button class="secondary" id="skip">Skip for now</button>
-    <p class="fine">Shield keeps working on this computer either way. You can connect later from the extension's popup.</p>
+    <div class="quiet">
+      <p class="fine">You can connect later from the extension's popup.</p>
+      <button class="link" id="skip">Skip for now</button>
+    </div>
   </section>
 
   <section class="step" id="step-join">
     <div class="card">
-      <p><b>Welcome. This account has no workspace yet.</b> Join a Coriqo workspace to connect Shield.
-        You pay on Coriqo, choose a password there, and Shield connects this computer when you are done.</p>
+      <p><b>Welcome. This account has no workspace yet.</b> Join one on Coriqo to connect Shield.</p>
     </div>
     <button class="primary" id="join">Join Coriqo</button>
     <button class="secondary" id="join-retry">I already paid. Sign in again</button>
     <p class="msg" id="join-msg"></p>
     <p class="fine">Opens Coriqo in a new tab. Nothing about you is put in the address.</p>
-  </section>
-
-  <section class="step" id="step-consume">
-    <div class="card">
-      <p><b>Check your email.</b> Open the sign-in link, then come back here and
-        paste it (or just the code from the end of the link) below.</p>
-    </div>
-    <label for="token">Sign-in link or code</label>
-    <input type="text" id="token" autocomplete="off" spellcheck="false" placeholder="paste it here" />
-    <button class="primary" id="consume" disabled>Finish signing in</button>
-    <p class="msg" id="consume-msg"></p>
-    <p class="fine"><button class="link" id="back">Use a different email</button></p>
   </section>
 
   <section class="step" id="step-done">

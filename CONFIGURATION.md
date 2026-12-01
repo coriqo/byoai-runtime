@@ -2581,7 +2581,7 @@ After the user agrees on the welcome page, it shows a try-it panel: a made-up sa
 message (with a copy button) and links that open ChatGPT, Claude and Gemini.
 Nothing is sent anywhere by it.
 
-The first sign-in screen asks Coriqo for the price line when it opens (one `GET <coriqo base>/api/v1/billing/msp-join/offer`, no credentials, nothing about the person; it is skipped when linking is disabled). The reply's `summary` is shown as text only if it is a plain string of at most 120 characters; otherwise, or on any failure or after 4 seconds, the card says the price is shown before paying. The extension itself contains no price. The screen also offers *New to Coriqo? Join* to a person who has no Coriqo account at all, and when a sign-in works but the account has no workspace the page offers *Join Coriqo*; both start the same join below. It
+The first sign-in screen asks Coriqo for the price line when it opens (one `GET <coriqo base>/api/v1/billing/msp-join/offer`, no credentials, nothing about the person; it is skipped when linking is disabled). The reply's `summary` is shown as text only if it is a plain string of at most 120 characters; it is then shown on the join button (*Join Coriqo · <summary>*). The button stays disabled until that reply arrives; otherwise, or on any failure or after 4 seconds, the button is hidden and the card says joining isn't available right now, so payment is never offered without a price. The extension itself contains no price. The screen offers this join (*I'm new to Coriqo*) to a person who has no Coriqo account at all, and when a sign-in works but the account has no workspace the page offers *Join Coriqo*; both start the same join below. It
 opens `<coriqo base>/join?region=<usa|uk|eu|ca|au>&source=extension&state=<64 hex>` in a new tab (the region
 is the same on-device guess as above and is left out when unknown; `state` is 32 random bytes made per join;
 no email, token or workspace is in the address) and stores `coriqo_pending_join` (`{ region, state, at }`, local). Coriqo's page
@@ -2613,4 +2613,4 @@ person signs in by hand. A second message for a join that was already accepted g
 The extension's `host_permissions` stay `http://127.0.0.1/*` and `http://localhost/*` (the local Shield
 endpoint and a dev Coriqo need them); only `externally_connectable` is limited to the join page.
 
-A magic-link session (the older sign-in) cannot link a computer.
+The login page no longer offers an email-link (magic-link) sign-in. A magic-link session left by an older version still shows as signed in and can sign out, but it cannot link a computer.

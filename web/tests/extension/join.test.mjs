@@ -375,16 +375,16 @@ describe('a person with no Coriqo account can start from the first screen', () =
 
 describe('the first screen says what is free and what is paid, in two clear paths', () => {
   const html = () => read('login.html')
-  it('an existing account is covered by its organisation, a new personal account needs a paid plan', () => {
+  it('an existing account signs in; a new personal account needs a paid plan, organisation members do not pay', () => {
     const h = html()
-    expect(h).toMatch(/I have a Coriqo account[\s\S]*covered\s+by your organisation: no payment/)
+    expect(h).toMatch(/I have a Coriqo account/)
     expect(h).toMatch(/I'm new to Coriqo[\s\S]*Personal and non-business accounts need a paid plan/)
-    expect(h).toMatch(/Work for an organisation that uses Coriqo\? Don't pay here: ask your administrator to add you/)
+    expect(h).toMatch(/Work for an organisation that uses Coriqo\? Ask your administrator to add you; that's free for you\./)
   })
-  it('the email link sits behind a fold, and every control the script needs is still there once', () => {
+  it('no email-link sign-in is offered, and every control the script needs is still there once', () => {
     const h = html()
-    expect(h).toMatch(/<details class="sees" id="email-link">[\s\S]*id="send"[\s\S]*<\/details>/)
-    for (const id of ['oauth-start', 'join-new', 'email', 'workspace', 'send', 'request-msg', 'skip', 'lead']) {
+    expect(h).not.toMatch(/id="email-link"|id="send"|id="consume"/)
+    for (const id of ['oauth-start', 'join-new', 'join-cost', 'join-workspace', 'request-msg', 'skip', 'lead']) {
       expect([...h.matchAll(new RegExp(`id="${id}"`, 'g'))].length, id).toBe(1)
     }
   })
@@ -402,12 +402,10 @@ describe('review fixes: the first screen keeps its promises honest', () => {
     expect(leadAt).toBeLessThan(html.indexOf('id="step-request"')) // outside the steps, so no step hides it
   })
   it('does not promise the computer connects: that depends on the box the person ticks on Coriqo', () => {
-    expect(h()).toMatch(/If you tick the box there, Shield then connects this computer/)
     expect(h()).not.toMatch(/connects this computer when you finish/)
   })
-  it('the email field label matches the copy that any email works', () => {
-    expect(h()).toMatch(/<label for="email">Email<\/label>/)
-    expect(h()).not.toMatch(/Work email/)
+  it('the join button starts disabled, so nobody can start paying before the price is shown', () => {
+    expect(h()).toMatch(/<button class="primary" id="join-new" disabled>/)
   })
 })
 
@@ -450,11 +448,27 @@ describe('join offer (price line comes from Coriqo at run time)', () => {
     expect(await L.fetchJoinOffer({ fetchImpl: () => new Promise(() => {}), base: BASE, timeoutMs: 20 })).toBeNull()
     expect(Date.now() - t).toBeLessThan(1000)
   })
+  it('fetchJoinOffer sends only a known region, and full returns the workspace name', async () => {
+    let url
+    const fetchImpl = async (u) => { url = u; return res(200, { summary: 'S', workspace: { slug: 'coriqo_msp_uk', name: 'Coriqo MSP, United Kingdom' } }) }
+    expect(await L.fetchJoinOffer({ fetchImpl, base: BASE, region: 'uk', full: true })).toEqual({ summary: 'S', workspace: 'Coriqo MSP, United Kingdom' })
+    expect(new URL(url).searchParams.get('region')).toBe('uk')
+    await L.fetchJoinOffer({ fetchImpl, base: BASE, region: 'mars' })
+    expect(new URL(url).searchParams.has('region')).toBe(false)
+    expect(await L.fetchJoinOffer({ fetchImpl, base: BASE, region: 'usa' })).toBe('S')
+  })
+  it('parseJoinWorkspace rejects markup and junk', () => {
+    expect(L.parseJoinWorkspace({ workspace: { name: '<b>x</b>' } })).toBeNull()
+    expect(L.parseJoinWorkspace({ workspace: 'x' })).toBeNull()
+    expect(L.parseJoinWorkspace({})).toBeNull()
+    expect(L.parseJoinWorkspace({ workspace: { name: ' Acme ' } })).toBe('Acme')
+  })
   const dir = path.join(REPO, 'src/byoai/browser_extension')
   const loginJs = fs.readFileSync(path.join(dir, 'login.js'), 'utf8')
   it('login.js fills #join-cost with textContent, after the policy-off return', () => {
-    expect(fs.readFileSync(path.join(dir, 'login.html'), 'utf8')).toMatch(/<p id="join-cost"><\/p>/)
+    expect(fs.readFileSync(path.join(dir, 'login.html'), 'utf8')).toMatch(/<p id="join-cost" hidden><\/p>/)
     expect(loginJs).toMatch(/node\.textContent\s*=/)
+    expect(fs.readFileSync(path.join(dir, 'login.html'), 'utf8')).not.toMatch(/price on Coriqo before you pay/)
     expect(loginJs).not.toMatch(/innerHTML/)
     const off = loginJs.indexOf("setMsg('request-msg', OFF_TEXT, 'bad')\n    return")
     const call = loginJs.indexOf('fetchJoinOffer')
@@ -483,16 +497,20 @@ describe('review fixes: the price card reads cleanly and never contradicts itsel
     expect(L2.parseJoinOffer({ summary: '\t ' })).toBeNull()
     expect(L2.parseJoinOffer({ summary: '  X per month  ' })).toBe('X per month')
   })
+  it('with no price the join button is disabled and hidden, and the card says joining is unavailable', () => {
+    const body = read('login.js').match(/async function loadJoinCost\(\) \{[\s\S]*?\n\}/)[0]
+    expect(body).toMatch(/\} else \{\s*btn\.disabled = true\s*btn\.hidden = true\s*node\.textContent = "Joining isn't available right now\. Try again later\."/)
+  })
   it('the card adds no full stop of its own, so a summary that ends in punctuation is not doubled', () => {
     const src = read('login.js')
-    expect(src).toMatch(/`Price: \$\{line\}`/)
-    expect(src).not.toMatch(/`Price: \$\{line\}\./)
+    expect(src).toMatch(/`Join Coriqo · \$\{line\}`/)
+    expect(src).not.toMatch(/`Join Coriqo · \$\{line\}\./)
   })
   it('the paid-plan paragraph does not say connecting costs nothing; the organisation sentence is its own paragraph', () => {
     const h = read('login.html')
     const paid = h.match(/<p><b>Personal and non-business accounts need a paid plan\.<\/b>[\s\S]*?<\/p>/)[0]
     expect(paid).not.toMatch(/no cost|covered by your organisation/)
-    expect(h).toMatch(/<p>Work for an organisation that uses Coriqo\? Don't pay here[\s\S]*?at no cost to you\.<\/p>/)
+    expect(h).toMatch(/<p>Work for an organisation that uses Coriqo\? Ask your administrator to add you; that's free for you\.<\/p>/)
   })
   it('loadJoinCost reuses the node it looked up', () => {
     const body = read('login.js').match(/async function loadJoinCost\(\) \{[\s\S]*?\n\}/)[0]
