@@ -214,7 +214,15 @@ bindings and the queue are in `sealchain.rekor.json` next to `sealchain.json`
 anchor under `rekor`. Verify offline with `coriqo-verify receipt <file>
 --pubkey KEY [--rekor-key PEM] [--require-rekor]` (`coriqo-verify bundle`
 takes the same two flags); without `--rekor-key` the shipped public-good key
-is used. Format: `docs/seal-format.md` §10.4.
+is used. Format: `docs/seal-format.md` §10.4. A `409 Conflict` (the log
+already holds the entry) is taken as success only after Shield fetches the
+entry the log names and finds the same hash and anchor key; otherwise it is
+retried like any other failure.
+
+The browser extension's own anchoring of its receipt chain (for a browser
+without the Shield app) is set on its Settings page and by the managed key
+`rekor_anchor` (see the managed keys under "Extension sign-in and device linking" below); it does not read these
+variables and always uses `https://rekor.sigstore.dev`.
 
 ### Shield guard for your own chat app (`byoai-cache`)
 
@@ -1044,9 +1052,10 @@ or the signed checkpoints) are printed as advisory clock notes and do not fail:
 NTP steps, VM resume, a moved ledger and several writer processes cause them in
 honest records. `--strict-clock` makes them fail (for a single-host, single-process
 deployment under review); `--accept-clock-note SEQ` accepts a reviewed one.
-`coriqo-verify receipts FILE.json --pub HEX [--expect-first-seq N] [--expect-head HEX]` (also installed as
+`coriqo-verify receipts FILE.json --pub HEX [--expect-first-seq N] [--expect-head HEX] [--rekor-key PEM] [--require-rekor]` (also installed as
 `byoai-verify receipts`) checks the signed receipts a browser extension made: `FILE.json` is a list of receipts or an
-object with a `receipts` list, `--pub` is the browser's public key as 64 hex characters (or base64). It prints
+object with a `receipts` list and optionally a `rekor_anchors` list (checked against `--rekor-key`, default the shipped
+public-good key; `--require-rekor` fails unless one verifies and matches a receipt), `--pub` is the browser's public key as 64 hex characters (or base64). It prints
 `OK: <n> receipts verify`, or `FAIL: first failing seq <n> (row <i>): <reason>`, and exits 0 (verified) or 1 (failed); unreadable input,
 a bad key, bad usage and `--help` exit 2 (nothing was verified), and it never raises. See [docs/extension-receipts.md](docs/extension-receipts.md).
 `coriqo-verify bundle FILE.json` takes the same flags for an export bundle, and
@@ -2474,6 +2483,7 @@ read from `chrome.storage.managed` like `shield_port`):
 |---|---|---|
 | `coriqo_link` | `enabled` (default) / `disabled` | `disabled` turns off sign-in and linking; the popup, welcome and login entry points do nothing and say the organisation turned it off. |
 | `coriqo_api_base` | exact https origin, e.g. `https://app.coriqo.io` | Overrides the person's `coriqo_api_base` and cannot be changed. Any other value (http, a path, credentials) turns linking off. |
+| `rekor_anchor` | `off` / unset | `off`: the extension never anchors its receipt chain in `rekor.sigstore.dev`, and the *Timestamp receipts* switch on its Settings page is hidden. Unset: the person may turn it on there (off by default; it asks for the optional `https://rekor.sigstore.dev/*` permission). Only for a browser without the Shield app. Format: `docs/extension-receipts.md` ("Rekor anchors"). |
 | `coriqo_browser_sync` | `daily` / `off` / unset | Only for a browser linked on its own (no Shield app, see step 5 below). `daily`: daily counts are always shared; the *Share daily counts* box shows ticked and locked. `off`: never shared; the box is hidden. Unset: the person chooses, ticked by default, and can change it in the popup. No effect when the Shield app is on the computer. |
 
 The Shield-side gate `BYOAI_CORIQO_LINK_HOSTS` still applies on top of these.

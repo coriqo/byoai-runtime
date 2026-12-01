@@ -172,7 +172,7 @@
    * same increase made again later grows from a different `sent`, so it is a
    * new batch and is counted.
    */
-  async function batchId({ deviceId, rows, sent, subtle, receipts, accounts }) {
+  async function batchId({ deviceId, rows, sent, subtle, receipts, accounts, anchors }) {
     const basis = {}
     for (const r of rows) {
       const was = sent?.[r.date]?.[r.app]
@@ -182,7 +182,9 @@
     const extra = receipts && receipts.length ? `|${canonicalJson(receipts.map((r) => r.seq))}` : ''
     // Account rows are state, not a log: they join the basis only when present, like receipts.
     const acc = accounts && accounts.length ? `|a${canonicalJson(accounts)}` : ''
-    const text = `${deviceId}|${canonicalJson(rows)}|${canonicalJson(basis)}${extra}${acc}`
+    // Rekor anchors of the receipt head (rekor-anchor.js) likewise, by their log entry uuid.
+    const anc = anchors && anchors.length ? `|r${canonicalJson(anchors.map((a) => String(a?.rekor?.uuid)))}` : ''
+    const text = `${deviceId}|${canonicalJson(rows)}|${canonicalJson(basis)}${extra}${acc}${anc}`
     return toHex(await subtle.digest('SHA-256', new TextEncoder().encode(text)))
   }
 
@@ -190,10 +192,11 @@
   const isoNow = (ms) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z')
 
   /* BatchIn, field for field: nothing that model does not name. */
-  function batchBody({ deviceId, batchId: id, rows, now, receipts, receiptHead, accounts }) {
+  function batchBody({ deviceId, batchId: id, rows, now, receipts, receiptHead, accounts, anchors }) {
     const body = { device_id: deviceId, sent_at: isoNow(now), level: 'daily', batch_id: id, daily: rows }
     if (receipts && receipts.length && receiptHead) { body.receipts = receipts; body.receipt_head = receiptHead }
     if (accounts && accounts.length) body.accounts = accounts
+    if (anchors && anchors.length) body.receipt_anchors = anchors
     return body
   }
 
@@ -222,6 +225,15 @@
     if (!batch.length) return null
     const last = batch[batch.length - 1]
     return { receipts: batch, head: { seq: last.seq, hash: toHex(await subtle.digest('SHA-256', signedBytes(last))) } }
+  }
+
+  const MAX_ANCHORS_PER_BATCH = 5
+
+  /* Rekor anchors not sent yet (head `at` above `ackedAt`), oldest first, at most 5. */
+  function anchorBatch({ all, ackedAt }) {
+    const floor = Number.isSafeInteger(ackedAt) ? ackedAt : -1
+    const list = Array.isArray(all) ? all.filter((a) => a && a.head && Number.isSafeInteger(a.head.at) && a.head.at > floor) : []
+    return list.slice(0, MAX_ANCHORS_PER_BATCH)
   }
 
   function policyBody({ now, haveVersion }) {
@@ -285,7 +297,7 @@
    * Returns { state, outcome } where outcome is a classify() word, 'nothing'
    * or 'stopped'.
    */
-  async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {}, receipts, accountStore, validateAccount }) {
+  async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {}, receipts, accountStore, validateAccount, anchors }) {
     const state = { ...(was || {}) }
     if (state.stopped) return { state, outcome: 'stopped' }
     const call = (path, body) => postSigned({ fetchImpl, base: device.base, path, deviceId: device.device_id, body, sign })
@@ -312,17 +324,29 @@
       const heldA = Number.isFinite(state.accounts_hold_until) && state.accounts_hold_until > now
       let ar = []
       try { ar = heldA ? [] : accountRows(accountStore, validateAccount) } catch { ar = [] }
-      if (!rows.length && !rb) { state.last_error = null; return { state, outcome: 'nothing' } }
-      state.inflight = { batch_id: await batchId({ deviceId: device.device_id, rows, sent: state.sent, subtle, receipts: rb?.receipts, accounts: ar }), rows }
+      // Anchors ride along like accounts; a refused part holds them for a day (Coriqo may not take them yet).
+      const heldR = Number.isFinite(state.anchors_hold_until) && state.anchors_hold_until > now
+      let an = []
+      try { an = heldR || !anchors ? [] : anchorBatch(anchors) } catch { an = [] }
+      if (!rows.length && !rb && !an.length) { state.last_error = null; return { state, outcome: 'nothing' } }
+      state.inflight = { batch_id: await batchId({ deviceId: device.device_id, rows, sent: state.sent, subtle, receipts: rb?.receipts, accounts: ar, anchors: an }), rows }
       if (ar.length) state.inflight.accounts = ar
+      if (an.length) state.inflight.receipt_anchors = an
       if (rb) { state.inflight.receipts = rb.receipts; state.inflight.receipt_head = rb.head }
       await save(state)
     }
-    const { batch_id: id, rows, receipts: sentReceipts, receipt_head: head, accounts: sentAccounts } = state.inflight
-    const r = await call(EVENTS_PATH, batchBody({ deviceId: device.device_id, batchId: id, rows, now, receipts: sentReceipts, receiptHead: head, accounts: sentAccounts }))
+    const { batch_id: id, rows, receipts: sentReceipts, receipt_head: head, accounts: sentAccounts, receipt_anchors: sentAnchors } = state.inflight
+    const r = await call(EVENTS_PATH, batchBody({ deviceId: device.device_id, batchId: id, rows, now, receipts: sentReceipts, receiptHead: head, accounts: sentAccounts, anchors: sentAnchors }))
     const c = r.status === 0 ? 'retry' : classify(r.status, r.body)
     const holdFor = 60 * 60 * 1000
     const hasA = sentAccounts && sentAccounts.length
+    const hasR = sentAnchors && sentAnchors.length
+    if (c === 'rejected' && hasR) {
+      // The anchors are the newest part, so they are held first (for a day); the rest is retried without them.
+      state.inflight = null
+      state.anchors_hold_until = now + 24 * holdFor
+      return settle('retry')
+    }
     if (c === 'rejected' && ((sentReceipts && sentReceipts.length) || hasA)) {
       // A refusal of the shape may be the receipts or accounts part, so keep the counts for a retry and hold those back.
       state.inflight = null
@@ -342,6 +366,13 @@
           const ast = r.body && r.body.accounts && r.body.accounts.status
           if (ast === 'rejected') state.accounts_hold_until = now + holdFor
           else state.accounts_hold_until = null
+        }
+        if (hasR) {
+          const st = r.body && r.body.receipt_anchors && r.body.receipt_anchors.status
+          if (st === 'accepted' || st === 'duplicate') {
+            state.anchors_acked_at = sentAnchors[sentAnchors.length - 1].head.at
+            state.anchors_hold_until = null
+          } else state.anchors_hold_until = now + 24 * holdFor
         }
         if (sentReceipts && sentReceipts.length) {
           // Only an accepted (or already stored) receipts part moves the ack; a 200 can still carry a refusal.
@@ -379,7 +410,7 @@
   }
 
   const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
-    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, accountRows, POLICY_PATH, EVENTS_PATH }
+    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, anchorBatch, accountRows, POLICY_PATH, EVENTS_PATH }
   root.BrowserSync = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

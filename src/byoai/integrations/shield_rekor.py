@@ -63,22 +63,67 @@ class RekorClient:
         self.transport = transport
 
     def submit(self, request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """Add ``request`` to the log. When the log already holds this entry
+        (409 Conflict), fetch the existing one from the ``Location`` the log
+        names and return it, after checking it is ours: the same hash and the
+        same anchor public key as ``request``."""
         import httpx
 
         with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
             resp = client.post(f"{self.url}/api/v1/log/entries", json=request)
+            if resp.status_code == 409:
+                return self._existing(client, resp, request)
         if resp.status_code != 201:
             raise RekorError(f"Rekor answered {resp.status_code}")
-        try:
-            doc = resp.json()
-        except ValueError as exc:
-            raise RekorError("Rekor answered with something that is not JSON") from exc
-        if not isinstance(doc, dict) or len(doc) != 1:
-            raise RekorError("Rekor answered with an unexpected shape")
-        uuid, entry = next(iter(doc.items()))
-        if not isinstance(entry, dict):
-            raise RekorError("Rekor answered with an unexpected shape")
-        return uuid, entry
+        return _one_entry(resp)
+
+    def _existing(self, client: Any, resp: Any,
+                  request: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        location = resp.headers.get("location") or ""
+        uuid = location.rstrip("/").rsplit("/", 1)[-1]
+        if not uuid or not all(c in "0123456789abcdef" for c in uuid) or len(uuid) > 128:
+            raise RekorError("Rekor answered 409 without a usable entry location")
+        got = client.get(f"{self.url}/api/v1/log/entries/{uuid}")
+        if got.status_code != 200:
+            raise RekorError(f"Rekor answered {got.status_code} for the existing entry")
+        got_uuid, entry = _one_entry(got)
+        if got_uuid != uuid:
+            raise RekorError("Rekor returned a different entry than the one it named")
+        if not _same_entry(entry.get("body"), request):
+            raise RekorError("the existing Rekor entry is not this anchor's entry")
+        return got_uuid, entry
+
+
+def _one_entry(resp: Any) -> tuple[str, dict[str, Any]]:
+    try:
+        doc = resp.json()
+    except ValueError as exc:
+        raise RekorError("Rekor answered with something that is not JSON") from exc
+    if not isinstance(doc, dict) or len(doc) != 1:
+        raise RekorError("Rekor answered with an unexpected shape")
+    uuid, entry = next(iter(doc.items()))
+    if not isinstance(uuid, str) or not isinstance(entry, dict):
+        raise RekorError("Rekor answered with an unexpected shape")
+    return uuid, entry
+
+
+def _same_entry(body_b64: Any, request: dict[str, Any]) -> bool:
+    """True when the log entry ``body_b64`` has the hash and anchor key of
+    ``request`` (the signature may differ: ECDSA signatures are randomised)."""
+    import base64
+    import binascii
+
+    if not isinstance(body_b64, str):
+        return False
+    try:
+        body = json.loads(base64.b64decode(body_b64, validate=True))
+        spec, want = body["spec"], request["spec"]
+        return (body.get("kind") == "hashedrekord"
+                and spec["data"]["hash"] == want["data"]["hash"]
+                and spec["signature"]["publicKey"]["content"]
+                == want["signature"]["publicKey"]["content"])
+    except (ValueError, binascii.Error, KeyError, TypeError, AttributeError):
+        return False
 
 
 def _write_private(path: Path, text: str) -> None:

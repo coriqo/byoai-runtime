@@ -65,6 +65,10 @@ class FakeRekor:
         self.requests: list[dict] = []
         self.fail_next = 0
         self.time = 1_760_000_000
+        self.entries: dict[str, dict] = {}
+        self.by_key: dict[tuple[str, str], str] = {}
+        self.conflict_on_duplicate = False
+        self.answer_for: dict[str, dict] = {}  # uuid -> a different entry to serve
 
     def sign(self, data: bytes) -> bytes:
         return self.key.sign(data, ec.ECDSA(hashes.SHA256()))
@@ -105,16 +109,36 @@ class FakeRekor:
                 },
             },
         }
-        return hashlib.sha256(body).hexdigest(), entry
+        uuid = hashlib.sha256(body).hexdigest()
+        self.entries[uuid] = entry
+        return uuid, entry
+
+    @staticmethod
+    def entry_key(req: dict) -> tuple[str, str]:
+        spec = req["spec"]
+        return spec["data"]["hash"]["value"], spec["signature"]["publicKey"]["content"]
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        prefix = "/api/v1/log/entries/"
+        if request.method == "GET" and request.url.path.startswith(prefix):
+            uuid = request.url.path[len(prefix):]
+            entry = self.answer_for.get(uuid) or self.entries.get(uuid)
+            if entry is None:
+                return httpx.Response(404, json={"message": "not found"})
+            return httpx.Response(200, json={uuid: entry})
         assert request.url.path == "/api/v1/log/entries"
         req = json.loads(request.content)
         self.requests.append(req)
         if self.fail_next:
             self.fail_next -= 1
             return httpx.Response(503, json={"message": "unavailable"})
+        key = self.entry_key(req)
+        if self.conflict_on_duplicate and key in self.by_key:
+            uuid = self.by_key[key]
+            return httpx.Response(409, headers={"Location": prefix + uuid},
+                                  json={"code": 409, "message": "an equivalent entry already exists"})
         uuid, entry = self.add(req)
+        self.by_key[key] = uuid
         return httpx.Response(201, json={uuid: entry})
 
     def transport(self) -> httpx.MockTransport:

@@ -117,6 +117,7 @@
   },
   "optional_host_permissions": [
     "https://chat.mistral.ai/*",
-    "https://chat.deepseek.com/*"
+    "https://chat.deepseek.com/*",
+    "https://rekor.sigstore.dev/*"
   ]
 }

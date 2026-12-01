@@ -67,6 +67,21 @@
   </div>
   <p class="note">The number of secrets stopped and details replaced today, shown on Shield's icon on chat pages.</p>
 
+  <section id="rekor-section">
+  <h2>Public timestamp</h2>
+  <div class="group">
+    <label class="row" for="rekor-on">
+      <span class="label">Timestamp receipts in Sigstore's public log</span>
+      <input type="checkbox" id="rekor-on" class="switch" role="switch" />
+    </label>
+  </div>
+  <p class="msg" id="rekor-msg"></p>
+  <p class="note">At most once a day, when there are new receipts, the extension records a fingerprint of the newest one in
+    <code>rekor.sigstore.dev</code>, so anyone can later check that the receipts existed by then and were not rewritten.
+    Only a hash, a signature and a public key are sent: no message text, site, count or device id. Turning this on asks
+    for permission to reach that address. Only for a browser without the Shield app; with Shield, Shield does this.</p>
+  </section>
+
   <h2>Shield app on this Mac</h2>
   <div class="group">
     <div class="row">

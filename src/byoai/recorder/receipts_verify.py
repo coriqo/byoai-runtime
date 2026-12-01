@@ -11,6 +11,10 @@ Byte rules are the frozen seal-format ones, nothing new:
 * signature     = Ed25519, checked through ``keys.DeviceKey.verify`` (§6.2);
 * ``prev``      = bare ``hex(SHA256(signed bytes of the previous receipt))``.
 
+Rekor anchors of the chain head (``docs/extension-receipts.md``, "Rekor
+anchors") are checked with the same code as Shield's checkpoint anchors
+(``rekor_anchor.verify_rekor_anchor``, seal-format §10.4).
+
 ``verify_receipts`` fails closed and never raises.
 """
 
@@ -23,13 +27,16 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from byoai.recorder.canonical import canonicalize
-from byoai.recorder.keys import DeviceKey
+from byoai.recorder.keys import DeviceKey, derive_device_id
 
 __all__ = [
     "GENESIS_PREV",
     "RECEIPT_KINDS",
     "ReceiptsResult",
+    "RECEIPT_HEAD_KIND",
     "browser_key_id_for",
+    "receipt_head_subject",
+    "verify_receipt_anchor",
     "receipt_hash",
     "receipt_signing_bytes",
     "verify_receipts",
@@ -38,6 +45,9 @@ __all__ = [
 GENESIS_PREV = "0" * 64
 RECEIPT_KINDS = frozenset({"block", "redact", "warn_sent", "warn_cancelled", "gap"})
 MAX_RECEIPTS = 200_000
+MAX_ANCHORS = 10_000
+RECEIPT_HEAD_KIND = "byoai.receipt_head.v1"
+_HEAD_FIELDS = frozenset({"kind", "device_id", "seq", "head_hash", "at", "sig"})
 _MAX_INT = 2**53 - 1  # largest integer a browser can carry exactly
 _MAX_RULE_IDS = 64
 
@@ -60,6 +70,15 @@ class ReceiptsResult:
     reasons: list[str] = field(default_factory=list)
     count: int = 0
     head: str | None = None
+    anchored: int = 0
+    # Verified anchors whose seq is no longer a receipt here: dropped from the start
+    # (accepted by the caller's expect_first_seq) or folded into a signed gap, which
+    # the extension does honestly when unsent receipts fill its store. Not a
+    # finding, but they prove nothing about these receipts. To catch a chain
+    # rewritten after anchoring, compare with anchors from an independent source
+    # (Coriqo's copy, or the Rekor log searched by the anchor key): whoever hands
+    # over the receipts can also leave an anchor out.
+    uncovered_anchor_seqs: list[int] = field(default_factory=list)
 
 
 def receipt_signing_bytes(receipt: dict[str, Any]) -> bytes:
@@ -82,6 +101,76 @@ def browser_key_id_for(public_key_b64: str) -> str:
     if len(raw) != 32:
         raise ValueError("public key must be 32 bytes")
     return "bk_" + hashlib.sha256(raw).hexdigest()[:16]
+
+
+def receipt_head_subject(head: dict[str, Any]) -> bytes:
+    """The 32 bytes a receipt head commits to: ``SHA256(C(head without "sig"))``.
+    The browser key signs them; the Rekor entry's hash is ``SHA256`` of them.
+    May raise on non-canonicalisable input."""
+    return hashlib.sha256(
+        canonicalize({k: v for k, v in head.items() if k != "sig"})).digest()
+
+
+def _head_shape_error(head: Any) -> str | None:
+    if type(head) is not dict or set(head) != _HEAD_FIELDS:
+        return "the anchored head does not have exactly the head fields"
+    if head["kind"] != RECEIPT_HEAD_KIND:
+        return f"the anchored head is not a {RECEIPT_HEAD_KIND}"
+    if type(head["device_id"]) is not str:
+        return "the anchored head has no device_id"
+    if not _is_int(head["seq"]) or not _is_int(head["at"]):
+        return "the anchored head's seq/at must be integers in [0, 2^53)"
+    if not _match(_HEX64, head["head_hash"]):
+        return "the anchored head's head_hash must be 64 lowercase hex"
+    if type(head["sig"]) is not str:
+        return "the anchored head has no signature"
+    return None
+
+
+def verify_receipt_anchor(
+    anchor: Any, *, pinned_key: Any, rekor_public_key_pem: str | bytes | None = None,
+) -> tuple[bool, list[str], dict[str, Any] | None]:
+    """Verify one Rekor anchor of a receipt chain head offline: the head's
+    shape and browser-key signature, its device_id, the Rekor entry (signed
+    entry timestamp, inclusion proof, log checkpoint, hash and anchor-key
+    signature over the head's 32 bytes) and the binding of the anchor key to
+    ``pinned_key``. Returns ``(ok, problems, head)``. Never raises."""
+    try:
+        return _verify_receipt_anchor(anchor, pinned_key, rekor_public_key_pem)
+    except Exception as exc:  # noqa: BLE001 - verifier never raises
+        return False, [f"the receipt anchor could not be checked ({type(exc).__name__})"], None
+
+
+def _verify_receipt_anchor(anchor, pinned_key, rekor_pem):
+    from byoai.recorder.rekor_anchor import ANCHOR_TYPE, verify_rekor_anchor
+
+    if type(anchor) is not dict or anchor.get("type") != ANCHOR_TYPE:
+        return False, [f"the receipt anchor is not a {ANCHOR_TYPE}"], None
+    if type(pinned_key) is not str:
+        return False, ["no pinned key to check the receipt anchor against"], None
+    head = anchor.get("head")
+    err = _head_shape_error(head)
+    if err or not isinstance(head, dict):
+        return False, [err or "the anchored head is not an object"], None
+    problems: list[str] = []
+    try:
+        device_id = derive_device_id(pinned_key)
+    except Exception:  # noqa: BLE001
+        return False, ["pinned key is not a base64 Ed25519 key"], None
+    if head["device_id"] != device_id:
+        problems.append("the anchored head names a device_id other than the pinned key's")
+    try:
+        subject = receipt_head_subject(head)
+    except Exception:  # noqa: BLE001
+        return False, ["the anchored head is not canonicalisable"], None
+    if not DeviceKey.verify(pinned_key, subject, head["sig"]):
+        problems.append("the anchored head's signature does not verify with the pinned key")
+    ok, rekor_problems = verify_rekor_anchor(
+        anchor, subject, rekor_public_key_pem=rekor_pem, pinned_device_public_key_b64=pinned_key)
+    problems += rekor_problems
+    if not ok and not rekor_problems:
+        problems.append("the Rekor anchor does not verify")
+    return not problems, problems, head
 
 
 def _is_int(x: Any, lo: int = 0, hi: int = _MAX_INT) -> bool:
@@ -140,12 +229,78 @@ def verify_receipts(
     require_pinned: bool = False,
     expect_head: Any = None,
     expect_first_seq: Any = None,
+    rekor_anchors: Any = None,
+    rekor_public_key_pem: str | bytes | None = None,
+    require_rekor: bool = False,
 ) -> ReceiptsResult:
-    """Verify one browser's receipt chain. Fails closed; never raises."""
+    """Verify one browser's receipt chain. Fails closed; never raises.
+
+    ``rekor_anchors`` is a list of the browser's Rekor anchors of its chain
+    head. Each one given must verify (:func:`verify_receipt_anchor`), and an
+    anchor whose head seq is a row in ``receipts`` must match that row's hash;
+    one past the last row means the tail was cut off. ``anchored`` counts the
+    anchors that verify and match a row. With ``require_rekor`` the result
+    fails unless at least one does."""
     try:
-        return _verify(receipts, pinned_key, require_pinned, expect_head, expect_first_seq)
+        res = _verify(receipts, pinned_key, require_pinned, expect_head, expect_first_seq)
+        _check_anchors(res, receipts, pinned_key, rekor_anchors, rekor_public_key_pem,
+                       require_rekor)
+        res.ok = not res.reasons
+        return res
     except Exception as exc:  # pragma: no cover - defence in depth
         return ReceiptsResult(ok=False, reasons=[f"internal error: {type(exc).__name__}"])
+
+
+def _check_anchors(res, receipts, pinned_key, anchors, rekor_pem, require_rekor):
+    reasons = res.reasons
+    if anchors is None:
+        anchors = []
+    if type(anchors) is not list:
+        reasons.append("rekor_anchors must be a list")
+        anchors = []
+    elif len(anchors) > MAX_ANCHORS:
+        reasons.append(f"too many rekor anchors (> {MAX_ANCHORS})")
+        anchors = []
+    rows: dict[int, str] = {}
+    last_seq = -1
+    first_seq = -1
+    # Gap ranges as (start, end) pairs, never expanded: a gap can claim to cover
+    # billions of seqs, and the verifier must not build that set.
+    gap_ranges: list[tuple[int, int]] = []
+    if type(receipts) is list and res.head is not None and anchors:
+        for row in receipts:
+            rows[row["seq"]] = receipt_hash(row)
+            n = row.get("chars")
+            if row.get("kind") == "gap" and type(n) is int and 0 < n <= row["seq"]:
+                gap_ranges.append((row["seq"] - n, row["seq"]))
+        last_seq = max(rows)
+        first_seq = min(rows)
+    for i, anchor in enumerate(anchors):
+        ok, problems, head = verify_receipt_anchor(
+            anchor, pinned_key=pinned_key, rekor_public_key_pem=rekor_pem)
+        if not ok:
+            reasons += [f"rekor anchor {i}: {p}" for p in problems[:5]]
+            continue
+        if head is None:
+            continue
+        seq = head["seq"]
+        if seq in rows:
+            if rows[seq] != head["head_hash"]:
+                reasons.append(f"rekor anchor {i}: anchored head at seq {seq} does not match the receipt")
+            else:
+                res.anchored += 1
+        elif rows and seq > last_seq:
+            reasons.append(f"rekor anchor {i}: the chain ends at seq {last_seq} before the "
+                           f"anchored head at seq {seq} (cut-off tail)")
+        elif rows and (seq < first_seq or any(a <= seq < b for a, b in gap_ranges)):
+            res.uncovered_anchor_seqs.append(seq)
+        elif rows:
+            # Inside the chain, not a receipt and not covered by any signed gap: no
+            # honest chain has such a hole.
+            reasons.append(f"rekor anchor {i}: anchored head at seq {seq} falls inside the "
+                           "chain but no receipt or gap covers it")
+    if require_rekor and res.anchored == 0:
+        reasons.append("rekor anchor required but none verifies and covers these receipts")
 
 
 def _verify(receipts, pinned_key, require_pinned, expect_head, expect_first_seq):

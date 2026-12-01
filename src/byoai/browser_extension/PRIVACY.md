@@ -183,8 +183,20 @@ fixed fields and refuses any other. The format is in `docs/extension-receipts.md
 
 The signing key is this browser's own, made the first time it is needed; the private half cannot be read out. Receipts stay in `chrome.storage.local` (up to 500; when full, older ones fold into one signed gap record that
 says how many were folded). They leave the browser only in the same upload as the daily counts, under the same
-*Share daily counts* tick. A receipt shows that this browser recorded a decision; it does not show that nothing else
+*Share daily counts* tick, together with their public timestamps (below). A receipt shows that this browser recorded a decision; it does not show that nothing else
 was sent from another browser, app or device.
+
+### Public timestamp of the receipts (optional, off by default)
+
+On a browser without the Shield app you can turn on *Timestamp receipts in Sigstore's public log* on the Settings
+page. Chrome then asks you to allow access to `rekor.sigstore.dev`; nothing is asked at install. While it is on, at
+most once a day and only when there are new receipts, the extension sends Sigstore's public Rekor log three things: a
+SHA-256 hash derived from the newest receipt, a signature over it by a separate key of this browser, and that key's
+public half. The log is public, so anyone can see those three values and the time they were logged; they contain no
+message text, site, count, device id or receipt content. The browser keeps the log's answer, with the small signed
+record the hash was made from (this browser's device id, the newest receipt's position and hash, and the time), so the
+receipts can later be checked against it. Your administrator can turn this off for you (`rekor_anchor: "off"`), which
+hides the switch. With the Shield app on the computer the extension never does this.
 
 ## Consent and withdrawal
 
@@ -270,10 +282,12 @@ setting of Shield, off by default, not of this extension.
 | `chrome.storage.local` `account_rows` | the latest account check result for each of Claude, ChatGPT, Gemini and Copilot, at most four rows: the app, the kind (`work`, `personal` or `unknown`), the plan class (`enterprise`, `team`, `free`, `paid` or `unknown`), whether the app matched your organisation, the check's name and whether that check has been confirmed against the live site. No email address, domain, organisation id or cookie | until you turn capture off, share again or link again; replaced by the next check |
 | `chrome.storage.local` `local_receipts` | the signed receipts described under "Receipts" below, at most 500 | until you turn capture off or link again |
 | `chrome.storage.local` `nudge_dismissed` | for each app, the day you dismissed the personal-account note | pruned to today's date on the next dismissal |
+| `chrome.storage.local` `rekor_anchor_choice` / `receipt_anchor_state` / `receipt_anchors` | only when you turned on the public timestamp: that choice; when the last timestamp was made, its position in the receipt chain and the last error, if any; and the newest 60 timestamps (the signed record described under "Public timestamp of the receipts" and the public log's answer) | the choice until you change it; the rest until you turn capture off or link again |
+| IndexedDB `byoai-rekor-anchor-key` | only when you turned on the public timestamp: an ECDSA P-256 key, created so that the private half cannot be read out; only the service worker uses it | until the extension is removed |
 | IndexedDB `coriqo-browser-key` | only for a browser connected to Coriqo on its own: its Ed25519 key, created so that the private half cannot be read out, not even by the extension; only the service worker uses it, and web pages cannot reach it | until a new connection after this browser was removed from Coriqo |
 
 None of this contains message text. None of it leaves your computer, except the
-daily counts described below.
+daily counts described below and, if you turned it on, the public timestamp described above.
 
 ## Permissions, and why
 
@@ -304,6 +318,10 @@ daily counts described below.
   setting grants optional hosts (rather than only exempting them from
   `runtime_blocked_hosts`) is not verified here, so test it on one managed
   browser before relying on it.
+- Optional host access to `rekor.sigstore.dev`: not granted at install. Chrome
+  asks only when you turn on the public timestamp on the Settings page, and
+  turning it off gives the access back. It is used only to send the timestamp
+  described above.
 
 ## Your choices
 

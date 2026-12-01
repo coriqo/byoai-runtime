@@ -703,6 +703,19 @@ receipt for a covered entry carries one, which
 `coriqo-verify receipt <file> --pubkey KEY [--require-rekor]` checks offline
 against the shipped Rekor key. Turn it off with `BYOAI_SHIELD_REKOR=off`, or
 point it at another Rekor with `BYOAI_SHIELD_REKOR_URL` (see CONFIGURATION.md).
+If the log already holds the entry (`409 Conflict`), Shield fetches the existing
+one and stores it after checking it has the same hash and anchor key.
+
+The browser extension, on a browser without the Shield app, can do the same for
+its receipt chain: *Timestamp receipts in Sigstore's public log* on its Settings
+page (off by default; that click asks for the optional `rekor.sigstore.dev`
+permission, never at install; the managed key `rekor_anchor: "off"` forces it
+off). At most once a day, when the chain grew and capture is on, it anchors a
+small signed head of the chain (device id, newest seq and hash, time) with only
+the hash, an anchor-key signature and the anchor key going to the log.
+`byoai-verify receipts FILE --pub HEX [--rekor-key PEM] [--require-rekor]`
+checks the anchors in the file's `rekor_anchors` list offline; see
+[docs/extension-receipts.md](docs/extension-receipts.md) ("Rekor anchors").
 
 **Which apps are covered?** Browser: Claude and ChatGPT are checked at input
 and on the network; Gemini and Copilot are checked at input. Desktop proxy: Claude, ChatGPT,
@@ -1228,7 +1241,7 @@ coriqo-verify ~/.byoai/recorder/ledger.db   # check it offline, anytime
 ```
 
 `byoai-verify receipts receipts.json --pub <hex>` (same command as `coriqo-verify receipts`) checks the signed
-receipts a browser extension made, offline; see [docs/extension-receipts.md](docs/extension-receipts.md).
+receipts a browser extension made, offline (with `--rekor-key PEM` and `--require-rekor` for their Rekor anchors); see [docs/extension-receipts.md](docs/extension-receipts.md).
 
 `coriqo-verify` re-derives every hash from the stored ledger rather than
 trusting what's on disk, so it catches a tampered row, a deleted one, or a

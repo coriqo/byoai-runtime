@@ -5,6 +5,7 @@ Usage::
     coriqo-verify <ledger.db> [--pubkey B64] [--json]
     coriqo-verify receipt <file> --pubkey KEY [--rekor-key PEM] [--require-rekor] [--json]
     coriqo-verify receipts <file.json> --pub HEX [--expect-first-seq N] [--expect-head HEX]
+                           [--rekor-key PEM] [--require-rekor]
 
 Exit code 0 means the record verified clean. Exit code 1 means the record
 cannot be relied upon and the reasons are printed. Exit code 2 means the input
@@ -565,13 +566,18 @@ def _receipts_run(argv: list[str]) -> int:
         prog="coriqo-verify receipts",
         description="Check a browser's signed receipts offline.",
     )
-    ap.add_argument("file", help="JSON file: a list of receipts, or an object with a 'receipts' list")
+    ap.add_argument("file", help="JSON file: a list of receipts, or an object with a 'receipts' "
+                    "list and optionally a 'rekor_anchors' list")
     ap.add_argument("--pub", required=True, help="the browser's public key, 64 hex characters (or base64)")
     ap.add_argument("--expect-first-seq", type=int, default=None, dest="first_seq",
                     help="the seq the chain must start at (needed when it does not start at 0)")
     ap.add_argument("--expect-head", default=None, dest="head",
                     help="hash of the newest receipt, to catch a cut-off tail")
+    _add_rekor_flags(ap)
     args = ap.parse_args(argv)
+    readable, rekor_pem = _read_rekor_key(args.rekor_key)
+    if not readable:
+        return _EXIT_UNREADABLE
     try:
         with open(args.file, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -585,14 +591,18 @@ def _receipts_run(argv: list[str]) -> int:
     except ValueError as exc:
         print(f"FAIL: {exc}")
         return _EXIT_UNREADABLE
+    anchors = None
     if isinstance(data, dict) and "receipts" in data:
+        anchors = data.get("rekor_anchors")
         data = data["receipts"]
     res = verify_receipts(
         data, pinned_key=pinned, require_pinned=True,
         expect_first_seq=args.first_seq, expect_head=args.head,
+        rekor_anchors=anchors, rekor_public_key_pem=rekor_pem, require_rekor=args.require_rekor,
     )
     if res.ok:
-        print(f"OK: {res.count} receipts verify (head {res.head})")
+        extra = f", {res.anchored} Rekor anchor(s) verify" if res.anchored else ""
+        print(f"OK: {res.count} receipts verify (head {res.head}){extra}")
         return _EXIT_OK
     import re
 

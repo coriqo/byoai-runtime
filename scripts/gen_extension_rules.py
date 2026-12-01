@@ -63,9 +63,15 @@ def render_optional() -> str:
     )
 
 
+# Optional origins that are not chat sites: Sigstore's Rekor log, asked for
+# from a click on the Settings page to anchor the receipt chain (rekor-anchor.js).
+OTHER_OPTIONAL_ORIGINS = ("https://rekor.sigstore.dev/*",)
+
+
 def render_manifest() -> str:
     m = json.loads(MANIFEST.read_text())
-    m["optional_host_permissions"] = [f"https://{o['host']}/*" for o in optional_sites()]
+    m["optional_host_permissions"] = [f"https://{o['host']}/*" for o in optional_sites()] + list(
+        OTHER_OPTIONAL_ORIGINS)
     return json.dumps(m, indent=2) + "\n"
 SITES_TARGET = TARGET.parent / "shield-sites.js"
 
