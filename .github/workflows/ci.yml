@@ -74,6 +74,8 @@ jobs:
         working-directory: web
       - run: npx vitest run tests/extension
         working-directory: web
+      - run: node --test tests/extension/*.node-test.mjs
+        working-directory: web
 
   build:
     name: Build distribution
