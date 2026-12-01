@@ -35,7 +35,9 @@
           "chat.openai.com"
         ],
         "compose": [
-          "#prompt-textarea"
+          "#prompt-textarea",
+          "form[data-chatgpt-composer] [data-composer-markdown][contenteditable=\"true\"]",
+          "textarea#mobile-composer-prompt"
         ],
         "send": [
           "button[data-testid=\"send-button\"]"
