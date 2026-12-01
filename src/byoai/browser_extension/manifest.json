@@ -84,6 +84,7 @@
         "work-scope.js",
         "shield-account-store.js",
         "shield-nudge.js",
+        "site-profiles.js",
         "content-relay.js"
       ],
       "run_at": "document_start"

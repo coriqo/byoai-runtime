@@ -66,7 +66,7 @@
    * paired Shield). Until it arrives nothing is rewritten; with no policy
    * heard from Shield yet, the privacy-first default applies: redact.
    */
-  let config = { consented: false, mode: 'redact', apps: null, paused: [], actions: {}, files: {} }
+  let config = { consented: false, mode: 'redact', apps: null, paused: [], chat_paths: [], actions: {}, files: {} }
   const { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime } = core
     ? core.engine(RULES, () => config)
     : {
@@ -97,6 +97,9 @@
         apps: c.apps && typeof c.apps === 'object' ? c.apps : null,
         // Apps the person paused for a while from the popup: left alone until the pause ends.
         paused: Array.isArray(c.paused) ? c.paused.filter((a) => typeof a === 'string') : [],
+        // Exact send paths Shield's policy added for this app, already cleaned by
+        // site-profiles.js in the relay; tried after the built-in ones.
+        chat_paths: Array.isArray(c.chat_paths) ? c.chat_paths.filter((p) => typeof p === 'string').slice(0, 5) : [],
         actions: cleanActions(c.actions),
         files: cleanFiles(c.files),
       }
@@ -346,6 +349,9 @@
     /\/v1\/messages/, // Messages-API agent wire
     /\/v1\/chat\/completions/,
   ]
+  // A built-in send path, or one Shield's policy added: matched whole (no query), never as a prefix.
+  const isChatPath = (path) => CHAT_PATHS.some((re) => re.test(path)) ||
+    config.chat_paths.includes(String(path).split('?')[0])
   const orig = window.fetch
 
   // One send whose body is in hand as a string: inspect, maybe rewrite,
@@ -725,7 +731,7 @@
       // Only sends: chat wires take a POST. A GET (a read), or a PUT/PATCH/DELETE
       // to a matching path (a rename, a delete), is not a message.
       const method = String((init && init.method) || (isRequestObject ? input.method : 'POST')).toUpperCase()
-      const isChat = CHAT_PATHS.some((p) => p.test(path))
+      const isChat = isChatPath(path)
       const body = init && init.body
       if (filesGoverned() && (method === 'POST' || method === 'PUT')) {
         const known = knownUploadEndpoint(method, url)
@@ -830,7 +836,7 @@
       // fall back to XHR after fetch refused it).
       try {
         const p = m && String(m.url).replace(/^https?:\/\/[^/]+/, '')
-        if (m && !m.held && m.method === 'POST' && typeof body === 'string' && CHAT_PATHS.some((re) => re.test(p))) {
+        if (m && !m.held && m.method === 'POST' && typeof body === 'string' && isChatPath(p)) {
           lastInspected = Date.now()
           const r = inspect(body)
           emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), ...r.facts,

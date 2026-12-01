@@ -33,6 +33,7 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from byoai.integrations.shield_extra_sites import validate_extra_sites
+from byoai.integrations.shield_site_profiles import validate_site_profiles
 from byoai.integrations.shield_work_scope import (
     validate_discovery_mode,
     validate_on_personal_account,
@@ -61,7 +62,7 @@ __all__ = [
 
 MODES = {"observe", "redact", "block"}
 RETENTION_DAYS = {7, 30, 90, 365}
-LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice", "extra_sites",
+LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice", "extra_sites", "site_profiles",
                  "work_domains", "work_tenant_ids", "discovery_mode", "on_personal_account")
 
 
@@ -108,6 +109,11 @@ def validate_policy(policy: dict[str, Any]) -> dict[str, Any]:
     if "extra_sites" in policy:
         try:
             normalized["extra_sites"] = validate_extra_sites(policy["extra_sites"])
+        except ValueError as exc:
+            raise PolicyValidationError(str(exc)) from exc
+    if "site_profiles" in policy:
+        try:
+            normalized["site_profiles"] = validate_site_profiles(policy["site_profiles"])
         except ValueError as exc:
             raise PolicyValidationError(str(exc)) from exc
     for key, fn in (("work_domains", validate_work_domains),
