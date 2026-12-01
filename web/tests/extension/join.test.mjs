@@ -533,13 +533,23 @@ describe('skip for now never leaves a dead page', () => {
     const js = read('login.js')
     const body = js.match(/async function onSkip\(\) \{[\s\S]*?\n\}/)[0]
     expect(body).toMatch(/window\.close\(\)/)
-    expect(body).toMatch(/showStep\('skipped'\)/)
+    expect(body).toMatch(/showSkipped\(\)/)
+    // the screen changes before the close, never after waiting on the background
+    expect(body.indexOf('showSkipped()')).toBeLessThan(body.indexOf('window.close()'))
+    const shown = js.match(/const SKIPPED = \{[\s\S]*?\nasync function showSkipped\(\) \{[\s\S]*?\n\}/)[0]
+    // "all set" only when capture is agreed; otherwise it says one step is left and offers to turn it on
+    expect(shown).toMatch(/agent\.getConsent/)
+    expect(shown).toMatch(/r\?\.granted === true \? 'on' : r\?\.granted === false \? 'off' : 'unknown'/)
+    expect(shown).toMatch(/catch \{ return 'unknown' \}/)
+    expect(shown).toMatch(/One step left/)
+    expect(shown).toMatch(/showStep\('skipped'\)/)
+    expect(read('login.html')).not.toMatch(/You're protected/)
     expect(js).toMatch(/\['request', 'join', 'done', 'skipped'\]/)
-    expect(js).toMatch(/getURL\('welcome\.html#on'\)/)
-    const welcome = read('welcome.js')
-    expect(welcome).toMatch(/location\.hash === '#on'/)
-    expect(welcome).toMatch(/agent\.getConsent[\s\S]*r\?\.granted === true/)
+    // agreed: the try-it steps right here; not agreed: a button to the welcome page's consent question
+    expect(shown).toMatch(/el\('tryit'\)\.hidden = state !== 'on'/)
+    expect(shown).toMatch(/el\('turn-on'\)\.hidden = state === 'on'/) // never a screen with nothing to press
+    expect(js).toMatch(/getURL\('welcome\.html'\)/)
     const html = read('login.html')
-    expect(html).toMatch(/<section class="step" id="step-skipped">[\s\S]*id="try-now"[\s\S]*<\/section>/)
+    expect(html).toMatch(/<section class="step" id="step-skipped">[\s\S]*id="sample"[\s\S]*chatgpt\.com[\s\S]*claude\.ai[\s\S]*id="turn-on"[\s\S]*<\/section>/)
   })
 })

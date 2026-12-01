@@ -116,7 +116,7 @@
     button.skip:hover { border-color: var(--brand); color: var(--brand); }
     button.skip:active { transform: scale(.985); }
     button.skip:disabled { opacity: .55; cursor: default; transform: none; }
-    #step-join button.primary, #step-join button.secondary, #try-now, #connect { margin-top: var(--space-md); }
+    #step-join button.primary, #step-join button.secondary, #connect { margin-top: var(--space-md); }
     button.link { border: 0; background: none; padding: 0; min-height: 0; width: auto; margin: 0; color: var(--azure-soft);
       font-weight: var(--weight-semibold); }
     button.link:hover { text-decoration: underline; text-underline-offset: 2px; }
@@ -155,6 +155,23 @@
     details.sees summary { cursor: pointer; padding: var(--space-sm) var(--space-md); font-weight: var(--weight-medium); color: var(--ink); font-size: var(--text-xs); }
     details.sees p { margin: 0 var(--space-md) var(--space-sm); font-size: var(--text-xs); color: var(--ink-soft); }
     details.sees p b { color: var(--ink); }
+    .tryit { margin-top: var(--space-md); }
+    .tryit h2 { margin: 0 0 var(--space-xs); font-size: var(--text-md); font-weight: var(--weight-semibold); }
+    .try-steps { list-style: none; margin: var(--space-md) 0 0; padding: 0; display: grid; gap: var(--space-lg); }
+    .try-steps li { display: grid; grid-template-columns: 28px 1fr; gap: var(--space-md); align-items: start; }
+    .try-steps .n { width: 28px; height: 28px; border-radius: var(--radius-pill); display: grid; place-items: center;
+      background: var(--brand-tint); border: 1px solid var(--brand-line); color: var(--brand); font-size: var(--text-sm);
+      font-weight: var(--weight-semibold); }
+    #sample { margin: 0 0 var(--space-sm); padding: var(--space-md); white-space: pre-wrap; font-family: var(--font-mono);
+      font-size: var(--text-xs); line-height: 1.6; background: var(--brand-tint); border: 1px solid var(--brand-line);
+      border-radius: var(--radius); color: var(--ink); }
+    .apps { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-sm); }
+    .app { flex: 1 1 120px; display: inline-flex; justify-content: center; align-items: center; min-height: 40px;
+      padding: 0 var(--space-md); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--field);
+      color: var(--ink); font-size: var(--text-sm); font-weight: var(--weight-medium); text-decoration: none; }
+    .app:hover { border-color: var(--brand-line); color: var(--brand); }
+    .app:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+    #turn-on { margin-top: var(--space-md); }
     .fine { color: var(--ink-soft); font-size: var(--text-xs); margin: var(--space-xl) 0 0; text-wrap: pretty; line-height: 1.6; }
     .fine a, .card a { color: var(--azure-soft); text-underline-offset: 2px; }
     .nearest { margin: var(--space-md) 0 var(--space-xs); font-size: var(--text-sm); }
@@ -243,10 +260,35 @@
 
   <section class="step" id="step-skipped">
     <div class="card">
-      <p><b>You're protected.</b> Shield is working in this browser, with or without Coriqo.</p>
+      <p><b id="skipped-title"></b></p>
+      <p id="skipped-text"></p>
     </div>
-    <button class="primary" id="try-now">Try it now</button>
-    <p class="fine" style="text-align: center">Connect to Coriqo any time from the Shield icon in your toolbar.</p>
+
+    <div class="card tryit" id="tryit" hidden>
+      <h2>Try it now</h2>
+      <p>Send this made-up message to an AI. Shield swaps the email, phone and card for labels before the AI sees them.</p>
+      <ol class="try-steps">
+        <li><span class="n" aria-hidden="true">1</span>
+          <div>
+            <pre id="sample">Draft a reply to jane.doe@example.com. Call her on 415-555-0132 and confirm the card 4242 4242 4242 4242.</pre>
+            <button class="primary" id="copy-sample">Copy sample message</button>
+            <p class="fine" id="copied" hidden role="status">Copied. Paste it into the chat and send.</p>
+          </div></li>
+        <li><span class="n" aria-hidden="true">2</span>
+          <div>
+            <p>Open a chat, paste it and press send.</p>
+            <div class="apps">
+              <a class="app" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a>
+              <a class="app" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude</a>
+              <a class="app" href="https://gemini.google.com/app" target="_blank" rel="noopener">Open Gemini</a>
+            </div>
+          </div></li>
+      </ol>
+      <p class="fine">Chat pages that were already open need a reload. On Gemini, Shield checks the message box when you send, which is best effort.</p>
+    </div>
+
+    <button class="primary" id="turn-on" hidden>Turn on protection</button>
+    <p class="fine" style="text-align: center">You can connect to Coriqo any time from the Shield icon in your toolbar.</p>
   </section>
 
   <section class="step" id="step-join">

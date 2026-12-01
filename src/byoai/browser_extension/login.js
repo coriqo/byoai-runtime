@@ -450,14 +450,42 @@ const working = (fn) => async (...args) => {
 
 // Skip for now: remember the choice and close. Nothing is sent anywhere, no token is
 // stored, and no enrolment is attempted; the popup keeps a quiet Sign in entry.
+// The skipped screen says only what is true. Capture agreed: "all set" and the try-it steps.
+// Not agreed: one step left, with a way to turn it on. Unknown (no answer in time): no claim either way.
+const SKIPPED = {
+  on: { title: "You're all set.", text: 'Shield is checking your AI chats in this browser.' },
+  off: { title: 'One step left.', text: 'Shield is installed but not checking anything yet. Turn it on to protect your AI chats.' },
+  unknown: { title: 'Skipped for now.', text: "Shield couldn't say whether it is checking your AI chats yet. Open its start page to check." },
+}
+function renderSkipped(state) {
+  el('skipped-title').textContent = SKIPPED[state].title
+  el('skipped-text').textContent = SKIPPED[state].text
+  el('tryit').hidden = state !== 'on' // the sample only helps once Shield is checking
+  // Off or unknown: always a way forward, to the welcome page that asks (or confirms) capture.
+  el('turn-on').hidden = state === 'on'
+  el('turn-on').textContent = state === 'off' ? 'Turn on protection' : 'Open Shield start page'
+}
+async function consentState() {
+  try {
+    const r = await Promise.race([sendBg({ type: 'agent.getConsent' }), new Promise((res) => setTimeout(() => res(null), 1500))])
+    return r?.granted === true ? 'on' : r?.granted === false ? 'off' : 'unknown'
+  } catch { return 'unknown' }
+}
+async function showSkipped() {
+  renderSkipped('unknown')
+  showStep('skipped')
+  renderSkipped(await consentState())
+}
+
 async function onSkip() {
   if (busy) return
   await new Promise((resolve) => chrome.storage.local.set({ [SKIP_KEY]: { at: Date.now() } }, resolve))
   el('skip').disabled = true
-  // Usually this tab was opened from the welcome page, so closing it lands the person back on its
-  // "Try it now". If the browser keeps the tab open, show a done state instead of a dead page.
-  showStep('skipped') // what the person sees if the browser keeps this tab open
+  // Usually this tab was opened from the welcome page, so closing it lands the person back there.
+  // If the browser keeps the tab open, it shows the skipped screen instead of a dead page.
+  const shown = showSkipped()
   try { window.close() } catch { /* stays open */ }
+  await shown
 }
 
 async function init() {
@@ -466,8 +494,15 @@ async function init() {
     // Esc skips, but never while a sign-in is under way or on the later steps.
     if (e.key === 'Escape' && el('step-request').classList.contains('active') && !el('skip').disabled) onSkip()
   })
-  el('try-now').addEventListener('click', () => {
-    chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html#on') })
+  el('copy-sample').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(el('sample').textContent)
+      el('copied').hidden = false
+    } catch { /* the text is on screen to copy by hand */ }
+  })
+  // Not agreed yet: the welcome page asks the consent question.
+  el('turn-on').addEventListener('click', () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') })
     try { window.close() } catch { /* stays open */ }
   })
   el('oauth-start').addEventListener('click', working(onOAuth))
