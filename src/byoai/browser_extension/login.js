@@ -451,14 +451,16 @@ const working = (fn) => async (...args) => {
 
 // Skip for now: remember the choice and close. Nothing is sent anywhere, no token is
 // stored, and no enrolment is attempted; the popup keeps a quiet Sign in entry.
-// The skipped screen says only what is true. Capture agreed: "all set" and the try-it steps.
+// The skipped screen says only what is true. Capture agreed: "Shield is on" and the try-it steps
+// (consent alone; whether details are swapped also depends on the mode, so that is not promised here).
 // Not agreed: one step left, with a way to turn it on. Unknown (no answer in time): no claim either way.
 const SKIPPED = {
-  on: { title: "You're all set.", text: 'Shield is checking your AI chats in this browser.' },
+  on: { title: 'Shield is on.', text: 'It checks what you send to AI chats in this browser for secrets and personal details.' },
   off: { title: 'One step left.', text: 'Shield is installed but not checking anything yet. Turn it on to protect your AI chats.' },
   unknown: { title: 'Skipped for now.', text: "Shield couldn't say whether it is checking your AI chats yet. Open its start page to check." },
 }
 function renderSkipped(state) {
+  el('skipped-card').dataset.state = state
   el('skipped-title').textContent = SKIPPED[state].title
   el('skipped-text').textContent = SKIPPED[state].text
   el('tryit').hidden = state !== 'on' // the sample only helps once Shield is checking

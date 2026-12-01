@@ -155,6 +155,18 @@
     details.sees summary { cursor: pointer; padding: var(--space-sm) var(--space-md); font-weight: var(--weight-medium); color: var(--ink); font-size: var(--text-xs); }
     details.sees p { margin: 0 var(--space-md) var(--space-sm); font-size: var(--text-xs); color: var(--ink-soft); }
     details.sees p b { color: var(--ink); }
+    .status { text-align: center; padding: var(--space-xl) var(--space-lg); }
+    .status h2 { margin: var(--space-md) 0 var(--space-xs); font-size: var(--text-xl); font-weight: var(--weight-semibold); letter-spacing: -.01em; }
+    .status p { margin: 0 auto; max-width: 42ch; color: var(--ink-soft); font-size: var(--text-sm); }
+    .status .badge { width: 48px; height: 48px; margin: 0 auto; border-radius: var(--radius-pill); display: grid; place-items: center;
+      color: var(--ink-soft); background: var(--paper); border: 1px solid var(--line); }
+    .status .badge svg { width: 24px; height: 24px; display: none; }
+    .status[data-state="on"] .badge { color: var(--validated); background: var(--validated-bg); border-color: var(--validated-line);
+      box-shadow: 0 0 0 6px var(--validated-halo); }
+    .status[data-state="on"] .i-on { display: block; }
+    .status[data-state="off"] .badge { color: var(--pending-ink); background: var(--pending-bg); border-color: var(--pending-line);
+      box-shadow: 0 0 0 6px var(--pending-halo); }
+    .status[data-state="off"] .i-off { display: block; } /* unknown: a plain circle, no claim and no alarm */
     .tryit { margin-top: var(--space-md); }
     .tryit h2 { margin: 0 0 var(--space-xs); font-size: var(--text-md); font-weight: var(--weight-semibold); }
     .try-steps { list-style: none; margin: var(--space-md) 0 0; padding: 0; display: grid; gap: var(--space-lg); }
@@ -261,8 +273,12 @@
   </section>
 
   <section class="step" id="step-skipped">
-    <div class="card">
-      <p><b id="skipped-title"></b></p>
+    <div class="card status" id="skipped-card" data-state="unknown">
+      <span class="badge" aria-hidden="true">
+        <svg class="i-on" viewBox="0 0 20 20"><path d="M5 10.5l3.2 3.2L15 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg class="i-off" viewBox="0 0 20 20"><path d="M10 5.5v5.5M10 14.2v.3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      </span>
+      <h2 id="skipped-title"></h2>
       <p id="skipped-text"></p>
     </div>
 
