@@ -307,7 +307,26 @@ async function currentApp() {
     const health = (await chrome.storage.local.get('health_unmatched')).health_unmatched || {}
     const stale = Object.keys(health).filter((k) => Date.now() - health[k] < 24 * 3600 * 1000)
       .map((k) => ({ claude: 'Claude', chatgpt: 'ChatGPT' })[k]).filter(Boolean)
-    return { host, name: APPS[host] || null, lastSeen: seen[host] || null, outdated: stale,
+    const name = APPS[host] || null
+    // Known AI tools Shield does not check yet. Shown here only; the host is never recorded or sent.
+    let aiTool = null
+    let optional = null
+    let enabledExtra = null
+    if (!name && host) {
+      const hostname = new URL(tab.url).hostname
+      const D = globalThis.ShieldAiDomains
+      const curated = D.optionalSite(hostname, globalThis.SHIELD_OPTIONAL_SITES)
+      if (curated) {
+        // Switched on by policy: Shield checks it, so say that (not "doesn't watch").
+        const policy = (await chrome.storage.local.get('shield_policy')).shield_policy
+        const on = globalThis.SHIELD_EXTRA_SITES.cleanExtraSites(policy?.extra_sites, globalThis.SHIELD_OPTIONAL_SITES)
+        if (on.some((s) => s.host === curated.host)) enabledExtra = curated
+        else optional = curated
+      } else {
+        aiTool = D.knownAiTool(hostname, await D.loadAiDomains())
+      }
+    }
+    return { host, name, lastSeen: seen[host] || null, outdated: stale, aiTool, optional, enabledExtra,
       seen, notedToday: today?.day === new Date().toDateString() ? today.n : 0 }
   } catch {
     return { host: '', name: null, lastSeen: null, seen: {}, notedToday: 0 }
@@ -478,13 +497,19 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
         ? ` on this tab, but has not noted a message in over a week. Send one to check it still works.`
         : ' on this tab. No message noted yet. Send one to check it works.')
     }
+  } else if (app.enabledExtra) {
+    tab.textContent = `Shield checks ${app.enabledExtra.vendor} on this tab: your administrator turned it on.`
+  } else if (app.optional) {
+    tab.textContent = `${app.optional.vendor} is an AI tool Shield can check, but it is not turned on here. An admin can turn it on in Shield policy.`
+  } else if (app.aiTool) {
+    tab.textContent = `${app.aiTool} is an AI tool Shield doesn't check yet.`
   } else if (app.host) {
     tab.textContent = `Shield doesn't watch this site (${app.host}).`
   }
-  if (state === 'protecting' && !app.name) {
+  if (state === 'protecting' && !app.name && !app.enabledExtra) {
     tab.append((app.host ? ' ' : '') + 'Shield covers ChatGPT and Claude, where personal details are replaced before a message leaves the page, and Gemini and Copilot, where it checks the message box when you send (best effort).')
   }
-  if (!app.name && state !== 'off') {
+  if (!app.name && !app.enabledExtra && state !== 'off') {
     // The fastest way to see Shield work: open a chat it covers.
     const go = Object.assign(document.createElement('a'), { href: 'https://chatgpt.com/', textContent: 'Try it on ChatGPT', className: 'try' })
     go.addEventListener('click', (ev) => { ev.preventDefault(); chrome.tabs.create({ url: go.href }); window.close() })

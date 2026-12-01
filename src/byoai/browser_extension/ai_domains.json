@@ -1,0 +1,41 @@
+{
+  "note": "Well-known AI chat sites Shield does not check yet. Popup display only: the host is never recorded or sent. Hosts in sites.json or optional_sites.json stay out of this list, and so do hosts that are not AI-only.",
+  "sites": [
+    {
+      "host": "perplexity.ai",
+      "name": "Perplexity"
+    },
+    {
+      "host": "poe.com",
+      "name": "Poe"
+    },
+    {
+      "host": "character.ai",
+      "name": "Character.AI"
+    },
+    {
+      "host": "meta.ai",
+      "name": "Meta AI"
+    },
+    {
+      "host": "grok.com",
+      "name": "Grok"
+    },
+    {
+      "host": "pi.ai",
+      "name": "Pi"
+    },
+    {
+      "host": "chat.qwen.ai",
+      "name": "Qwen Chat"
+    },
+    {
+      "host": "kimi.com",
+      "name": "Kimi"
+    },
+    {
+      "host": "you.com",
+      "name": "You.com"
+    }
+  ]
+}

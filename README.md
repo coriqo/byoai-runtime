@@ -564,7 +564,10 @@ changes while Shield runs. A damaged log or state file is kept under a new
 name, the intact part carries over, and the event is recorded as an incident
 that stays in `/api/verify`. The browser extension keeps one number, the most
 sealed entries Shield has reported, so a deleted or rolled-back record shows in
-its popup.
+its popup. On a tab that is a well-known AI tool Shield does not check yet
+(the list is `ai_domains.json` in the extension), the popup says so, or says an
+admin can turn the site on when it is one of the curated optional sites; it
+uses the open tab only (no new permission) and never records or sends the host.
 
 What this cannot do: anything running as your user can still edit or delete
 the files. That is detected in the cases above, not prevented, and a wipe of
