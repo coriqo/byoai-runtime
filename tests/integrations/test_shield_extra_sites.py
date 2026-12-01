@@ -46,7 +46,8 @@ def test_unset_behaves_as_today():
 def test_manifest_list_validator_script_and_generator_agree():
     manifest = json.loads((EXT / "manifest.json").read_text())
     hosts = curated_hosts()
-    assert manifest["optional_host_permissions"] == [f"https://{h}/*" for h in hosts]
+    assert manifest["optional_host_permissions"] == [f"https://{h}/*" for h in hosts] + [
+        "https://rekor.sigstore.dev/*"]
     assert "scripting" in manifest["permissions"]
     assert manifest["version"] == "0.11.4"
     # Chrome Web Store limit for the summary the store shows.

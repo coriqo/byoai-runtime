@@ -98,6 +98,76 @@ an email address, a domain or an org id. These rows are current state, not a log
 never acknowledged, and a refused `accounts` part is held back for an hour without affecting counts or receipts.
 Turning sharing off, withdrawing consent, disconnecting or linking again stops them and clears the stored rows.
 
+## Rekor anchors
+
+A browser with no Shield app on the computer can anchor the head of its receipt chain in Sigstore's public Rekor log
+(`rekor.sigstore.dev`), so a later reader can check that the receipts up to that point existed by the log's time and
+were not rewritten after. With the Shield app present the extension never anchors; Shield anchors its own seal chain
+([seal-format.md](seal-format.md) §10.4).
+
+**When.** Off until the person turns on *Timestamp receipts in Sigstore's public log* on the Settings page. That click
+asks for the optional host permission `https://rekor.sigstore.dev/*`; it is never asked for at install, and turning the
+switch off gives the permission back. An administrator can force it off with the managed key `rekor_anchor: "off"`
+(the switch is then hidden). While on, an hourly alarm checks and anchors at most once every 24 hours, only when the
+chain's newest `seq` is higher than the last anchored one, only while capture is on, and only while no Shield app
+answers or was ever paired. A failure is retried after 1, 2, 4 ... minutes, up to 6 hours apart, and never blocks
+anything else.
+
+**Head.** The extension builds one object for the newest stored receipt:
+
+```json
+{"kind": "byoai.receipt_head.v1", "device_id": "dev_...", "seq": 41,
+ "head_hash": "<64 hex>", "at": 1764400100000, "sig": "ed25519:<base64>"}
+```
+
+- `device_id` is derived from the browser's public key exactly as `byoai.recorder.keys.derive_device_id` does
+  (`"dev_"` + the first 26 characters of base32 of `SHA256(raw public key)`, no padding).
+- `seq` is the newest receipt's `seq`; `head_hash` is `hex(SHA256(its signed bytes))`, the value the next receipt's
+  `prev` would carry. `at` is milliseconds since the Unix epoch, from the browser's clock.
+- The head's 32 bytes are `SHA256(C(head without "sig"))` (`receipts_verify.receipt_head_subject`). The browser key
+  signs those 32 bytes; `sig` is in the §6.2 encoding (`"ed25519:" + base64`).
+
+**Log entry.** The 32 bytes are anchored exactly as a Shield checkpoint is (seal-format §10.4): a `hashedrekord`
+entry with `sha256` of the 32 bytes, a DER ECDSA P-256/SHA-256 signature over them by the browser's anchor key, and
+that anchor public key. Nothing else goes to the log: no device id, seq, hash, time, site or count. The anchor key is
+a separate non-extractable WebCrypto ECDSA P-256 key kept in the extension's IndexedDB (`byoai-rekor-anchor-key`).
+The browser's Ed25519 key binds it with the §10.4 statement
+`"byoai-rekor-anchor-key-v1\n" || device_id || "\n" || hex(sha256(anchor SPKI DER))`. A `409 Conflict` from the log is
+handled as in §10.4.
+
+**Stored anchor.** Kept in `chrome.storage.local` `receipt_anchors` (the newest 60):
+
+```json
+{"type": "rekor_hashedrekord_v1", "head": {<head>}, "binding": {<binding>}, "rekor": {<as in §10.4>}}
+```
+
+Turning capture off, or linking the browser to a Coriqo workspace again (which starts a new receipt chain), removes the
+stored anchors with the receipts. A browser linked to Coriqo that shares daily counts also sends the anchors it has
+not sent yet (at most 5 per upload) as `receipt_anchors` next to the receipts. If Coriqo refuses that part, anchors are
+held back for 24 hours and the rest of the upload goes without them.
+
+**Verification** (`receipts_verify.verify_receipt_anchor`, and `verify_receipts(..., rekor_anchors=[...])`; offline,
+never raises). With the browser's public key pinned, an anchor verifies only when:
+
+1. the head has exactly the fields above, `kind` is `byoai.receipt_head.v1`, and `device_id` is the one derived from
+   the pinned key;
+2. `sig` verifies with the pinned key over the head's 32 bytes;
+3. the Rekor entry passes every §10.4 check against the pinned Rekor key (default: the shipped public-good key):
+   `logID`, signed entry timestamp, inclusion proof, the log's signed checkpoint, `data.hash = sha256(32 bytes)`, and
+   the entry signature over the 32 bytes with the entry's key;
+4. the binding is signed by the pinned key and names the entry's key.
+
+`verify_receipts` then checks each anchor against the rows given. Every anchor passed must verify. An anchor whose
+`seq` is a row must have that row's hash, or the chain was rewritten after it was anchored. An anchor whose `seq` is
+past the last row means the tail was cut off; both fail. An anchor for a seq that is not among the rows (an earlier,
+already dropped segment, or rows later folded into a `gap`) neither passes nor fails. `anchored` in the result counts
+the anchors that verify and match a row. With `require_rekor=True` the result fails unless that count is at least
+one; without it a missing anchor is not a finding. Pass only the anchors of the chain being checked.
+
+What an anchor adds: the receipts up to the anchored head existed at the log's `integratedTime`, so they cannot have
+been rewritten later without the anchor failing. It does not prove the browser's clock (`at`) was right, and, like the
+receipts, it says nothing about what happened outside the extension.
+
 ## Checking receipts from a file
 
 `byoai-verify receipts` (the same command as `coriqo-verify receipts`) checks a JSON file of receipts: either a list of
@@ -105,7 +175,20 @@ receipts, or an object with a `receipts` list. It runs `verify_receipts` with th
 
 ```
 byoai-verify receipts receipts.json --pub <64 hex characters> [--expect-first-seq N] [--expect-head HEX]
+                      [--rekor-key PEM] [--require-rekor]
 ```
+
+**What an anchor list can and cannot prove.** A verified anchor whose `seq` is a receipt in the chain must match
+that receipt, and one past the chain's end is a cut-off tail; both are findings. An anchor whose `seq` is no longer a
+receipt (dropped from the start, or folded into a signed gap, which the extension does honestly when unsent receipts
+fill its store) proves nothing about the receipts supplied and is listed in `uncovered_anchor_seqs`, not failed. An
+anchor inside the chain that no receipt or gap covers is a finding. The anchors checked are the ones supplied with the
+receipts, and whoever supplies them can leave one out. To catch a chain rewritten after it was anchored, take the
+anchors from an independent source: the copy Coriqo received, or the Rekor log searched by the browser's anchor key.
+
+When the file is an object, its optional `rekor_anchors` list is checked as in "Rekor anchors" above, against the
+Rekor key in the `--rekor-key` PEM file (default: the shipped public-good key). `--require-rekor` fails unless at least
+one anchor verifies and matches a receipt. On success the line adds `, <n> Rekor anchor(s) verify` when there are any.
 
 `--pub` is the browser's public key as 64 hex characters (the extension's `public_key_hex`); base64 is accepted too.
 It prints `OK: <n> receipts verify` and exits 0, or `FAIL: first failing seq <n> (row <i>): <reason>` and exits 1.

@@ -29,7 +29,7 @@ const OPT = load().SHIELD_OPTIONAL_SITES
 const H = curated[0].host
 
 test('manifest list, generated script and optional_sites.json agree; no broad pattern', () => {
-  eq(manifest.optional_host_permissions, curated.map((c) => `https://${c.host}/*`))
+  eq(manifest.optional_host_permissions, [...curated.map((c) => `https://${c.host}/*`), 'https://rekor.sigstore.dev/*'])
   eq(OPT.map((o) => o.host), curated.map((c) => c.host))
   assert.ok(manifest.permissions.includes('scripting'))
   for (const p of manifest.optional_host_permissions) assert.match(p, /^https:\/\/[a-z0-9.-]+\/\*$/)

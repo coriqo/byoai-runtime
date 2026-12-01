@@ -458,3 +458,59 @@ def test_receipt_verifier_never_raises_on_deep_nesting(tmp_path):
                 {"kind": "byoai.receipt.v2", "payload": {"a": 1},
                  "merkle": {"checkpoint": {"sig": "x", "x": deep}}}):
         assert verify_device_receipt(rec, pk, require_rekor=True)["ok"] is False
+
+
+# -- 409 Conflict: the log already holds this entry --------------------------
+
+
+def _preload(anchorer, rekor, cp):
+    """The log already holds this checkpoint's entry (e.g. an earlier submit
+    reached the log but its answer was lost)."""
+    from byoai.recorder.rekor_anchor import build_hashedrekord_request
+
+    key = load_or_create_anchor_key(anchorer.key_dir)
+    req = build_hashedrekord_request(key, anchored_bytes(cp))
+    uuid, _ = rekor.add(req)
+    rekor.by_key[rekor.entry_key(req)] = uuid
+    return uuid
+
+
+def test_conflict_fetches_and_stores_existing_entry(anchorer, rekor):
+    rekor.conflict_on_duplicate = True
+    cp = _checkpoint(anchorer.device_key)
+    uuid = _preload(anchorer, rekor, cp)
+    anchorer.offer(cp)
+    anchor = anchorer.run_once()
+    assert anchor is not None and anchor["rekor"]["uuid"] == uuid
+    assert anchorer.state["last_anchored_height"] == 3 and anchorer.state["pending"] is None
+    ok, problems = _verify(anchor, rekor)
+    assert ok, problems
+
+
+def test_conflict_with_someone_elses_entry_is_retried(anchorer, rekor):
+    from byoai.recorder.rekor_anchor import build_hashedrekord_request
+
+    rekor.conflict_on_duplicate = True
+    cp = _checkpoint(anchorer.device_key)
+    uuid = _preload(anchorer, rekor, cp)
+    other = _checkpoint(anchorer.device_key, root="cd" * 32)
+    _, wrong = rekor.add(build_hashedrekord_request(
+        load_or_create_anchor_key(anchorer.key_dir), anchored_bytes(other)))
+    rekor.answer_for[uuid] = wrong
+    anchorer.offer(cp)
+    assert anchorer.run_once() is None
+    assert "not this anchor's entry" in anchorer.state["last_error"]
+    assert anchorer.state["attempts"] == 1 and anchorer.state["anchors"] == []
+
+
+def test_conflict_without_location_is_an_error():
+    import httpx
+
+    from byoai.integrations.shield_rekor import RekorError
+
+    def handler(request):
+        return httpx.Response(409, json={"code": 409})
+
+    client = RekorClient("https://fake.rekor.test", transport=httpx.MockTransport(handler))
+    with pytest.raises(RekorError, match="location"):
+        client.submit({"spec": {}})

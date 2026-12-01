@@ -35,12 +35,40 @@ async function renderEndpoint() {
   }
 }
 
+const REKOR_ORIGIN = 'https://rekor.sigstore.dev/*'
+
+async function renderRekor() {
+  const r = await withTimeout(send({ type: 'agent.rekorStatus' }), 3000).catch(() => null)
+  if (!r || r.error) return
+  if (r.managedOff) { el('rekor-section').hidden = true; return }
+  el('rekor-on').checked = r.on && r.permission
+  const msg = el('rekor-msg')
+  msg.className = 'msg'
+  if (r.shield) msg.textContent = 'The Shield app on this computer timestamps its own records, so this browser does not.'
+  else if (r.on && !r.permission) msg.textContent = 'Off: permission to reach rekor.sigstore.dev was not given.'
+  else if (r.on && r.lastError) { msg.className = 'msg bad'; msg.textContent = 'The last try failed. It is tried again later.' }
+  else if (r.on && r.lastAt) msg.textContent = `Last timestamp ${new Date(r.lastAt).toLocaleString()}.`
+  else msg.textContent = ''
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   el('version').textContent = `v${chrome.runtime.getManifest?.().version ?? ''}`
   el('ext-id').textContent = chrome.runtime.id
   try { el('ext-origin').textContent = new URL(chrome.runtime.getURL('')).origin } catch { /* not shown */ }
   renderCapture()
   renderEndpoint()
+  renderRekor()
+  el('rekor-on').addEventListener('change', async () => {
+    const want = el('rekor-on').checked
+    let on = false
+    // Asked only here, from the person's click: never at install.
+    try {
+      if (want) on = await chrome.permissions.request({ origins: [REKOR_ORIGIN] })
+      else await chrome.permissions.remove({ origins: [REKOR_ORIGIN] })
+    } catch { on = false }
+    await withTimeout(send({ type: 'agent.setRekorAnchor', on }), 3000).catch(() => null)
+    renderRekor()
+  })
   chrome.storage.local.get('badge_count').then((v) => { el('badge-count').checked = v.badge_count !== false }).catch(() => {})
   el('badge-count').addEventListener('change', () => {
     chrome.storage.local.set({ badge_count: el('badge-count').checked }) // the icon updates on the next chat page load or send

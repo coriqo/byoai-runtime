@@ -20,6 +20,7 @@ const req = createRequire(import.meta.url)
 const S = req(path.join(EXT, 'browser-sync.js'))
 const K = req(path.join(EXT, 'browser-key.js'))
 const RECEIPTS = req(path.join(EXT, 'shield-receipts.js'))
+const REKOR = req(path.join(EXT, 'rekor-anchor.js'))
 const ACCOUNT_STORE = req(path.join(EXT, 'shield-account-store.js'))
 const VECTOR = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', 'browser_sync_vector.json'), 'utf8'))
 const subtle = webcrypto.subtle
@@ -287,7 +288,7 @@ async function tick({ pinned, shieldUp = false, share, managed, consent = true, 
     managed: { get: async () => (managed ? { coriqo_browser_sync: managed } : {}) },
   } }
   const key = await vectorKey()
-  const g = { BrowserSync: S, BrowserKey: { sign: signWith(key) }, ShieldReceipts: RECEIPTS, ShieldAccountStore: ACCOUNT_STORE }
+  const g = { BrowserSync: S, BrowserKey: { sign: signWith(key) }, ShieldReceipts: RECEIPTS, ShieldAccountStore: ACCOUNT_STORE, RekorAnchor: REKOR }
   const fn = new Function('chrome', 'fetch', 'globalThis', 'crypto', 'restore', 'consentOn', 'STATS', 'PIN_KEY', 'getEndpoint', 'RULE_TIERS', code)(
     chrome, fetchImpl, g, webcrypto, async () => {}, consent, { KEY: 'local_counts' }, 'pinned_shield',
     async () => 'http://127.0.0.1:17831/api/browser', TIERS)

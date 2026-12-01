@@ -760,6 +760,17 @@ created on first use). Rotation writes a new key and keeps the old one as
 No entry content, host, app, count, height, device id or device key goes to
 the log. Rekor's canonical body keeps only these fields.
 
+When the log already holds the entry it answers `409 Conflict` with the
+existing entry's `Location` (`/api/v1/log/entries/<uuid>`). The submitter then
+fetches that entry with `GET` and stores it like a fresh one, but only when its
+body has the same `data.hash` and the same anchor public key as the request
+(the signature may differ: ECDSA signatures are randomised). Anything else is a
+failure and is retried later. The stored entry is verified as below either way.
+
+The browser extension anchors its receipt chain head with the same entry,
+anchor-key binding and checks; its anchored bytes and stored object are in
+[extension-receipts.md](extension-receipts.md) ("Rekor anchors").
+
 **Binding.** The device Ed25519 key signs (6.2 encoding)
 
 ```

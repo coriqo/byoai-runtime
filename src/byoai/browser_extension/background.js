@@ -44,7 +44,7 @@ const hasConsent = async () => { await restore(); return consentOn }
 importScripts('extra-sites.js', 'shield-optional.js', 'shield-stats.js')
 importScripts('site-profiles.js')
 importScripts('work-scope.js')
-importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js', 'shield-account-store.js')
+importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js', 'shield-account-store.js', 'rekor-anchor.js')
 // The shipped ruleset is written for the page world (it sets window.__shieldRules). The worker reads
 // only each rule's name and tier from it, for the daily counts' "tier:rule" keys.
 globalThis.window = globalThis
@@ -448,6 +448,7 @@ chrome.runtime.onMessageExternal.addListener((msg, sender, reply) => {
 chrome.runtime.onInstalled.addListener((details) => {
   chrome.action.setBadgeText({ text: '' })
   ensureBrowserSyncAlarm()
+  ensureRekorAlarm()
   syncExtraFromStore() // an update may have dropped runtime-registered scripts
   // First install: show exactly what this does and ask, before anything runs.
   // Also for someone upgrading from a build that asked less (before 0.5 it
@@ -463,7 +464,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 // A worker that starts fresh (cold start, after termination, after browser
 // restart) resumes from what it persisted — or, finding nothing, honestly
 // reports the gap.
-chrome.runtime.onStartup.addListener(() => { syncExtraFromStore(); ensureBrowserSyncAlarm() })
+chrome.runtime.onStartup.addListener(() => { syncExtraFromStore(); ensureBrowserSyncAlarm(); ensureRekorAlarm() })
 restore()
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -517,6 +518,9 @@ async function persist() {
 
 // Bumped whenever the account rows are cleared (link, share back on, consent change) so a read already in progress can't put them back.
 let accountEpoch = 0
+// Bumped whenever the receipt chain is replaced (capture off, a new link), so an anchor
+// request already out for the old chain cannot write its result back.
+let rekorEpoch = 0
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg?.type === 'account.row') {
@@ -605,17 +609,20 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     restore().then(() => {
       consentOn = msg.granted === true          // first, before any other await
       accountEpoch++
+      rekorEpoch++
       if (!consentOn) dropEverythingWaiting()
       const done = consentOn
         ? chrome.storage.local.set({ [CONSENT_KEY]: { version: CONSENT_VERSION, at: Date.now() } })
           .then(() => { getEndpoint().then((e) => refreshPolicy(e)) })
         : chrome.storage.local.remove([CONSENT_KEY, LAST_CAPTURE_KEY, TODAY_KEY, POLICY_KEY, HEALTH_KEY, STATS.KEY, STATS.LOG_KEY,
           // Unsent receipts go too: "turn it off" removes anything waiting to be sent. The next one starts a new chain.
-          globalThis.ShieldReceipts?.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore?.KEY].filter(Boolean))
+          globalThis.ShieldReceipts?.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore?.KEY,
+          // Their Rekor anchors go with them: they name seqs of the chain that was just removed.
+          globalThis.RekorAnchor?.ANCHORS_KEY, globalThis.RekorAnchor?.STATE_KEY].filter(Boolean))
           .then(async () => {
             // A batch already built for upload holds receipts too; drop it, and what was learned about the last upload.
             const st = (await chrome.storage.local.get(BROWSER_STATE_KEY))[BROWSER_STATE_KEY]
-            if (st) await chrome.storage.local.set({ [BROWSER_STATE_KEY]: { ...st, inflight: null, receipts_acked: null, receipts_hold_until: null, receipts_rejected: null, accounts_hold_until: null } })
+            if (st) await chrome.storage.local.set({ [BROWSER_STATE_KEY]: { ...st, inflight: null, receipts_acked: null, receipts_hold_until: null, receipts_rejected: null, accounts_hold_until: null, anchors_acked_at: null, anchors_hold_until: null } })
           })
           .then(() => syncExtraSites([])) // withdrawn: admin-added sites stop too
       return done
@@ -637,6 +644,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   } else if (msg?.type === 'agent.syncExtraSites') {
     if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
     syncExtraFromStore().then(() => reply?.({ ok: true }), () => reply?.({ error: 'failed' }))
+    return true
+  } else if (msg?.type === 'agent.rekorStatus' || msg?.type === 'agent.setRekorAnchor') {
+    // The Settings switch for Rekor anchoring: only the extension's own pages.
+    if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
+    handleRekor(msg).then((r) => reply?.(r), () => reply?.({ error: 'failed' }))
     return true
   } else if (typeof msg?.type === 'string' && msg.type.startsWith('agent.browser')) {
     // This browser's own Coriqo link: only the extension's pages may ask, never a content script.
@@ -812,6 +824,7 @@ function scheduleFlush() {
 chrome.alarms?.onAlarm?.addListener((alarm) => {
   if (alarm.name === 'shield-retry') flush()
   else if (alarm.name === BROWSER_SYNC_ALARM) browserSyncTick()
+  else if (alarm.name === REKOR_ALARM) rekorTick()
 })
 
 // Request rows whose text_hmac is still being asked for (see agent.capture).
@@ -1023,7 +1036,7 @@ async function browserSyncTick({ force = false } = {}) {
   try {
     await restore()
     const S = globalThis.BrowserSync
-    const store = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY, BROWSER_STATE_KEY, STATS.KEY, globalThis.ShieldReceipts.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore.KEY])
+    const store = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY, BROWSER_STATE_KEY, STATS.KEY, globalThis.ShieldReceipts.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore.KEY, globalThis.RekorAnchor.ANCHORS_KEY])
     const device = store[BROWSER_DEVICE_KEY]
     if (!device?.base || !device?.device_id) return null
     const state = store[BROWSER_STATE_KEY] || {}
@@ -1045,6 +1058,7 @@ async function browserSyncTick({ force = false } = {}) {
       device, state: { ...state, last_attempt_at: Date.now(), receipts_acked: store[RECEIPT_KEY] },
       receipts: { all: store[globalThis.ShieldReceipts.KEY], acked: store[RECEIPT_KEY], signedBytes: globalThis.ShieldReceipts.signedBytes }, localCounts: store[STATS.KEY], tiers: RULE_TIERS,
       accountStore: store[globalThis.ShieldAccountStore.KEY], validateAccount: globalThis.ShieldAccountStore.validate,
+      anchors: { all: store[globalThis.RekorAnchor.ANCHORS_KEY], ackedAt: state.anchors_acked_at },
       now: Date.now(), save,
     })
     // Toggled or disconnected while the request was out: that choice wins over this answer.
@@ -1097,7 +1111,8 @@ async function handleBrowserLink(msg) {
       await globalThis.ShieldReceipts.reset(receiptDeps())
       // A new link never sends the account rows read under the old one.
       accountEpoch++
-      await chrome.storage.local.remove([RECEIPT_KEY, globalThis.ShieldAccountStore.KEY])
+      rekorEpoch++
+      await chrome.storage.local.remove([RECEIPT_KEY, globalThis.ShieldAccountStore.KEY, globalThis.RekorAnchor.ANCHORS_KEY, globalThis.RekorAnchor.STATE_KEY])
       await chrome.storage.local.set({
         [BROWSER_DEVICE_KEY]: { base, device_id: got.device_id, tenant: got.tenant_slug || String(msg.tenant || ''), public_key_hex: hex, at: Date.now() },
         [BROWSER_SHARE_KEY]: { on: msg.share === true }, // only a box the person saw ticked; the administrator's setting, if any, still wins
@@ -1133,5 +1148,78 @@ async function handleBrowserLink(msg) {
     }
     default:
       return { error: 'unknown' }
+  }
+}
+
+/*
+ * Rekor anchoring of the receipt chain head (rekor-anchor.js), for a browser with no Shield app: with Shield, Shield
+ * anchors. Off until the person turns it on in Settings, which asks for the optional rekor.sigstore.dev permission;
+ * an administrator can force it off with the managed `rekor_anchor: "off"`. The alarm is hourly; runOnce sends at
+ * most once a day and only when the chain grew. Nothing here blocks or delays anything else.
+ */
+const REKOR_ALARM = 'rekor-anchor'
+async function managedRekor() {
+  try { return (await chrome.storage.managed.get(['rekor_anchor']))?.rekor_anchor } catch { return undefined }
+}
+async function rekorPermission() {
+  try { return !!(await chrome.permissions.contains({ origins: [globalThis.RekorAnchor.ORIGIN] })) } catch { return false }
+}
+async function ensureRekorAlarm() {
+  try {
+    const choice = (await chrome.storage.local.get(globalThis.RekorAnchor.CHOICE_KEY))[globalThis.RekorAnchor.CHOICE_KEY]
+    if (choice?.on === true && (await managedRekor()) !== 'off') chrome.alarms?.create(REKOR_ALARM, { periodInMinutes: 60 })
+    else chrome.alarms?.clear(REKOR_ALARM)
+  } catch { /* the next start tries again */ }
+}
+
+let rekorBusy = false
+async function rekorTick() {
+  if (rekorBusy) return null
+  rekorBusy = true
+  try {
+    await restore()
+    const A = globalThis.RekorAnchor
+    const store = await chrome.storage.local.get([A.CHOICE_KEY, A.STATE_KEY, globalThis.ShieldReceipts.KEY])
+    const choice = store[A.CHOICE_KEY]
+    const managed = await managedRekor()
+    // Cheap gates first: no Shield probe unless everything else says go.
+    const pre = A.decide({ managed, choice, permission: await rekorPermission(), consent: consentOn, shield: false,
+      headSeq: 0, state: {}, now: Date.now() })
+    if (pre !== 'go') return pre
+    const shield = await desktopShieldPresent()
+    const epoch = rekorEpoch
+    const { outcome, state, anchor } = await A.runOnce({
+      rows: store[globalThis.ShieldReceipts.KEY], state: store[A.STATE_KEY],
+      gate: { managed, choice, permission: true, consent: consentOn, shield }, now: Date.now(), subtle: crypto.subtle,
+      publicKeyHex: () => globalThis.BrowserKey.publicKeyHex(), signWithBrowserKey: (b) => globalThis.BrowserKey.sign(b),
+      getAnchorKey: () => A.anchorKey(), fetchImpl: fetch,
+    })
+    if (outcome !== 'anchored' && outcome !== 'retry') return outcome
+    // Capture turned off, or the browser relinked, while the request was out: the chain it
+    // anchored is gone, so neither its anchor nor its state is written back.
+    if (!consentOn || epoch !== rekorEpoch) return 'stale'
+    const patch = { [A.STATE_KEY]: state }
+    if (anchor) patch[A.ANCHORS_KEY] = A.addAnchor((await chrome.storage.local.get(A.ANCHORS_KEY))[A.ANCHORS_KEY], anchor)
+    await chrome.storage.local.set(patch)
+    return outcome
+  } catch { return 'retry' } finally { rekorBusy = false }
+}
+
+async function handleRekor(msg) {
+  const A = globalThis.RekorAnchor
+  const managed = await managedRekor()
+  if (msg.type === 'agent.setRekorAnchor') {
+    if (managed === 'off') return { error: 'set by your administrator' }
+    await chrome.storage.local.set({ [A.CHOICE_KEY]: { on: msg.on === true } })
+    await ensureRekorAlarm()
+    if (msg.on === true) rekorTick()
+  }
+  const store = await chrome.storage.local.get([A.CHOICE_KEY, A.STATE_KEY, A.ANCHORS_KEY])
+  const state = store[A.STATE_KEY] || {}
+  const anchors = Array.isArray(store[A.ANCHORS_KEY]) ? store[A.ANCHORS_KEY] : []
+  return {
+    managedOff: managed === 'off', on: store[A.CHOICE_KEY]?.on === true, permission: await rekorPermission(),
+    shield: !!(await chrome.storage.local.get(PIN_KEY))[PIN_KEY], anchors: anchors.length,
+    lastAt: Number.isFinite(state.last_at) ? state.last_at : null, lastError: state.last_error || null,
   }
 }
