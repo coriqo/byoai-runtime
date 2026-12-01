@@ -16,9 +16,21 @@ async function choose(granted) {
     el('err').hidden = false
     return
   }
+  show(granted)
+}
+
+function show(granted) {
   el('ask').hidden = true
   if (granted) el('coriqo').before(el('on')) // the try-it panel first, the optional sign-in after
   el(granted ? 'on' : 'off').hidden = false
+}
+
+// welcome.html#on (the connect screen's "Try it now") goes straight to the try-it panel, but only
+// when capture is already agreed; otherwise the consent question is still asked first.
+if (location.hash === '#on') {
+  chrome.runtime.sendMessage({ type: 'agent.getConsent' })
+    .then((r) => { if (r?.granted === true && !el('ask').hidden) show(true) })
+    .catch(() => { /* the consent step stays */ })
 }
 
 el('copy-sample').addEventListener('click', async () => {

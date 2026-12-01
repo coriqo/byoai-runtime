@@ -429,7 +429,7 @@ async function renderShare() {
 }
 
 function showStep(name) {
-  for (const s of ['request', 'join', 'done']) {
+  for (const s of ['request', 'join', 'done', 'skipped']) {
     el(`step-${s}`).classList.toggle('active', s === name)
   }
 }
@@ -453,9 +453,11 @@ const working = (fn) => async (...args) => {
 async function onSkip() {
   if (busy) return
   await new Promise((resolve) => chrome.storage.local.set({ [SKIP_KEY]: { at: Date.now() } }, resolve))
-  setMsg('request-msg', 'Skipped. Shield keeps working on this computer. You can sign in later from the popup.', 'ok')
   el('skip').disabled = true
-  try { window.close() } catch { /* a tab opened by hand stays; the message above is the answer */ }
+  // Usually this tab was opened from the welcome page, so closing it lands the person back on its
+  // "Try it now". If the browser keeps the tab open, show a done state instead of a dead page.
+  showStep('skipped') // what the person sees if the browser keeps this tab open
+  try { window.close() } catch { /* stays open */ }
 }
 
 async function init() {
@@ -463,6 +465,10 @@ async function init() {
   document.addEventListener('keydown', (e) => {
     // Esc skips, but never while a sign-in is under way or on the later steps.
     if (e.key === 'Escape' && el('step-request').classList.contains('active') && !el('skip').disabled) onSkip()
+  })
+  el('try-now').addEventListener('click', () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html#on') })
+    try { window.close() } catch { /* stays open */ }
   })
   el('oauth-start').addEventListener('click', working(onOAuth))
   el('connect').addEventListener('click', working(() => onConnect()))

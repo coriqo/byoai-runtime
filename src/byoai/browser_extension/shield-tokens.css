@@ -45,6 +45,15 @@
   --action:       light-dark(#0A1834, #3d7eff);  /* fill of every control that does something */
   --action-hover: light-dark(#16294F, #709fff);
   --on-action:    light-dark(#ffffff, #0b1220);
+  /* The seal's blue made text-safe, for brand moments (onboarding hero, highlighted
+     controls). Light #2459E0: 5.5:1 on paper, 5.9:1 under white. Dark #6E9BFF: 6.8:1 on
+     the dark field, 6.9:1 under the navy on-brand text (WCAG AA). */
+  --brand:        light-dark(#2459E0, #6E9BFF);
+  --brand-strong: light-dark(#1A47BE, #4F86FF);
+  --on-brand:     light-dark(#ffffff, #0b1220);
+  --brand-tint: color-mix(in srgb, var(--brand) 9%, var(--field));
+  --brand-line: color-mix(in srgb, var(--brand) 32%, transparent);
+  --brand-glow: color-mix(in srgb, var(--seal) 30%, transparent);
 
   /* ---- State. These three carry all state meaning, always with a word,
      a shape or an icon beside them; never colour alone. ---- */

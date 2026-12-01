@@ -527,3 +527,19 @@ describe('review fixes: the price card reads cleanly and never contradicts itsel
     expect(body.match(/el\('join-cost'\)/g).length).toBe(1)
   })
 })
+
+describe('skip for now never leaves a dead page', () => {
+  it('skip closes the tab, and if it stays open shows a done state with Try it now', () => {
+    const js = read('login.js')
+    const body = js.match(/async function onSkip\(\) \{[\s\S]*?\n\}/)[0]
+    expect(body).toMatch(/window\.close\(\)/)
+    expect(body).toMatch(/showStep\('skipped'\)/)
+    expect(js).toMatch(/\['request', 'join', 'done', 'skipped'\]/)
+    expect(js).toMatch(/getURL\('welcome\.html#on'\)/)
+    const welcome = read('welcome.js')
+    expect(welcome).toMatch(/location\.hash === '#on'/)
+    expect(welcome).toMatch(/agent\.getConsent[\s\S]*r\?\.granted === true/)
+    const html = read('login.html')
+    expect(html).toMatch(/<section class="step" id="step-skipped">[\s\S]*id="try-now"[\s\S]*<\/section>/)
+  })
+})
