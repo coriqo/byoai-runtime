@@ -34,7 +34,7 @@ MISSING_BUILD_MESSAGE = (
 )
 
 
-DOWNLOAD_URL = "https://coriqo.io"
+DOWNLOAD_URL = "https://coriqo.io/download"
 
 
 def _wants_html(accept: str | None) -> bool:
