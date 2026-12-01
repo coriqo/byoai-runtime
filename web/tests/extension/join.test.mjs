@@ -68,7 +68,8 @@ describe('join helpers', () => {
   })
 
   it('refuses a tenant that does not match the slug pattern', () => {
-    for (const t of [undefined, '', 'Acme', '1abc', 'a-b', 'a'.repeat(52), 'a b', 5]) {
+    // Since 1b63adb a slug may start with a digit and run to 64 characters ('1abc' is accepted).
+    for (const t of [undefined, '', 'Acme', '_abc', 'a-b', 'a'.repeat(65), 'a b', 5]) {
       expect(acc({ msg: { ...msg, tenant: t } }).ok).toBe(false)
     }
   })
@@ -460,14 +461,17 @@ describe('join offer (price line comes from Coriqo at run time)', () => {
     expect(off).toBeGreaterThan(0)
     expect(call).toBeGreaterThan(off)
   })
+  // A dollar price, not a regex replacement backreference such as '$1' or '.$1'.
+  // A dollar amount, but not a regex replacement like '.$1' (a '$' right after a '.').
+  const PRICE = /(?<!\.)\$\d/
   it('nothing numeric or priced is hardcoded in the shipped files', () => {
     for (const f of ['login.html', 'login.js', 'coriqo-link.js']) {
       const s = fs.readFileSync(path.join(dir, f), 'utf8')
-      expect(s, f).not.toMatch(/\$\d/)
+      expect(s, f).not.toMatch(PRICE)
       expect(s, f).not.toMatch(/per month|per year|a year/i)
     }
     for (const f of fs.readdirSync(dir).filter((x) => /\.(js|html|json|md)$/.test(x))) {
-      expect(fs.readFileSync(path.join(dir, f), 'utf8'), f).not.toMatch(/\$\d/)
+      expect(fs.readFileSync(path.join(dir, f), 'utf8'), f).not.toMatch(PRICE)
     }
   })
 })

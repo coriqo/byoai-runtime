@@ -5,6 +5,7 @@
  * no desktop Shield installed. Offline: a stubbed chrome, no browser.
  */
 import { describe, expect, it } from 'vitest'
+import { CONSENT_VERSION } from './port.mjs'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -195,7 +196,7 @@ describe('service worker', () => {
     expect(w.local.local_counts).toBeUndefined()
   })
   it('counts with consent and no Shield answering, keeps no text, and turning capture off clears it', async () => {
-    const w = worker({ consent: { version: 2, at: 1 } })
+    const w = worker({ consent: { version: CONSENT_VERSION, at: 1 } })
     await w.ask({ type: 'agent.capture', row: { ...row, text: 'mail jane@example.com' } }, w.tab('chatgpt.com'))
     await w.ask({ type: 'agent.capture', row }, w.tab('claude.ai'))
     for (let i = 0; i < 5; i++) await w.settle()
@@ -207,7 +208,7 @@ describe('service worker', () => {
     expect(w.local.local_counts).toBeUndefined()
   })
   it('does not count an app Shield is set not to check', async () => {
-    const w = worker({ consent: { version: 2, at: 1 }, shield_policy: { mode: 'redact', apps: { chatgpt: false } } })
+    const w = worker({ consent: { version: CONSENT_VERSION, at: 1 }, shield_policy: { mode: 'redact', apps: { chatgpt: false } } })
     await w.ask({ type: 'agent.capture', row }, w.tab('chatgpt.com'))
     for (let i = 0; i < 5; i++) await w.settle()
     expect(w.local.local_counts).toBeUndefined()
@@ -216,7 +217,7 @@ describe('service worker', () => {
   describe('badge when rows cannot be delivered', () => {
     const last = (w) => w.badges[w.badges.length - 1]
     const run = async (initial, managed) => {
-      const w = worker({ consent: { version: 2, at: 1 }, ...initial }, managed)
+      const w = worker({ consent: { version: CONSENT_VERSION, at: 1 }, ...initial }, managed)
       for (let i = 0; i < 5; i++) await w.settle()
       await w.ctx.setOfflineIfPaired()
       return last(w)
@@ -313,6 +314,8 @@ describe('activity log: logEntry / appendLog / cleanLog', () => {
   it('the worker writes the log with the counts and clears it with capture off', () => {
     const bg = read('background.js')
     expect(bg).toMatch(/\[STATS\.LOG_KEY\]: STATS\.appendLog\(/)
-    expect(bg).toMatch(/remove\(\[[^\]]*STATS\.KEY, STATS\.LOG_KEY\]\)/)
+    // The capture-off remove() list: check each key is in it, not the exact list.
+    const off = /remove\(\[CONSENT_KEY,[\s\S]*?\]/.exec(bg)?.[0] ?? ''
+    for (const key of ['STATS.KEY', 'STATS.LOG_KEY']) expect(off).toMatch(new RegExp(`\\b${key.replace('.', '\\.')}\\b`))
   })
 })

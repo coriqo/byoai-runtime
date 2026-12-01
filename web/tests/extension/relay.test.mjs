@@ -6,6 +6,7 @@
  * add a second row for a send the page capture already recorded.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CONSENT_VERSION } from './port.mjs'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -25,7 +26,7 @@ function relay() {
       sendMessage(msg, cb) { if (msg.type === 'agent.capture') rows.push(msg.row); cb?.() },
     },
     storage: {
-      local: { get: (_keys, cb) => cb({ consent: { version: 2 }, shield_policy: null }) },
+      local: { get: (_keys, cb) => cb({ consent: { version: CONSENT_VERSION }, shield_policy: null }) },
       onChanged: { addListener() {} },
     },
   }

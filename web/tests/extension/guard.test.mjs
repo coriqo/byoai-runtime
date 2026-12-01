@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { JSDOM } from 'jsdom'
-import { connectPage, fakeChannel, postPort } from './port.mjs'
+import { connectPage, fakeChannel, postPort, CONSENT_VERSION } from './port.mjs'
 import { REPO } from './env.mjs'
 
 const EXT = path.join(REPO, 'src', 'byoai', 'browser_extension')
@@ -67,10 +67,10 @@ function world({ host = 'claude.ai', config, relay = false, reply = () => new Re
   const policy = relay ? { mode: config?.mode ?? 'redact', apps: null, actions } : null
   const ctx = vm.createContext({ window: win, document: doc, location: { host }, CustomEvent: win.CustomEvent,
     Request, Response, TextDecoder, TextEncoder, crypto, FormData, Blob, JSON, URL, ArrayBuffer, Uint8Array,
-    MessageChannel: function () { w.channel = fakeChannel(); return w.channel },
+    MessageChannel: function () { w.channel = fakeChannel(captured); return w.channel },
     setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), Date: { now: () => Date.now() },
     chrome: { runtime: { lastError: undefined, sendMessage: (m, cb) => { if (m.type === 'agent.capture') rows.push(m.row); cb?.() } },
-      storage: { local: { get: (_k, cb) => cb({ consent: { version: 2 }, shield_policy: policy }) }, onChanged: { addListener() {} } } },
+      storage: { local: { get: (_k, cb) => cb({ consent: { version: CONSENT_VERSION }, shield_policy: policy }) }, onChanged: { addListener() {} } } },
   })
   win.postMessage = (data, _origin, transfer) => postPort(win, win.Event, transfer[0], data)
   vm.runInContext(CONSENT_JS, ctx)
@@ -78,7 +78,7 @@ function world({ host = 'claude.ai', config, relay = false, reply = () => new Re
   vm.runInContext(CORE_JS, ctx)
   vm.runInContext(CONTENT_JS, ctx) // listed first in the manifest, so it is listening when the relay posts
   if (relay) vm.runInContext(RELAY_JS, ctx)
-  else connectPage(win, win.Event, { consented: true, mode: 'redact', apps: null, ...config })
+  else connectPage(win, win.Event, { consented: true, mode: 'redact', apps: null, ...config }, captured)
   const post = (raw, p = PATHS[host], init = {}) =>
     win.fetch(`https://${host}${p}`, { method: 'POST', body: raw, ...init })
   return { win, w, sent, captured, rows, post }
@@ -283,7 +283,7 @@ describe('warn without a relay', () => {
     vm.runInContext(CORE_JS, ctx)
     vm.runInContext(CONTENT_JS, ctx)
     // a relay that connects, sets warn, then goes away
-    const relayEnd = connectPage(win, win.Event, { consented: true, mode: 'redact', apps: null, actions: { secret: 'warn' } })
+    const relayEnd = connectPage(win, win.Event, { consented: true, mode: 'redact', apps: null, actions: { secret: 'warn' } }, captured)
     relayEnd.postMessage({ t: 'relay-closed' })
     await win.fetch(`https://claude.ai${PATHS['claude.ai']}`, { method: 'POST', body: body(`${AWS} ${EMAIL}`) })
     expect(promptOf(sent[0])).toBe('[SECRET_1] [EMAIL_1]')

@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { JSDOM, VirtualConsole } from 'jsdom'
-import { fakeChannel } from './port.mjs'
+import { fakeChannel, CONSENT_VERSION } from './port.mjs'
 import { REPO } from './env.mjs'
 
 const EXT = path.join(REPO, 'src', 'byoai', 'browser_extension')
@@ -39,7 +39,7 @@ const HTML = {
 const EDIT_BOX = '<textarea id="prefs"></textarea>'
 const NO_BUTTON = '<div id="c" contenteditable="true" aria-label="Write your prompt to Claude"></div>'
 
-function gate({ host = 'claude.ai', config = {}, html, consent = { version: 2 }, exec = 'ok' } = {}) {
+function gate({ host = 'claude.ai', config = {}, html, consent = { version: CONSENT_VERSION }, exec = 'ok' } = {}) {
   const dom = new JSDOM(`<!doctype html><body>${html ?? HTML[host]}</body>`, { url: `https://${host}/`, virtualConsole: new VirtualConsole() })
   const win = dom.window
   const w = { shadow: null, rows: [], toPage: [], seen: { keydown: 0, click: 0, submit: 0, change: 0, drop: 0, paste: 0 }, texts: [], fileCounts: [] }

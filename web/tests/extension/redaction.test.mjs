@@ -29,6 +29,7 @@ function page(host, config, reply = () => new Response('{}', { status: 200 })) {
   const target = new EventTarget()
   const sent = []
   const captured = []
+  Object.defineProperty(captured, 'texts', { value: [] }) // hidden, so toEqual on the rows ignores it
   const window = {
     location: { host },
     addEventListener: target.addEventListener.bind(target),
@@ -46,7 +47,7 @@ function page(host, config, reply = () => new Response('{}', { status: 200 })) {
   vm.runInContext(CORE_JS, ctx)
   vm.runInContext(CONTENT_JS, ctx)
   // The relay hands over its port, then the config, as it does in the browser.
-  const relay = config ? connectPage(window, Event, config) : null
+  const relay = config ? connectPage(window, Event, config, captured) : null
   const send = (raw, init = {}) =>
     window.fetch(`https://${host}${SEND_PATH[host] ?? '/v1/messages'}`, { method: 'POST', body: raw, ...init })
   return { window, sent, captured, send, relay }
@@ -79,7 +80,19 @@ describe('page capture: the shared redaction cases', () => {
       const res = await p.send(raw)
       const [request] = p.captured
       expect(request.kind).toBe('browser.chat.request')
-      expect(request.chars).toBe(c.expect.chars)
+      // chars counts the text as it left the page (e4eea95): the typed length
+      // when nothing was rewritten, else the length of the redacted text.
+      if (c.expect.redactions?.length && !c.expect.blocked) {
+        // Pinned to the fixture, not to the code's own output: the text that left the page
+        // must be one of the expected (redacted) body's strings, so an unredacted or
+        // half-redacted text fails here, and chars must be its length.
+        const leaves = []
+        const walk = (v) => { if (typeof v === 'string') leaves.push(v); else if (v && typeof v === 'object') Object.values(v).forEach(walk) }
+        walk(c.expect.body)
+        expect(leaves).toContain(p.captured.texts[0])
+        expect(request.chars).toBe(p.captured.texts[0].length)
+      }
+      else expect(request.chars).toBe(c.expect.chars)
       expect(request.flags).toEqual(c.expect.flags)
       expect(request.verdict).toBe(c.expect.verdict)
       if (c.expect.blocked) {
@@ -152,7 +165,7 @@ describe('page capture: a send made with a Request object', () => {
     const body = JSON.stringify({ messages: [{ content: { parts: ['to ann@example.com'] } }] })
     await p.window.fetch(new Request('https://chatgpt.com/backend-api/conversation', { method: 'POST', body }))
     expect(JSON.parse(p.sent[0]).messages[0].content.parts[0]).toBe('to [EMAIL_1]')
-    expect(p.captured[0]).toMatchObject({ chars: 18, redactions: ['emails'], verdict: 'redacted(1)' })
+    expect(p.captured[0]).toMatchObject({ chars: 'to [EMAIL_1]'.length, redactions: ['emails'], verdict: 'redacted(1)' })
   })
 })
 
