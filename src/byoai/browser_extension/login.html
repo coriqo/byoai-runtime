@@ -172,6 +172,8 @@
     .app:hover { border-color: var(--brand-line); color: var(--brand); }
     .app:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
     #turn-on { margin-top: var(--space-md); }
+    body[data-step="skipped"] .hero h1, body[data-step="skipped"] .hero .lead,
+    body[data-step="skipped"] .hero .promise { display: none; }
     .fine { color: var(--ink-soft); font-size: var(--text-xs); margin: var(--space-xl) 0 0; text-wrap: pretty; line-height: 1.6; }
     .fine a, .card a { color: var(--azure-soft); text-underline-offset: 2px; }
     .nearest { margin: var(--space-md) 0 var(--space-xs); font-size: var(--text-sm); }

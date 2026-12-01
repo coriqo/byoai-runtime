@@ -544,6 +544,9 @@ describe('skip for now never leaves a dead page', () => {
     expect(shown).toMatch(/One step left/)
     expect(shown).toMatch(/showStep\('skipped'\)/)
     expect(read('login.html')).not.toMatch(/You're protected/)
+    // the Skip screen hides the connect heading and intro
+    expect(js).toMatch(/document\.body\.dataset\.step = name/)
+    expect(read('login.html')).toMatch(/body\[data-step="skipped"\] \.hero h1/)
     expect(js).toMatch(/\['request', 'join', 'done', 'skipped'\]/)
     // agreed: the try-it steps right here; not agreed: a button to the welcome page's consent question
     expect(shown).toMatch(/el\('tryit'\)\.hidden = state !== 'on'/)

@@ -432,6 +432,7 @@ function showStep(name) {
   for (const s of ['request', 'join', 'done', 'skipped']) {
     el(`step-${s}`).classList.toggle('active', s === name)
   }
+  document.body.dataset.step = name // the Skip screen drops the connect heading and intro
 }
 
 function setMsg(id, text, kind) {
