@@ -82,6 +82,19 @@
     for permission to reach that address. Only for a browser without the Shield app; with Shield, Shield does this.</p>
   </section>
 
+  <h2>Receipts</h2>
+  <div class="group">
+    <div class="row">
+      <span class="label">Signed record of what Shield stopped</span>
+      <button id="export-receipts">Download</button>
+    </div>
+  </div>
+  <p class="msg" id="export-msg"></p>
+  <p class="note">A file with this browser's signed receipts and any public timestamps. It has no message text. Anyone can
+    check it with the open-source verifier: <code>coriqo-verify receipts FILE --pub KEY</code>. Use a KEY from a
+    source you trust, such as your Coriqo account or this page, never the key written inside the file: anyone can write
+    their own key there.</p>
+
   <h2>Shield app on this Mac</h2>
   <div class="group">
     <div class="row">
