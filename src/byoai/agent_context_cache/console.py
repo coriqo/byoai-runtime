@@ -7,6 +7,7 @@ a working UI with no Node toolchain; a user working from a source checkout has
 to build it once, and this module is what tells them so.
 """
 
+import html
 import os
 from pathlib import Path
 
@@ -31,6 +32,83 @@ MISSING_BUILD_MESSAGE = (
     "Installing the published wheel (pip install byoai-runtime) ships the\n"
     "console prebuilt and skips this step entirely.\n"
 )
+
+
+DOWNLOAD_URL = "https://coriqo.io"
+
+
+def _wants_html(accept: str | None) -> bool:
+    """True when any text/html entry in Accept has a non-zero q (case-insensitive)."""
+    for part in (accept or "").lower().split(","):
+        media, *params = (x.strip() for x in part.split(";"))
+        if media != "text/html":
+            continue
+        q = 1.0
+        for p in params:
+            if p.startswith("q="):
+                try:
+                    q = float(p[2:])
+                except ValueError:
+                    q = 0.0
+        if q > 0:
+            return True
+    return False
+
+
+#: The missing-build body depends on Accept, so caches must key on it.
+VARY_HEADERS = {"Vary": "Accept"}
+
+
+def missing_build_page(accept: str | None, *, shield: bool) -> tuple[str, str]:
+    """Body and content type for a request that reached /console/ with no build.
+
+    Browsers (Accept names text/html) get a page; curl and scripts keep the
+    plain-text MISSING_BUILD_MESSAGE. Shield's page leads with the download
+    link, because a Shield user wants the app, not a front-end build; the
+    cache proxy's page leads with the build steps.
+    """
+    if not _wants_html(accept):
+        return MISSING_BUILD_MESSAGE, "text/plain; charset=utf-8"
+    e = html.escape
+    dev = (
+        f"<p>Build the window once, then reload this page (no restart needed):</p>"
+        f"<code>{e(BUILD_COMMAND)}</code>"
+        "<p>The published wheel (<code>pip install byoai-runtime</code>) ships it prebuilt.</p>"
+    )
+    if shield:
+        heading = "Shield isn't set up on this computer yet"
+        body = (
+            "<p>Download the Shield app to see your activity, policies and receipts here.</p>"
+            f'<a class="btn" href="{e(DOWNLOAD_URL)}" rel="noopener">Download Shield</a>'
+            f"<details><summary>Running from source?</summary>{dev}</details>"
+        )
+        title = "Shield"
+    else:
+        heading = "The console hasn't been built yet"
+        body = dev + f"<p>It writes to <code>{e(str(STATIC_DIR))}</code></p>"
+        title = "ByoAI console"
+    page = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title}</title>
+<style>
+:root{{--bg:#f6f7f9;--card:#fff;--fg:#14171c;--muted:#5b6470;--line:#e3e6ea;--accent:#2f5bea}}
+@media (prefers-color-scheme:dark){{:root{{--bg:#0f1114;--card:#171a1f;--fg:#eceff3;--muted:#9aa3ad;--line:#2a2f36;--accent:#6d8cff}}}}
+*{{box-sizing:border-box}}
+body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:16px;background:var(--bg);color:var(--fg);
+font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}}
+main{{max-width:480px;width:100%;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:32px}}
+h1{{font-size:22px;margin:0 0 8px}}
+p{{color:var(--muted);margin:0 0 14px}}
+a.btn{{display:inline-block;background:var(--accent);color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-weight:600}}
+details{{margin-top:28px;border-top:1px solid var(--line);padding-top:16px;color:var(--muted);font-size:14px}}
+summary{{cursor:pointer;margin-bottom:10px}}
+code{{padding:2px 4px;background:var(--bg);border-radius:4px;font-size:13px;overflow-wrap:anywhere}}
+p+code{{display:block;margin:0 0 14px;padding:10px;white-space:pre;overflow-x:auto;overflow-wrap:normal}}
+</style></head>
+<body><main><h1>{heading}</h1>{body}</main></body></html>
+"""
+    return page, "text/html; charset=utf-8"
 
 
 def assets_available() -> bool:

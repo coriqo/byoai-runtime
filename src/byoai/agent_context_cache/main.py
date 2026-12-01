@@ -1312,7 +1312,7 @@ async def console_root_redirect():
 
 
 @app.api_route("/console/{path:path}", methods=["GET", "HEAD"])
-async def console_spa(path: str):
+async def console_spa(path: str, request: Request):
     """Serve the built console, falling back to index.html for client routes.
 
     Anything that isn't a real file is answered with index.html so a hard
@@ -1333,11 +1333,10 @@ async def console_spa(path: str):
         # 503, not 404: the route exists and the deployment is simply missing a
         # build step. Say which command produces it instead of implying the URL
         # is wrong.
-        return Response(
-            content=console_assets.MISSING_BUILD_MESSAGE,
-            status_code=503,
-            media_type="text/plain; charset=utf-8",
-        )
+        body, ctype = console_assets.missing_build_page(
+            request.headers.get("accept"), shield=False)
+        return Response(content=body, status_code=503, media_type=ctype,
+                        headers=console_assets.VARY_HEADERS)
     asset = console_assets.resolve_asset(path)
     if asset is not None:
         return FileResponse(asset, headers=console_assets.cache_headers(path))

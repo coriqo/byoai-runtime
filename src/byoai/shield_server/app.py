@@ -9,7 +9,7 @@ and the built console SPA at ``/console/``.
 
 from __future__ import annotations
 
-from fastapi import Depends, FastAPI, Header
+from fastapi import Depends, FastAPI, Header, Request, Response
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
 from byoai.agent_context_cache import console as console_assets
@@ -139,7 +139,7 @@ def create_app(config: ShieldServerConfig) -> FastAPI:
         return RedirectResponse(url="/console/", status_code=307)
 
     @app.api_route("/console/{path:path}", methods=["GET", "HEAD"])
-    async def console_spa(path: str):
+    async def console_spa(path: str, request: Request):
         if path == "":
             # Single-org: land on this server's org, not the SPA's build-time default.
             return RedirectResponse(url=f"/console/{config.org}/fleet", status_code=307)
@@ -147,7 +147,9 @@ def create_app(config: ShieldServerConfig) -> FastAPI:
             return PlainTextResponse(content="The console is disabled (BYOAI_CONSOLE=0).\n",
                                      status_code=404)
         if not console_assets.assets_available():
-            return PlainTextResponse(content=console_assets.MISSING_BUILD_MESSAGE, status_code=503)
+            body, ctype = console_assets.missing_build_page(request.headers.get("accept"), shield=True)
+            return Response(content=body, status_code=503, media_type=ctype,
+                            headers=console_assets.VARY_HEADERS)
         asset = console_assets.resolve_asset(path)
         if asset is not None:
             return FileResponse(asset, headers=console_assets.cache_headers(path))

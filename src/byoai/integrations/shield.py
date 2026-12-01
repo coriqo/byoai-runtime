@@ -3375,8 +3375,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 self.end_headers()
                 return
             if not console.assets_available():
-                self._send(503, console.MISSING_BUILD_MESSAGE.encode(),
-                           "text/plain; charset=utf-8")
+                body, ctype = console.missing_build_page(
+                    self.headers.get("Accept"), shield=True)
+                self._send(503, body.encode(), ctype)
                 return
             # The build's asset URLs sit under the console base, /console/.
             rel = path[len("/console"):] if path.startswith("/console/") else path
