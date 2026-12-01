@@ -645,6 +645,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
     syncExtraFromStore().then(() => reply?.({ ok: true }), () => reply?.({ error: 'failed' }))
     return true
+  } else if (msg?.type === 'agent.exportReceipts') {
+    // The receipts file for the Settings page: only the extension's own pages.
+    if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
+    exportReceipts().then((r) => reply?.(r), () => reply?.({ error: 'failed' }))
+    return true
   } else if (msg?.type === 'agent.rekorStatus' || msg?.type === 'agent.setRekorAnchor') {
     // The Settings switch for Rekor anchoring: only the extension's own pages.
     if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
@@ -1205,6 +1210,18 @@ async function rekorTick() {
     await chrome.storage.local.set(patch)
     return outcome
   } catch { return 'retry' } finally { rekorBusy = false }
+}
+
+/* The file `coriqo-verify receipts` reads (docs/extension-receipts.md, "Getting the file"). */
+async function exportReceipts() {
+  const anchors = (await chrome.storage.local.get(globalThis.RekorAnchor.ANCHORS_KEY))[globalThis.RekorAnchor.ANCHORS_KEY]
+  const file = {
+    kind: 'byoai.extension_receipts.v1',
+    browser_public_key: await globalThis.BrowserKey.publicKeyHex(),
+    receipts: await globalThis.ShieldReceipts.list(),
+  }
+  if (Array.isArray(anchors) && anchors.length) file.rekor_anchors = anchors
+  return file
 }
 
 async function handleRekor(msg) {

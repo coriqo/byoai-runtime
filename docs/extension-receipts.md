@@ -173,6 +173,12 @@ receipts, it says nothing about what happened outside the extension.
 `byoai-verify receipts` (the same command as `coriqo-verify receipts`) checks a JSON file of receipts: either a list of
 receipts, or an object with a `receipts` list. It runs `verify_receipts` with the key pinned.
 
+**Getting the file.** The extension's Settings page has *Receipts → Download*. It saves
+`coriqo-receipts-<date>.json`: `{"kind": "byoai.extension_receipts.v1", "browser_public_key": <hex>, "receipts": [...],
+"rekor_anchors": [...]}` (`rekor_anchors` only when there are some). The verifier ignores `kind` and
+`browser_public_key`; that key is there for convenience only. A file can carry any key, so pass `--pub` a key obtained
+separately (for example from Coriqo, which received it when the browser linked), not one read from the file.
+
 ```
 byoai-verify receipts receipts.json --pub <64 hex characters> [--expect-first-seq N] [--expect-head HEX]
                       [--rekor-key PEM] [--require-rekor]

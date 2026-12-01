@@ -1241,7 +1241,7 @@ coriqo-verify ~/.byoai/recorder/ledger.db   # check it offline, anytime
 ```
 
 `byoai-verify receipts receipts.json --pub <hex>` (same command as `coriqo-verify receipts`) checks the signed
-receipts a browser extension made, offline (with `--rekor-key PEM` and `--require-rekor` for their Rekor anchors); see [docs/extension-receipts.md](docs/extension-receipts.md).
+receipts a browser extension made (download them from the extension's Settings page), offline (with `--rekor-key PEM` and `--require-rekor` for their Rekor anchors); see [docs/extension-receipts.md](docs/extension-receipts.md).
 
 `coriqo-verify` re-derives every hash from the stored ledger rather than
 trusting what's on disk, so it catches a tampered row, a deleted one, or a

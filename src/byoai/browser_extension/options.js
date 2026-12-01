@@ -55,6 +55,23 @@ async function renderRekor() {
   else msg.textContent = ''
 }
 
+/* Save this browser's receipts as the file `coriqo-verify receipts` reads: no download permission, just a link. */
+async function exportReceipts() {
+  const msg = el('export-msg')
+  msg.className = 'msg'
+  const r = await withTimeout(send({ type: 'agent.exportReceipts' }), 5000).catch(() => null)
+  if (!r || r.error || !Array.isArray(r.receipts)) { msg.className = 'msg bad'; msg.textContent = 'Could not read the receipts. Try again.'; return }
+  if (!r.receipts.length) { msg.textContent = 'No receipts yet: one is made each time Shield stops, replaces or warns.'; return }
+  const file = r
+  const url = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `coriqo-receipts-${new Date().toISOString().slice(0, 10)}.json`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 10000)
+  msg.textContent = `Saved ${r.receipts.length} receipt${r.receipts.length === 1 ? '' : 's'}. This browser's key: ${r.browser_public_key}`
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   el('version').textContent = `v${chrome.runtime.getManifest?.().version ?? ''}`
   el('ext-id').textContent = chrome.runtime.id
@@ -73,6 +90,7 @@ document.addEventListener('DOMContentLoaded', () => {
     await withTimeout(send({ type: 'agent.setRekorAnchor', on }), 3000).catch(() => null)
     renderRekor()
   })
+  el('export-receipts').addEventListener('click', exportReceipts)
   chrome.storage.local.get('badge_count').then((v) => { el('badge-count').checked = v.badge_count !== false }).catch(() => {})
   el('badge-count').addEventListener('change', () => {
     chrome.storage.local.set({ badge_count: el('badge-count').checked }) // the icon updates on the next chat page load or send
