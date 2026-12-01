@@ -99,3 +99,45 @@ def test_stale_build_is_reported_with_the_rebuild_command(built, tmp_path, monke
 def test_installed_package_without_source_is_never_stale(built, tmp_path, monkeypatch):
     monkeypatch.setattr(console_mod, "WEB_SRC", tmp_path / "nope")
     assert console_mod.stale_reason() is None
+
+
+def test_missing_build_browser_gets_page_scripts_get_text(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(console_mod, "STATIC_DIR", tmp_path)
+    monkeypatch.setattr(console_mod, "INDEX_FILE", tmp_path / "index.html")
+    res = client.get("/console/", headers={"Accept": "text/html,*/*"})
+    assert res.status_code == 503
+    assert res.headers["content-type"].startswith("text/html")
+    # the cache proxy is not Shield: build steps, no app download
+    assert "Download Shield" not in res.text
+    assert "npm --prefix web run build" in res.text
+    assert "pip install byoai-runtime" in res.text
+    assert str(tmp_path) in res.text
+    res = client.get("/console/", headers={"Accept": "*/*"})
+    assert res.headers["content-type"].startswith("text/plain")
+    assert "<" not in res.text
+
+
+def test_shield_page_offers_download():
+    body, ctype = console_mod.missing_build_page("text/html", shield=True)
+    assert ctype.startswith("text/html")
+    assert f'href="{console_mod.DOWNLOAD_URL}"' in body
+    assert "Download Shield" in body
+    assert "npm --prefix web run build" in body
+
+
+def test_accept_html_negotiation():
+    w = console_mod._wants_html
+    assert w("text/html,application/xhtml+xml,*/*;q=0.8")
+    assert w("TEXT/HTML")
+    assert not w("text/html;q=0, text/plain")
+    assert not w("*/*")
+    assert not w(None)
+    assert w("text/html;level=1;q=0, text/html")
+
+
+def test_shield_page_hides_install_path_and_varies_on_accept(client, tmp_path, monkeypatch):
+    monkeypatch.setattr(console_mod, "STATIC_DIR", tmp_path)
+    monkeypatch.setattr(console_mod, "INDEX_FILE", tmp_path / "index.html")
+    body, _ = console_mod.missing_build_page("text/html", shield=True)
+    assert str(tmp_path) not in body
+    assert client.get("/console/").headers["vary"] == "Accept"

@@ -1977,3 +1977,23 @@ def test_shield_refuses_the_recorders_key_folder(tmp_path):
     with pytest.raises(SystemExit, match="own key folder"):
         serve(cfg, "127.0.0.1", 0)
     assert not list(keys.glob("*.pem")) and not (tmp_path / "s.json").exists()
+
+
+def test_unbuilt_app_shows_download_page_to_browsers_text_to_scripts(tmp_path, monkeypatch):
+    import urllib.error
+    import urllib.request
+
+    from byoai.agent_context_cache import console
+    monkeypatch.setattr(console, "STATIC_DIR", tmp_path / "none")
+    monkeypatch.setattr(console, "INDEX_FILE", tmp_path / "none" / "index.html")
+    base = _serve(make_cfg(tmp_path))
+    req = urllib.request.Request(base + "/shield", headers={"Accept": "text/html"})
+    try:
+        urllib.request.urlopen(req, timeout=2)
+        raise AssertionError("expected 503")
+    except urllib.error.HTTPError as e:
+        assert e.code == 503
+        assert e.headers["Content-Type"].startswith("text/html")
+        assert b"Download Shield" in e.read()
+    code, headers, body = _get(base + "/shield")
+    assert code == 503 and headers["Content-Type"].startswith("text/plain")
