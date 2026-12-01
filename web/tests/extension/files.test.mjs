@@ -606,17 +606,18 @@ describe('F8: private keys', () => {
     }
   })
   it('5 MB of repeated headers scans and redacts fast', async () => {
+    // About 2x the slowest CI run seen (518 ms): survives a slow runner, still fails on a 2-3x slowdown or backtracking.
     const unit = '-----BEGIN PRIVATE KEY-----'
     const text = unit.repeat(Math.floor((5 * 1024 * 1024 - 64) / unit.length))
     const w = make({ realRules: true, config: { actions: { secret: 'log', pii: 'log', flag: 'log' } } })
     const t0 = performance.now()
     await w.post(uploadForm(text, 'a.txt'))
-    expect(performance.now() - t0).toBeLessThan(500)
+    expect(performance.now() - t0).toBeLessThan(1000)
     expect(w.rows()[0].flags).toContain('secret:private_key_block')
     const r = make({ realRules: true, config: { actions: { secret: 'redact' } } })
     const t1 = performance.now()
     await r.post(JSON.stringify({ prompt: text }), CHAT)
-    expect(performance.now() - t1).toBeLessThan(500)
+    expect(performance.now() - t1).toBeLessThan(1000)
     expect(JSON.parse(r.sent[0].body).prompt.includes('PRIVATE KEY')).toBe(false)
   })
 })

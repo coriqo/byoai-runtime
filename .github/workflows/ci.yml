@@ -75,6 +75,13 @@ jobs:
           node-version: "22"
           cache: "npm"
           cache-dependency-path: web/package-lock.json
+      # Some extension tests check parity with the Python side (device id, site
+      # profiles, receipts) by running `python3 -c "import byoai..."`.
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - run: pip install -e ".[recorder]"
       - run: npm ci
         working-directory: web
       - run: npx vitest run tests/extension
