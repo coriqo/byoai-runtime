@@ -486,6 +486,7 @@ async function init() {
   })
   if (!(await getPolicy()).enabled) {
     el('oauth-start').disabled = true
+    el('join-wait').hidden = true // no price is asked for, so no placeholder waits for one
     showStep('request')
     setMsg('request-msg', OFF_TEXT, 'bad')
     return
@@ -506,6 +507,48 @@ async function init() {
   }
 }
 
+// A label from Coriqo split into its figure (the first word with a digit) and the words after it,
+// so the amount can lead. A label that does not split that way is shown whole.
+function splitPrice(label) {
+  const m = /^(\S*\d\S*)\s+(.+)$/.exec(label)
+  return m ? { figure: m[1], rest: m[2] } : { figure: label, rest: '' }
+}
+
+// An option's label, with its billing period added when Coriqo's label leaves it out.
+function optionLabel(o) {
+  const per = o.interval && !o.label.toLowerCase().includes(o.interval.toLowerCase()) ? ` per ${o.interval}` : ''
+  return o.label + per
+}
+
+const span = (className, text) => Object.assign(document.createElement('span'), { className, textContent: text })
+
+// Coriqo's first choice leads, large; any others follow as quieter "or" lines, each with the
+// saving Coriqo states (if it states one). Without a list, the one-line summary leads. Coriqo's
+// summary is always shown in full unless the options already say exactly the same. Text only.
+function renderPrice(summary, options) {
+  const [lead, ...rest] = options.length ? options : [{ label: summary }]
+  const p = splitPrice(optionLabel(lead))
+  el('join-figure').textContent = p.figure
+  el('join-per').textContent = p.rest
+  el('join-alts').replaceChildren(...rest.map((o) => {
+    const li = document.createElement('li')
+    li.append(span('or', `or ${optionLabel(o)}`))
+    if (o.saving) li.append(span('saving', o.saving))
+    return li
+  }))
+  el('join-alts').hidden = rest.length === 0
+  const said = options.map(optionLabel).join(' or ')
+  el('join-terms').textContent = options.length && summary !== said ? summary : ''
+  el('join-terms').hidden = !el('join-terms').textContent
+}
+
+function clearPrice() {
+  for (const id of ['join-figure', 'join-per', 'join-terms']) el(id).textContent = ''
+  el('join-alts').replaceChildren()
+}
+
+let joinCostRun = 0
+
 // The price and the workspace this region joins come from Coriqo when this screen opens
 // (one GET, no credentials, only the coarse region); text only. The join button stays disabled
 // until the price is known, and with no price it is never offered.
@@ -514,28 +557,36 @@ async function loadJoinCost() {
   if (!node) return
   const L = globalThis.CoriqoLink
   const btn = el('join-new')
-  const region = localRegion()
+  const price = el('join-price')
+  const run = ++joinCostRun // only the latest call may change the page
+  el('join-wait').hidden = false
   let offer = null
-  try { offer = await L.fetchJoinOffer({ fetchImpl: fetch.bind(globalThis), base: await getApiBase(), region, full: true }) } catch { /* none */ }
+  try { offer = await L.fetchJoinOffer({ fetchImpl: fetch.bind(globalThis), base: await getApiBase(), region: localRegion(), full: true }) } catch { /* none */ }
+  if (run !== joinCostRun) return
+  el('join-wait').hidden = true
   const line = offer?.summary
   const ws = el('join-workspace')
   if (line) {
-    btn.textContent = `Join Coriqo · ${line}`
+    btn.textContent = 'Join Coriqo'
     btn.disabled = false
     btn.hidden = false
     node.textContent = ''
     node.hidden = true
-    ws.textContent = offer.workspace ? `You will join ${offer.workspace}.` : ''
+    renderPrice(line, offer.options || [])
+    price.hidden = false
+    ws.replaceChildren(...(offer.workspace ? ['You will join ', span('ws', offer.workspace), '.'] : []))
     ws.hidden = !offer.workspace
   } else {
     btn.disabled = true
     btn.hidden = true
     node.textContent = "Joining isn't available right now. Try again later."
     node.hidden = false
+    price.hidden = true
+    clearPrice()
     ws.textContent = ''
     ws.hidden = true
   }
-  el('join-offer').hidden = node.hidden && ws.hidden
+  el('join-offer').hidden = node.hidden && ws.hidden && price.hidden
 }
 
 init()
