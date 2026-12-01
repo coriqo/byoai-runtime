@@ -693,7 +693,13 @@ def _receipt_inclusion(leaf: bytes | None, proof: Any, checkpoint: dict) -> str 
     return None
 
 
-def verify_device_receipt(doc: Any, public_key: str) -> dict[str, Any]:
+def verify_device_receipt(
+    doc: Any,
+    public_key: str,
+    *,
+    rekor_public_key_pem: str | None = None,
+    require_rekor: bool = False,
+) -> dict[str, Any]:
     """The three checks on one Shield receipt (``byoai.receipt.v2``), offline.
 
     1. seal: ``sha256(0x00 || canonical(payload))`` starts with ``seal``;
@@ -704,6 +710,14 @@ def verify_device_receipt(doc: Any, public_key: str) -> dict[str, Any]:
     All three always run and each reports on its own. ``doc`` may also be the
     row Coriqo stores, which holds the device's receipt unchanged under
     ``receipt``. Raises ValueError for an unusable ``public_key``.
+
+    A receipt may also carry ``rekor`` (seal-format §10.4): a Rekor anchor of
+    an earlier signed checkpoint that covers the entry, with the entry's proof
+    in that checkpoint's tree. It is checked against ``rekor_public_key_pem``
+    (default: the shipped public-good Rekor key) and the pinned ``public_key``
+    and reported under ``rekor``. A missing or failing anchor is a note
+    (``rekor.ok`` None/False) and leaves ``ok`` alone unless
+    ``require_rekor=True``, which adds it as a failed ``rekor`` check.
     """
     from byoai.recorder.keys import DeviceKey
 
@@ -725,7 +739,7 @@ def verify_device_receipt(doc: Any, public_key: str) -> dict[str, Any]:
     seal_problem = None
     try:
         leaf = checkpoint_leaf_hash(payload)  # pyright: ignore[reportArgumentType]  # a non-dict payload raises TypeError, handled just below
-    except (CanonicalizationError, TypeError, ValueError):
+    except (CanonicalizationError, TypeError, ValueError, RecursionError):
         seal_problem = "the payload could not be hashed"
     if seal_problem is None:
         if not isinstance(seal, str) or len(seal) != 16:
@@ -742,7 +756,7 @@ def verify_device_receipt(doc: Any, public_key: str) -> dict[str, Any]:
     else:
         try:
             signed = checkpoint_leaf_hash(body)
-        except (CanonicalizationError, TypeError, ValueError):
+        except (CanonicalizationError, TypeError, ValueError, RecursionError):
             signed = b""
         verified = bool(signed) and DeviceKey.verify(pinned, signed, checkpoint["sig"])
     if checkpoint.get("sig") and not verified:
@@ -763,7 +777,42 @@ def verify_device_receipt(doc: Any, public_key: str) -> dict[str, Any]:
         "inclusion": _check(inclusion_problem, "the entry is in the signed tree"),
         "signature": _check(signature_problem, "the checkpoint is signed by this key"),
     }
-    return {"ok": all(c["ok"] for c in checks.values()), "seal": seal, "checks": checks}
+    rekor = _receipt_rekor(receipt.get("rekor"), leaf, pinned, rekor_public_key_pem)
+    if require_rekor:
+        checks["rekor"] = {"ok": rekor["ok"] is True, "detail": rekor["detail"]}
+    return {"ok": all(c["ok"] for c in checks.values()), "seal": seal, "checks": checks,
+            "rekor": rekor}
+
+
+def _receipt_rekor(
+    raw: Any, leaf: bytes | None, pinned: str, rekor_public_key_pem: str | None
+) -> dict[str, Any]:
+    """The receipt's Rekor anchor, checked. ``ok`` None = there is none."""
+    from byoai.recorder.rekor_anchor import verify_rekor_anchor
+
+    if raw is None:
+        return {"ok": None, "detail": "the receipt carries no Rekor anchor"}
+    try:
+        if not isinstance(raw, dict) or not isinstance(raw.get("anchor"), dict):
+            return {"ok": False, "detail": "the receipt's Rekor anchor is malformed"}
+        anchor = raw["anchor"]
+        cp = anchor.get("checkpoint")
+        if not isinstance(cp, dict):
+            return {"ok": False, "detail": "the Rekor anchor has no checkpoint"}
+        problem = _receipt_inclusion(leaf, raw.get("proof"), cp)
+        ok, problems = verify_rekor_anchor(
+            anchor, rekor_public_key_pem=rekor_public_key_pem,
+            pinned_device_public_key_b64=pinned,
+        )
+        if problem:
+            problems = [f"entry not in the anchored checkpoint: {problem}", *problems]
+        if problem or not ok:
+            return {"ok": False, "detail": "; ".join(problems)}
+        return {"ok": True, "detail": "the entry is in a checkpoint anchored in Rekor "
+                f"(log index {anchor['rekor']['logIndex']}, "
+                f"integrated {anchor['rekor']['integratedTime']})"}
+    except Exception:  # noqa: BLE001 - verifier never raises
+        return {"ok": False, "detail": "the receipt's Rekor anchor could not be checked"}
 
 
 @dataclass
@@ -1705,6 +1754,9 @@ def _verify_anchor(
     epoch: dict[str, Any],
     rekor_public_key_b64: str | None,
     tsa_trusted_roots_pem: list[str] | None = None,
+    *,
+    rekor_public_key_pem: str | None = None,
+    device_public_key_b64: str | None = None,
 ) -> tuple[bool, list[str]]:
     """Dispatch to the right external anchor verifier
     (``docs/seal-format.md`` §10).
@@ -1735,6 +1787,19 @@ def _verify_anchor(
         }
         return anchor_module.verify_rekor_receipt(
             flat_receipt, epoch_root, rekor_public_key_b64=rekor_public_key_b64
+        )
+    if anchor_type == "rekor_hashedrekord_v1":
+        # A real Rekor hashedrekord entry over the epoch root, made with an
+        # anchor key the device bound to itself (seal-format §10.4).
+        from byoai.recorder.rekor_anchor import verify_rekor_anchor
+
+        if device_public_key_b64 is None:
+            return False, ["rekor_hashedrekord_v1: the bundle names no device key to "
+                           "check the anchor key binding against"]
+        return verify_rekor_anchor(
+            {**receipt, "type": "rekor_hashedrekord_v1"}, epoch_root,
+            rekor_public_key_pem=rekor_public_key_pem,
+            device_public_key_b64=device_public_key_b64,
         )
     return False, [f"unknown anchor type {anchor_type!r} — cannot verify"]
 
@@ -1786,6 +1851,10 @@ class BundleVerifyReport:
     clock_findings: list[dict[str, Any]] = field(default_factory=list)
     no_heartbeats: bool = False
     heartbeats_checked: int = 0
+    # With require_rekor: what is not covered by a verified rekor_hashedrekord_v1
+    # anchor (a checkpoint, the entries after the last checkpoint, or an empty
+    # bundle). Deleting epochs or checkpoints must not switch the requirement off.
+    rekor_unanchored: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -1804,6 +1873,8 @@ def verify_bundle(
     pinned_tenant_public_keys_b64: Iterable[str] | None = None,
     require_pinned_anchors: bool = False,
     tsa_trusted_roots_pem: list[str] | None = None,
+    rekor_public_key_pem: str | None = None,
+    require_rekor: bool = False,
     max_heartbeat_silence_seconds: float | None = None,
     heartbeat_gaps_allowed: Iterable[Any] | None = None,
     allow_no_heartbeats: bool = False,
@@ -1840,6 +1911,13 @@ def verify_bundle(
     checked against its own claims — a Rekor receipt with no
     ``rekor_public_key_b64``, or an RFC 3161 token whose chain wasn't checked
     against ``tsa_trusted_roots_pem`` — into a finding instead of a note.
+
+    An epoch anchor of type ``rekor_hashedrekord_v1`` (seal-format §10.4) is
+    checked against ``rekor_public_key_pem`` (default: the public-good Rekor
+    key shipped in ``rekor_anchor.py``), and its anchor key binding against
+    ``pinned_device_public_key_b64`` or, without one, the bundle's device key.
+    ``require_rekor=True`` makes every epoch without a verified
+    ``rekor_hashedrekord_v1`` anchor a finding (``bad_anchors``).
 
     Malformed bundle shapes (missing ``epoch_index``, bad ``steps`` hex, a
     missing ``checkpoint``, wrong types, ...) are reported in
@@ -2000,12 +2078,14 @@ def verify_bundle(
     inclusions_checked = 0
     notes = [*walk.notes, *cp_notes, *epoch_notes, *hb.notes]
 
+    cp_epoch_refs: list[tuple[int, Any]] = []  # (seq_end, epoch_index) for require_rekor
     for bc in bundle_checkpoints:
         seq_end = -1
         try:
             seq_end = int(bc["checkpoint"].get("seq_end", -1))
             proof_json = bc.get("inclusion_proof")
             epoch_index = bc.get("epoch_index")
+            cp_epoch_refs.append((seq_end, epoch_index if proof_json is not None else None))
 
             if proof_json is None or epoch_index is None:
                 notes.append(
@@ -2057,6 +2137,7 @@ def verify_bundle(
     epoch_signatures_checked = 0
     bad_anchors: list[int] = []
     anchors_checked = 0
+    rekor_verified_epochs: set[Any] = set()
     tenant_key_mismatches: list[int] = []
     for epoch in raw_epochs:
         epoch_index = "?"
@@ -2105,6 +2186,12 @@ def verify_bundle(
                 bad_anchors.append(epoch_index)
                 continue
             anchor_type = anchor.get("type", "none")
+            if require_rekor and anchor_type != "rekor_hashedrekord_v1":
+                bad_anchors.append(epoch_index)
+                notes.append(
+                    f"epoch {epoch_index}: no rekor_hashedrekord_v1 anchor and "
+                    "require_rekor=True"
+                )
             if anchor_type == "none":
                 notes.append(f"epoch {epoch_index}: no anchor (anchor.type == 'none')")
                 if require_pinned_anchors:
@@ -2119,11 +2206,11 @@ def verify_bundle(
                     f"epoch {epoch_index}: anchor receipt ({anchor_type}) NOT verified — "
                     "check_anchors=False"
                 )
-                if require_pinned_anchors:
+                if require_pinned_anchors or require_rekor:
                     bad_anchors.append(epoch_index)
                     notes.append(
                         f"epoch {epoch_index}: check_anchors=False and "
-                        "require_pinned_anchors=True"
+                        "require_pinned_anchors/require_rekor=True"
                     )
                 continue
 
@@ -2133,6 +2220,12 @@ def verify_bundle(
                 epoch,
                 rekor_public_key_b64,
                 tsa_trusted_roots_pem,
+                rekor_public_key_pem=rekor_public_key_pem,
+                device_public_key_b64=(
+                    pinned_device_public_key_b64
+                    if pinned_device_public_key_b64 is not None
+                    else public_key_b64 if isinstance(public_key_b64, str) else None
+                ),
             )
             anchors_checked += 1
             notes.extend(f"epoch {epoch_index}: anchor — {n}" for n in anchor_notes)
@@ -2148,7 +2241,9 @@ def verify_bundle(
             ) or (anchor_type == "rfc3161_tsa" and not tsa_trusted_roots_pem)
             if not anchor_ok:
                 bad_anchors.append(epoch_index)
-            elif require_pinned_anchors and unpinned_anchor:
+            elif anchor_type == "rekor_hashedrekord_v1":
+                rekor_verified_epochs.add(epoch_index)
+            if anchor_ok and require_pinned_anchors and unpinned_anchor:
                 bad_anchors.append(epoch_index)
                 notes.append(
                     f"epoch {epoch_index}: anchor was not checked against a pinned "
@@ -2159,6 +2254,22 @@ def verify_bundle(
                 f"malformed_bundle: bad epoch entry (epoch_index={epoch_index!r}), "
                 f"skipped ({exc})"
             )
+
+    rekor_unanchored: list[str] = []
+    if require_rekor:
+        if not cp_epoch_refs:
+            rekor_unanchored.append("the bundle has no checkpoints, so nothing is anchored")
+        for cp_seq_end, cp_epoch in cp_epoch_refs:
+            if cp_epoch is None or cp_epoch not in rekor_verified_epochs:
+                rekor_unanchored.append(f"checkpoint ending at seq {cp_seq_end}")
+        last_end = max((e for e, _ in cp_epoch_refs), default=-1)
+        tail = sorted(s for s in walk.derived if s > last_end)
+        if tail:
+            rekor_unanchored.append(f"entries seq {tail[0]}-{tail[-1]} after the last checkpoint")
+        notes.extend(
+            f"{what}: not covered by a verified rekor_hashedrekord_v1 anchor and require_rekor=True"
+            for what in rekor_unanchored
+        )
 
     forged_rotations = _forged_rotations(walk.key_rotations)
 
@@ -2176,6 +2287,7 @@ def verify_bundle(
         or device_key_mismatch
         or tenant_key_mismatches
         or malformed_bundle
+        or rekor_unanchored
     )
 
     return BundleVerifyReport(
@@ -2202,6 +2314,7 @@ def verify_bundle(
         tenant_key_mismatches=tenant_key_mismatches,
         malformed_bundle=malformed_bundle,
         unsigned_tail=unsigned_tail,
+        rekor_unanchored=rekor_unanchored,
         heartbeat_silences=hb.silences,
         clock_findings=hb.clock_findings,
         no_heartbeats=hb.no_heartbeats,

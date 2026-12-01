@@ -98,7 +98,8 @@ def test_profiles_only_add_and_paths_match_whole():
 
 def test_the_policy_write_api_and_the_signed_policy_accept_and_refuse():
     from byoai.integrations.shield import apply_policy_update, default_policy
-    from byoai.shield_server.policy import PolicyValidationError, validate_policy as server_validate
+    from byoai.shield_server.policy import PolicyValidationError
+    from byoai.shield_server.policy import validate_policy as server_validate
     assert apply_policy_update(default_policy(), {"site_profiles": GOOD})["site_profiles"] == GOOD
     with pytest.raises(ValueError):
         apply_policy_update(default_policy(), {"site_profiles": {"evil": {}}})
