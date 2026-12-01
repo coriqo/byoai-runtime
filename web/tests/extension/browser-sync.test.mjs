@@ -19,6 +19,8 @@ const read = (f) => readFileSync(path.join(EXT, f), 'utf8')
 const req = createRequire(import.meta.url)
 const S = req(path.join(EXT, 'browser-sync.js'))
 const K = req(path.join(EXT, 'browser-key.js'))
+const RECEIPTS = req(path.join(EXT, 'shield-receipts.js'))
+const ACCOUNT_STORE = req(path.join(EXT, 'shield-account-store.js'))
 const VECTOR = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', 'browser_sync_vector.json'), 'utf8'))
 const subtle = webcrypto.subtle
 const enc = (s) => new TextEncoder().encode(s)
@@ -98,7 +100,8 @@ describe('browser key', () => {
     const manifest = read('manifest.json')
     expect(manifest).not.toContain('browser-key.js')
     for (const page of ['popup.html', 'login.html', 'welcome.html']) expect(read(page)).not.toContain('browser-key.js')
-    expect(read('background.js')).toContain("importScripts('browser-key.js', 'browser-sync.js')")
+    const loaded = [...read('background.js').matchAll(/importScripts\(([^)]*)\)/g)].flatMap((m) => m[1].match(/'[^']+'/g))
+    for (const f of ['browser-key.js', 'browser-sync.js']) expect(loaded).toContain(`'${f}'`)
   })
 })
 
@@ -270,6 +273,7 @@ async function tick({ pinned, shieldUp = false, share, managed, consent = true, 
   const bgSrc = read('background.js')
   const consts = bgSrc.slice(bgSrc.indexOf('const BROWSER_DEVICE_KEY'), bgSrc.indexOf('async function managedBrowserSync'))
   const code = consts + ['managedBrowserSync', 'shieldAnswers', 'desktopShieldPresent', 'browserSyncTick'].map((n) => extract(bgSrc, n)).join('\n')
+    + `\nconst RECEIPT_KEY = ${/const RECEIPT_KEY = ('[^']+')/.exec(bgSrc)[1]}`
     + '\nlet browserSyncBusy = false\nreturn browserSyncTick'
   const store = { coriqo_browser_device: device, coriqo_browser_share: share, coriqo_browser_state: state, local_counts: LOCAL, pinned_shield: pinned }
   const coriqoCalls = []
@@ -283,7 +287,7 @@ async function tick({ pinned, shieldUp = false, share, managed, consent = true, 
     managed: { get: async () => (managed ? { coriqo_browser_sync: managed } : {}) },
   } }
   const key = await vectorKey()
-  const g = { BrowserSync: S, BrowserKey: { sign: signWith(key) } }
+  const g = { BrowserSync: S, BrowserKey: { sign: signWith(key) }, ShieldReceipts: RECEIPTS, ShieldAccountStore: ACCOUNT_STORE }
   const fn = new Function('chrome', 'fetch', 'globalThis', 'crypto', 'restore', 'consentOn', 'STATS', 'PIN_KEY', 'getEndpoint', 'RULE_TIERS', code)(
     chrome, fetchImpl, g, webcrypto, async () => {}, consent, { KEY: 'local_counts' }, 'pinned_shield',
     async () => 'http://127.0.0.1:17831/api/browser', TIERS)

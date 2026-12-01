@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { JSDOM, VirtualConsole } from 'jsdom'
-import { fakeChannel } from './port.mjs'
+import { fakeChannel, CONSENT_VERSION } from './port.mjs'
 import { REPO } from './env.mjs'
 
 const EXT = path.join(REPO, 'src', 'byoai', 'browser_extension')
@@ -38,7 +38,7 @@ const BUTTON = {
   ask: '<button id="send" type="button" aria-label="Ask Copilot"></button>',
 }
 
-function page({ host = 'copilot.cloud.microsoft', html, shadow = false, config = {}, consent = { version: 2 } }) {
+function page({ host = 'copilot.cloud.microsoft', html, shadow = false, config = {}, consent = { version: CONSENT_VERSION } }) {
   const dom = new JSDOM(`<!doctype html><body>${html}</body>`, { url: `https://${host}/`, virtualConsole: new VirtualConsole() })
   const win = dom.window
   const doc = win.document

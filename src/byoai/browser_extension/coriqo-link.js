@@ -357,7 +357,7 @@
   const JOIN_FINISHED = 'coriqo.join.finished'
   const STATE_RE = /^[0-9a-f]{64}$/
   // Every workspace slug Coriqo makes: it may start with a digit and run to 64 characters (client workspaces),
-  // and the shared ones such as coriqo_msp_usa. Letters, digits and underscores only.
+  // and the shared regional ones. Letters, digits and underscores only.
   const TENANT_RE = /^[a-z0-9][a-z0-9_]{0,63}$/
   const JOIN_REGIONS = Object.keys(REGIONS)
   const isTenantSlug = (v) => typeof v === 'string' && TENANT_RE.test(v)
