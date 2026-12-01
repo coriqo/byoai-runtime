@@ -48,6 +48,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from byoai.integrations.shield_site_profiles import clean_site_profiles, validate_site_profiles
 from byoai.integrations.shield_extra_sites import (
     clean_extra_sites,
     removed_hosts,
@@ -1361,6 +1362,9 @@ def default_policy() -> dict:
         # Curated AI sites an admin switched on (see shield_extra_sites):
         # none until someone adds one.
         "extra_sites": [],
+        # Extra selectors and send paths for the chat apps the extension
+        # already covers (see shield_site_profiles): they only add.
+        "site_profiles": {},
         # Set by an admin: domains and tenant ids that count as work, and
         # whether unknown AI hosts are looked for (see shield_work_scope).
         "work_domains": [],
@@ -1378,6 +1382,7 @@ def merge_policy(disc: dict) -> dict:
     p["actions"] = clean_actions(disc.get("actions"))
     p["files"] = clean_files(disc.get("files"))
     p["extra_sites"] = clean_extra_sites(disc.get("extra_sites"))
+    p["site_profiles"] = clean_site_profiles(disc.get("site_profiles"))
     p["work_domains"] = clean_work_domains(disc.get("work_domains"))
     p["work_tenant_ids"] = clean_work_tenant_ids(disc.get("work_tenant_ids"))
     p["discovery_mode"] = clean_discovery_mode(disc.get("discovery_mode"))
@@ -1411,6 +1416,8 @@ def load_policy(cfg: ShieldConfig) -> dict:
             # Locked means the signed policy decides, and a policy that lists
             # none means none: the device's own list is not added to it.
             out[key] = clean_extra_sites(policy.get(key))
+        elif key == "site_profiles":
+            out[key] = clean_site_profiles(policy.get(key))
         elif key == "work_domains":
             out[key] = clean_work_domains(policy.get(key))
         elif key == "work_tenant_ids":
@@ -1439,10 +1446,10 @@ def load_policy(cfg: ShieldConfig) -> dict:
 # The settings a managed policy is validated for (see _validate_managed_policy).
 # It is a reference list, not a gate: load_policy applies every key a signed
 # document names in ``locked``, and Coriqo's own list (shield_server.policy)
-# offers mode, apps, keep_text, retention_days, notice, sync, extra_sites and the
+# offers mode, apps, keep_text, retention_days, notice, sync, extra_sites, site_profiles and the
 # three work-scope keys. ``actions`` and ``files`` are not lockable yet.
 MANAGED_LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice",
-                         "sync", "extra_sites", "work_domains", "work_tenant_ids",
+                         "sync", "extra_sites", "site_profiles", "work_domains", "work_tenant_ids",
                          "discovery_mode", "on_personal_account")
 
 
@@ -1496,6 +1503,8 @@ def _validate_managed_policy(policy: dict) -> None:
             raise ValueError(f"{key} must be true or false")
     if "extra_sites" in policy:
         validate_extra_sites(policy["extra_sites"])
+    if "site_profiles" in policy:
+        validate_site_profiles(policy["site_profiles"])
     if "work_domains" in policy:
         validate_work_domains(policy["work_domains"])
     if "work_tenant_ids" in policy:
@@ -1753,6 +1762,8 @@ def apply_policy_update(policy: dict, payload: dict) -> dict:
         new_sites = validate_extra_sites(payload["extra_sites"])
         removing_site = bool(removed_hosts(policy.get("extra_sites"), new_sites))
         out["extra_sites"] = new_sites
+    if "site_profiles" in payload:
+        out["site_profiles"] = validate_site_profiles(payload["site_profiles"])
     if "work_domains" in payload:
         out["work_domains"] = validate_work_domains(payload["work_domains"])
     if "work_tenant_ids" in payload:

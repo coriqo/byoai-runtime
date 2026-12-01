@@ -42,6 +42,7 @@ const isGranted = (value) => value?.version === CONSENT_VERSION
 let consentOn = false
 const hasConsent = async () => { await restore(); return consentOn }
 importScripts('extra-sites.js', 'shield-optional.js', 'shield-stats.js')
+importScripts('site-profiles.js')
 importScripts('work-scope.js')
 importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js', 'shield-account-store.js')
 // The shipped ruleset is written for the page world (it sets window.__shieldRules). The worker reads
@@ -145,8 +146,10 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
     if (!consentOn) return // withdrawn while asking
     // Admin-added sites: only curated hosts survive, at most MAX_SITES.
     const extra_sites = EXTRA.cleanExtraSites(p?.extra_sites, globalThis.SHIELD_OPTIONAL_SITES)
+    // Extra selectors and send paths for the covered apps: they only add to the built-in ones.
+    const site_profiles = globalThis.ShieldSiteProfiles.clean(p?.site_profiles)
     await chrome.storage.local.set({
-      [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites,
+      [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites, site_profiles,
         work_domains: WORK.cleanDomains(p?.work_domains), work_tenant_ids: WORK.cleanTenantIds(p?.work_tenant_ids),
         discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account), at: Date.now() },
     })

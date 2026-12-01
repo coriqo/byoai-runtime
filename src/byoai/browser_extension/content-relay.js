@@ -75,11 +75,29 @@
   // admin's own selectors go before the generic ones, and only for this host.
   const isExtra = found.optional === true
   function applyExtra() {
-    if (!isExtra) return
+    if (!isExtra) { applyProfile(); return }
     const mine = (policy && Array.isArray(policy.extra_sites) ? policy.extra_sites : [])
       .find((x) => x && x.host === location.host)
     site.compose.splice(0, site.compose.length, ...((mine && mine.compose) || []), ...baseCompose)
     site.send.splice(0, site.send.length, ...((mine && mine.send) || []), ...baseSend)
+  }
+  // A covered app's profile from Shield's policy: its selectors go after the built-in
+  // ones, so a profile can add a way to find the box but never remove one.
+  let profilesOf = null
+  let profiles = {}
+  function profileFor(app) {
+    // Cleaned once per policy (site-profiles.js, loaded before this file).
+    if (profilesOf !== policy) {
+      const SP = globalThis.ShieldSiteProfiles
+      profiles = SP && policy ? SP.clean(policy.site_profiles) : {}
+      profilesOf = policy
+    }
+    return profiles[app] || { compose: [], send: [], chat_paths: [] }
+  }
+  function applyProfile() {
+    const prof = profileFor(site.app)
+    site.compose.splice(0, site.compose.length, ...baseCompose, ...prof.compose.filter((s) => !baseCompose.includes(s)))
+    site.send.splice(0, site.send.length, ...baseSend, ...prof.send.filter((s) => !baseSend.includes(s)))
   }
   const gateApp = site.app
   let cfg = { consented: false, mode: 'redact', apps: null, paused: [], actions: {}, files: {} }
@@ -139,7 +157,7 @@
     syncCfg()
     if (!toPage) return
     toPage.postMessage({ t: 'config', consented: consented === true, mode: policy?.mode,
-      apps: policy?.apps ?? null, paused: activePaused(), actions: policy?.actions ?? null, files: policy?.files ?? null })
+      apps: policy?.apps ?? null, paused: activePaused(), chat_paths: isExtra ? [] : profileFor(site.app).chat_paths, actions: policy?.actions ?? null, files: policy?.files ?? null })
   }
   /*
    * One private MessageChannel to the page-world capture, transferred in a
