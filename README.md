@@ -277,8 +277,11 @@ See `examples/fastapi_app/` for a runnable app with events, caching, and fallbac
 
 Run an unauthenticated MCP surface plus its behavioral-capture sidecar:
 
+The capture sidecar uses mitmproxy, which is not a package dependency. Use mitmproxy 12 on Python 3.12 or later:
+older releases (the only ones for Python 3.10 and 3.11) pin `h11` 0.14, below what `httpx` needs, and break it.
+
 ```bash
-pip install 'byoai-runtime[mcp,shield]' mitmproxy
+pip install 'byoai-runtime[mcp,shield]' 'mitmproxy>=12'   # Python 3.12+; see note below
 python examples/mcp_capture/server.py --http          # MCP over :8800/mcp
 python examples/mcp_capture/client.py                 # real session → ledger
 npm --prefix web install && npm --prefix web run build   # once, from a checkout
