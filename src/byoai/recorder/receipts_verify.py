@@ -264,13 +264,15 @@ def _check_anchors(res, receipts, pinned_key, anchors, rekor_pem, require_rekor)
     rows: dict[int, str] = {}
     last_seq = -1
     first_seq = -1
-    gap_covered: set[int] = set()
-    if type(receipts) is list and res.head is not None:
+    # Gap ranges as (start, end) pairs, never expanded: a gap can claim to cover
+    # billions of seqs, and the verifier must not build that set.
+    gap_ranges: list[tuple[int, int]] = []
+    if type(receipts) is list and res.head is not None and anchors:
         for row in receipts:
             rows[row["seq"]] = receipt_hash(row)
             n = row.get("chars")
             if row.get("kind") == "gap" and type(n) is int and 0 < n <= row["seq"]:
-                gap_covered.update(range(row["seq"] - n, row["seq"]))
+                gap_ranges.append((row["seq"] - n, row["seq"]))
         last_seq = max(rows)
         first_seq = min(rows)
     for i, anchor in enumerate(anchors):
@@ -290,7 +292,7 @@ def _check_anchors(res, receipts, pinned_key, anchors, rekor_pem, require_rekor)
         elif rows and seq > last_seq:
             reasons.append(f"rekor anchor {i}: the chain ends at seq {last_seq} before the "
                            f"anchored head at seq {seq} (cut-off tail)")
-        elif rows and (seq < first_seq or seq in gap_covered):
+        elif rows and (seq < first_seq or any(a <= seq < b for a, b in gap_ranges)):
             res.uncovered_anchor_seqs.append(seq)
         elif rows:
             # Inside the chain, not a receipt and not covered by any signed gap: no

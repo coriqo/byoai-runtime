@@ -307,3 +307,19 @@ def test_anchor_inside_an_honest_gap_is_uncovered_not_failed(key, rekor):
     assert res.uncovered_anchor_seqs == [4] and res.anchored == 0
     # It proves nothing about these receipts, so require_rekor still wants a covering anchor.
     assert not _check(rows, key, [anchored], rekor, require_rekor=True).ok
+
+
+def test_a_huge_gap_claim_does_not_blow_up_the_verifier(key, rekor):
+    # A gap may claim to cover up to its own seq; the verifier checks ranges, it never
+    # expands them, so a claim of 2**52 seqs costs nothing.
+    big = 2**52
+    body = {
+        "v": 1, "kind": "gap", "app": "none", "at": 1764400009999, "rule_ids": [], "tier": "none",
+        "chars": big, "policy_hash": "default", "ext_version": "0.12.0",
+        "browser_key_id": browser_key_id_for(key.public_key_b64), "seq": big, "prev": GENESIS_PREV,
+    }
+    sig = key.sign(receipt_signing_bytes(body))
+    gap = {**body, "sig": base64.b64decode(sig[len("ed25519:"):]).hex()}
+    a = _anchor(key, rekor, _head(key, _chain(key, 1)[0]))
+    res = _check([gap], key, [a], rekor)
+    assert res.uncovered_anchor_seqs == [0]
