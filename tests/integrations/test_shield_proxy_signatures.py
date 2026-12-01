@@ -89,6 +89,11 @@ def test_rows_carry_facts_and_no_body_text(proxy, path):
         assert "toolu_" not in dump and "call_1" not in dump  # ids and arguments are not stored
 
 
+# Providers whose model field is the tenant's own deployment name: the envelope never seals it as observed.
+# Pinned here, not read from model_view, so a regression that downgrades a real provider still fails.
+INFERRED_ONLY = {"azure_openai"}
+
+
 @pytest.mark.parametrize("path", [p for p in FIXTURES if _fx(p)["host"] in GOVERNED], ids=lambda p: p.stem)
 def test_adapter_still_accepts_the_rows(proxy, path):
     fx = _fx(path)
@@ -98,9 +103,10 @@ def test_adapter_still_accepts_the_rows(proxy, path):
     proxy.response(flow)
     req, resp = _rows(proxy)
     (req_env,) = adapt_row(req)
-    if fx["expect"]["model"]:
+    if fx["expect"]["model"] and req["provider"] not in INFERRED_ONLY:
         assert req_env["model"].get("name") == fx["expect"]["model"]
-    else:  # no model in the body: the host's provider is inferred, never a model name
+    else:  # no model in the body, or a provider with no model family (an Azure deployment name is the
+        # tenant's choice): the host's provider is inferred, never a model name
         assert req_env["model"] == {"identification": "inferred", "provider": req["provider"]}
     envs = adapt_row(resp)
     tools = [e["tool"]["name"] for e in envs if e["ai_event_type"] == "ai.tool_call.requested"]
