@@ -429,9 +429,10 @@ async function renderShare() {
 }
 
 function showStep(name) {
-  for (const s of ['request', 'join', 'done']) {
+  for (const s of ['request', 'join', 'done', 'skipped']) {
     el(`step-${s}`).classList.toggle('active', s === name)
   }
+  document.body.dataset.step = name // the Skip screen drops the connect heading and intro
 }
 
 function setMsg(id, text, kind) {
@@ -450,12 +451,44 @@ const working = (fn) => async (...args) => {
 
 // Skip for now: remember the choice and close. Nothing is sent anywhere, no token is
 // stored, and no enrolment is attempted; the popup keeps a quiet Sign in entry.
+// The skipped screen says only what is true. Capture agreed: "Shield is on" and the try-it steps
+// (consent alone; whether details are swapped also depends on the mode, so that is not promised here).
+// Not agreed: one step left, with a way to turn it on. Unknown (no answer in time): no claim either way.
+const SKIPPED = {
+  on: { title: 'Shield is on.', text: 'It checks what you send to AI chats in this browser for secrets and personal details.' },
+  off: { title: 'One step left.', text: 'Shield is installed but not checking anything yet. Turn it on to protect your AI chats.' },
+  unknown: { title: 'Skipped for now.', text: "Shield couldn't say whether it is checking your AI chats yet. Open its start page to check." },
+}
+function renderSkipped(state) {
+  el('skipped-card').dataset.state = state
+  el('skipped-title').textContent = SKIPPED[state].title
+  el('skipped-text').textContent = SKIPPED[state].text
+  el('tryit').hidden = state !== 'on' // the sample only helps once Shield is checking
+  // Off or unknown: always a way forward, to the welcome page that asks (or confirms) capture.
+  el('turn-on').hidden = state === 'on'
+  el('turn-on').textContent = state === 'off' ? 'Turn on protection' : 'Open Shield start page'
+}
+async function consentState() {
+  try {
+    const r = await Promise.race([sendBg({ type: 'agent.getConsent' }), new Promise((res) => setTimeout(() => res(null), 1500))])
+    return r?.granted === true ? 'on' : r?.granted === false ? 'off' : 'unknown'
+  } catch { return 'unknown' }
+}
+async function showSkipped() {
+  renderSkipped('unknown')
+  showStep('skipped')
+  renderSkipped(await consentState())
+}
+
 async function onSkip() {
   if (busy) return
   await new Promise((resolve) => chrome.storage.local.set({ [SKIP_KEY]: { at: Date.now() } }, resolve))
-  setMsg('request-msg', 'Skipped. Shield keeps working on this computer. You can sign in later from the popup.', 'ok')
   el('skip').disabled = true
-  try { window.close() } catch { /* a tab opened by hand stays; the message above is the answer */ }
+  // Usually this tab was opened from the welcome page, so closing it lands the person back there.
+  // If the browser keeps the tab open, it shows the skipped screen instead of a dead page.
+  const shown = showSkipped()
+  try { window.close() } catch { /* stays open */ }
+  await shown
 }
 
 async function init() {
@@ -463,6 +496,17 @@ async function init() {
   document.addEventListener('keydown', (e) => {
     // Esc skips, but never while a sign-in is under way or on the later steps.
     if (e.key === 'Escape' && el('step-request').classList.contains('active') && !el('skip').disabled) onSkip()
+  })
+  el('copy-sample').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(el('sample').textContent)
+      el('copied').hidden = false
+    } catch { /* the text is on screen to copy by hand */ }
+  })
+  // Not agreed yet: the welcome page asks the consent question.
+  el('turn-on').addEventListener('click', () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') })
+    try { window.close() } catch { /* stays open */ }
   })
   el('oauth-start').addEventListener('click', working(onOAuth))
   el('connect').addEventListener('click', working(() => onConnect()))
@@ -486,6 +530,7 @@ async function init() {
   })
   if (!(await getPolicy()).enabled) {
     el('oauth-start').disabled = true
+    el('join-wait').hidden = true // no price is asked for, so no placeholder waits for one
     showStep('request')
     setMsg('request-msg', OFF_TEXT, 'bad')
     return
@@ -506,6 +551,48 @@ async function init() {
   }
 }
 
+// A label from Coriqo split into its figure (the first word with a digit) and the words after it,
+// so the amount can lead. A label that does not split that way is shown whole.
+function splitPrice(label) {
+  const m = /^(\S*\d\S*)\s+(.+)$/.exec(label)
+  return m ? { figure: m[1], rest: m[2] } : { figure: label, rest: '' }
+}
+
+// An option's label, with its billing period added when Coriqo's label leaves it out.
+function optionLabel(o) {
+  const per = o.interval && !o.label.toLowerCase().includes(o.interval.toLowerCase()) ? ` per ${o.interval}` : ''
+  return o.label + per
+}
+
+const span = (className, text) => Object.assign(document.createElement('span'), { className, textContent: text })
+
+// Coriqo's first choice leads, large; any others follow as quieter "or" lines, each with the
+// saving Coriqo states (if it states one). Without a list, the one-line summary leads. Coriqo's
+// summary is always shown in full unless the options already say exactly the same. Text only.
+function renderPrice(summary, options) {
+  const [lead, ...rest] = options.length ? options : [{ label: summary }]
+  const p = splitPrice(optionLabel(lead))
+  el('join-figure').textContent = p.figure
+  el('join-per').textContent = p.rest
+  el('join-alts').replaceChildren(...rest.map((o) => {
+    const li = document.createElement('li')
+    li.append(span('or', `or ${optionLabel(o)}`))
+    if (o.saving) li.append(span('saving', o.saving))
+    return li
+  }))
+  el('join-alts').hidden = rest.length === 0
+  const said = options.map(optionLabel).join(' or ')
+  el('join-terms').textContent = options.length && summary !== said ? summary : ''
+  el('join-terms').hidden = !el('join-terms').textContent
+}
+
+function clearPrice() {
+  for (const id of ['join-figure', 'join-per', 'join-terms']) el(id).textContent = ''
+  el('join-alts').replaceChildren()
+}
+
+let joinCostRun = 0
+
 // The price and the workspace this region joins come from Coriqo when this screen opens
 // (one GET, no credentials, only the coarse region); text only. The join button stays disabled
 // until the price is known, and with no price it is never offered.
@@ -514,28 +601,36 @@ async function loadJoinCost() {
   if (!node) return
   const L = globalThis.CoriqoLink
   const btn = el('join-new')
-  const region = localRegion()
+  const price = el('join-price')
+  const run = ++joinCostRun // only the latest call may change the page
+  el('join-wait').hidden = false
   let offer = null
-  try { offer = await L.fetchJoinOffer({ fetchImpl: fetch.bind(globalThis), base: await getApiBase(), region, full: true }) } catch { /* none */ }
+  try { offer = await L.fetchJoinOffer({ fetchImpl: fetch.bind(globalThis), base: await getApiBase(), region: localRegion(), full: true }) } catch { /* none */ }
+  if (run !== joinCostRun) return
+  el('join-wait').hidden = true
   const line = offer?.summary
   const ws = el('join-workspace')
   if (line) {
-    btn.textContent = `Join Coriqo · ${line}`
+    btn.textContent = 'Join Coriqo'
     btn.disabled = false
     btn.hidden = false
     node.textContent = ''
     node.hidden = true
-    ws.textContent = offer.workspace ? `You will join ${offer.workspace}.` : ''
+    renderPrice(line, offer.options || [])
+    price.hidden = false
+    ws.replaceChildren(...(offer.workspace ? ['You will join ', span('ws', offer.workspace), '.'] : []))
     ws.hidden = !offer.workspace
   } else {
     btn.disabled = true
     btn.hidden = true
     node.textContent = "Joining isn't available right now. Try again later."
     node.hidden = false
+    price.hidden = true
+    clearPrice()
     ws.textContent = ''
     ws.hidden = true
   }
-  el('join-offer').hidden = node.hidden && ws.hidden
+  el('join-offer').hidden = node.hidden && ws.hidden && price.hidden
 }
 
 init()

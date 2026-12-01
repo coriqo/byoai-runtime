@@ -8,128 +8,305 @@
   <style>
     /* Every colour, size, radius and shadow names a token from shield-tokens.css
        (generated from web/src/styles/tokens.css): the same theme as the popup,
-       the welcome page and the console. */
+       the welcome page and the console. The layout follows the consumer Shield
+       frames: one centred column, a quiet hero, soft cards on warm paper. */
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    body { margin: 0; padding: var(--space-xxl) var(--space-xl) var(--space-xxxl); background: var(--paper); color: var(--ink);
-      font: var(--text-base)/1.6 var(--font-ui); -webkit-font-smoothing: antialiased; }
+    body { margin: 0; min-height: 100vh; padding: var(--space-xxxl) var(--space-lg) var(--space-xxxl);
+      background: radial-gradient(90% 420px at 50% -60px, color-mix(in srgb, var(--seal) 11%, transparent), transparent 70%), var(--paper);
+      color: var(--ink); font: var(--text-base)/1.55 var(--font-ui); letter-spacing: -.003em; -webkit-font-smoothing: antialiased; }
     main { max-width: 720px; margin: 0 auto; }
-    #step-join, #step-done { max-width: 440px; }
-    .paths { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-md); align-items: stretch; }
-    @media (max-width: 600px) { .paths { grid-template-columns: 1fr; } }
-    .paths .path { display: flex; flex-direction: column; margin: 0; }
-    .paths .path p + p { margin-top: var(--space-sm); }
-    .paths .path button { margin-top: auto; }
-    .paths .path .offer { margin: var(--space-md) 0 var(--space-lg); padding: var(--space-sm) var(--space-md);
-      border-radius: var(--radius-sm); background: var(--paper-2); font-size: var(--text-xs); color: var(--ink); }
-    .paths .path .offer p { margin: 0; font-size: var(--text-xs); color: var(--ink); }
-    .paths .path > p:last-of-type { margin-bottom: var(--space-lg); }
-    .quiet { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm) var(--space-lg); margin-top: var(--space-lg); }
-    .quiet details.sees { flex: 1 1 100%; margin: 0; }
-    .quiet .fine { margin: 0; }
-    .brand { display: flex; align-items: center; gap: var(--space-sm); margin: 0 0 var(--space-lg);
-      font-weight: var(--weight-semibold); font-size: var(--text-md); letter-spacing: -.02em; }
-    .brand svg { flex: none; width: var(--icon-nav); height: var(--icon-nav); color: var(--seal); }
-    h1 { font-family: var(--font-display); font-weight: 500; font-size: var(--text-title); letter-spacing: -.015em;
-      line-height: 1.25; margin: 0 0 var(--space-sm); }
-    .lead { color: var(--ink-soft); margin: 0 0 var(--space-xl); font-size: var(--text-sm); }
-    label { display: block; margin: var(--space-lg) 0 var(--space-xs); font-size: var(--text-xs); font-weight: var(--weight-medium); color: var(--ink-soft); }
-    input[type=email], input[type=text], select {
-      width: 100%; min-height: var(--target-min); padding: var(--space-sm) var(--space-md); border: 1px solid var(--control);
-      border-radius: var(--radius-sm); background: var(--field); color: var(--ink); font: inherit; font-size: var(--text-sm);
+    #step-join, #step-done { max-width: 440px; margin: 0 auto; }
+    :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+
+    /* ---- hero: the seal, large, in a soft spotlight of its own blue ---- */
+    .hero { text-align: center; margin: 0 auto var(--space-xxxl); max-width: 560px; }
+    .mark { position: relative; width: 120px; height: 120px; margin: 0 auto var(--space-md); display: grid; place-items: center; isolation: isolate; }
+    .mark::before { content: ""; position: absolute; inset: -70px; z-index: -1; border-radius: 50%;
+      background: radial-gradient(closest-side, var(--brand-glow), color-mix(in srgb, var(--seal) 14%, transparent) 55%, transparent);
+      animation: breathe 6s ease-in-out infinite alternate; }
+    .mark::after { content: ""; position: absolute; inset: 12px; z-index: -1; border-radius: 50%;
+      background: radial-gradient(circle at 50% 35%, var(--field), color-mix(in srgb, var(--field) 70%, transparent));
+      box-shadow: 0 0 0 1px var(--brand-line), 0 18px 40px -16px color-mix(in srgb, var(--seal) 55%, transparent); }
+    .mark svg { width: 56px; height: 56px; color: var(--seal); filter: drop-shadow(0 4px 10px color-mix(in srgb, var(--seal) 40%, transparent)); }
+    @keyframes breathe { from { transform: scale(.94); opacity: .85; } to { transform: scale(1.04); opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { .mark::before { animation: none; } }
+    .eyebrow { margin: 0 0 var(--space-xs); font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--brand); letter-spacing: -.005em; }
+    h1 { font-family: var(--font-ui); font-weight: 700; font-size: var(--text-display); letter-spacing: -.035em;
+      line-height: 1.1; margin: 0 0 var(--space-md); text-wrap: balance; }
+    .lead { color: var(--ink-soft); margin: 0 auto; max-width: 480px; font-size: var(--text-md); line-height: 1.5; text-wrap: balance; }
+    .promise { display: inline-flex; align-items: center; gap: var(--space-sm); margin: var(--space-lg) 0 0;
+      padding: var(--space-xs) var(--space-md) var(--space-xs) var(--space-sm); border-radius: var(--radius-pill);
+      background: var(--brand-tint); box-shadow: inset 0 0 0 1px var(--brand-line);
+      font-size: var(--text-xs); font-weight: var(--weight-medium); color: var(--ink); text-align: left; }
+    @media (max-width: 480px) { h1 { font-size: var(--text-xxl); } .lead { font-size: var(--text-base); } .promise { border-radius: var(--radius); } }
+    .promise svg { flex: none; width: var(--icon-row); height: var(--icon-row); color: var(--brand); }
+
+    /* ---- the two paths: rows shared through subgrid so heads, text and buttons line up ---- */
+    .paths { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto 1fr auto; gap: 0 var(--space-md); }
+    .path { grid-row: span 4; display: grid; grid-template-rows: subgrid; row-gap: 0; margin: 0;
+      padding: var(--space-xl); background: var(--field); border: 1px solid var(--line); border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-md); transition: transform var(--motion-base) var(--ease), box-shadow var(--motion-base) var(--ease), border-color var(--motion-base) var(--ease); }
+    .path:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); border-color: var(--brand-line); }
+    @media (prefers-reduced-motion: reduce) { .path { transition: none; } .path:hover { transform: none; } }
+    @media (max-width: 640px) {
+      .paths { grid-template-columns: 1fr; grid-template-rows: none; gap: var(--space-md); }
+      .path { grid-row: auto; grid-template-rows: none; }
     }
+    .path-head { display: flex; align-items: center; gap: var(--space-md); margin: 0 0 var(--space-md); }
+    .glyph { flex: none; width: var(--icon-metric); height: var(--icon-metric); display: grid; place-items: center;
+      border-radius: var(--radius-sm); background: var(--brand-tint); color: var(--brand); box-shadow: inset 0 0 0 1px var(--brand-line); }
+    .glyph svg { width: var(--icon-row); height: var(--icon-row); }
+    .path h2 { margin: 0; font-size: var(--text-md); font-weight: var(--weight-semibold); letter-spacing: -.015em; line-height: 1.3; }
+    .path p { margin: 0; font-size: var(--text-sm); color: var(--ink-soft); text-wrap: pretty; }
+    .path p b { color: var(--ink); font-weight: var(--weight-semibold); }
+    .path .body { margin: var(--space-lg) 0 var(--space-xl); }
+
+    .points { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-sm); }
+    .points li { display: flex; gap: var(--space-sm); font-size: var(--text-sm); color: var(--ink-soft); line-height: 1.45; }
+    .points span { text-wrap: pretty; }
+    .points svg { flex: none; width: var(--icon-row); height: var(--icon-row); margin-top: 1px; color: var(--brand); }
+
+    /* The price: Coriqo's first choice leads as a figure, the others follow quietly. */
+    .offer { padding: var(--space-lg); border-radius: var(--radius); background: var(--paper-2); }
+    #join-offer:has(#join-price:not([hidden])) { background: linear-gradient(180deg, var(--brand-tint), var(--field));
+      box-shadow: inset 0 0 0 1px var(--brand-line), 0 10px 28px -16px color-mix(in srgb, var(--seal) 50%, transparent); }
+    .lead-price { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 var(--space-sm); margin: 0; }
+    .path .lead-price { color: var(--ink); }
+    .figure { font-size: var(--text-xxl); font-weight: var(--weight-semibold); letter-spacing: -.03em; line-height: 1.1;
+      font-variant-numeric: tabular-nums; color: var(--ink); }
+    .per { font-size: var(--text-sm); color: var(--ink-soft); }
+    .alts { list-style: none; margin: var(--space-sm) 0 0; padding: 0; display: grid; gap: var(--space-xs); }
+    .alts li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-sm); font-size: var(--text-sm);
+      color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+    .terms { margin: var(--space-sm) 0 0; font-size: var(--text-xs); color: var(--ink-soft); }
+    .saving { font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--validated); background: var(--validated-bg);
+      box-shadow: inset 0 0 0 1px var(--validated-line); border-radius: var(--radius-pill); padding: 0 var(--space-sm); line-height: 20px; }
+    .path .ws-line { margin-top: var(--space-md); padding-top: var(--space-md); border-top: 1px solid var(--line); font-size: var(--text-xs); }
+    .path .ws-line:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+    .ws { color: var(--ink); font-weight: var(--weight-semibold); }
+    .path #join-cost { font-size: var(--text-sm); color: var(--ink-soft); text-wrap: wrap; }
+    .skel { display: grid; gap: var(--space-sm); }
+    .skel span { display: block; height: var(--space-xxl); width: 45%; border-radius: var(--radius-sm); background: var(--line); animation: pulse 1.4s var(--ease) infinite alternate; }
+    .skel span + span { height: var(--space-md); width: 70%; }
+    @keyframes pulse { to { opacity: .45; } }
+    @media (prefers-reduced-motion: reduce) { .skel span { animation: none; } }
+
+    /* The third, free path: through the person's organisation. */
+    .org { display: flex; align-items: center; gap: var(--space-md); margin: var(--space-md) 0 0; padding: var(--space-md) var(--space-xl);
+      border-radius: var(--radius-lg); border: 1px dashed var(--line-strong); }
+    .org .glyph { background: transparent; color: var(--ink-soft); box-shadow: inset 0 0 0 1px var(--line); }
+    .org p { margin: 0; font-size: var(--text-sm); color: var(--ink-soft); text-wrap: pretty; }
+
+    /* ---- controls ---- */
+    button { font: inherit; font-weight: var(--weight-semibold); font-size: var(--text-sm); border-radius: var(--radius-sm);
+      min-height: var(--target-min); padding: var(--space-sm) var(--space-xl); cursor: pointer;
+      border: 1px solid var(--control); background: var(--field); color: var(--ink);
+      transition: background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease), transform 120ms var(--ease); }
+    button:hover { border-color: var(--brand); }
+    button.primary { width: 100%; min-height: 44px; border-radius: var(--radius); color: var(--on-brand); border-color: transparent; letter-spacing: -.005em;
+      background: linear-gradient(180deg, var(--brand), var(--brand-strong));
+      box-shadow: inset 0 1px 0 color-mix(in srgb, var(--on-brand) 22%, transparent), 0 6px 16px -8px color-mix(in srgb, var(--seal) 70%, transparent); }
+    button.primary:hover { border-color: transparent; filter: brightness(1.08); }
+    button.primary:active, button.secondary:active { transform: scale(.985); }
+    button.primary:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+    button.secondary { width: 100%; min-height: 44px; border-radius: var(--radius); }
+    button.skip { min-width: 220px; min-height: 44px; padding: var(--space-sm) var(--space-xxxl); border-radius: var(--radius);
+      border: 1px solid var(--line-strong); background: var(--field); color: var(--ink); font-size: var(--text-base); box-shadow: var(--shadow-sm); }
+    button.skip:hover { border-color: var(--brand); color: var(--brand); }
+    button.skip:active { transform: scale(.985); }
+    button.skip:disabled { opacity: .55; cursor: default; transform: none; }
+    #step-join button.primary, #step-join button.secondary, #connect { margin-top: var(--space-md); }
+    button.link { border: 0; background: none; padding: 0; min-height: 0; width: auto; margin: 0; color: var(--azure-soft);
+      font-weight: var(--weight-semibold); }
+    button.link:hover { text-decoration: underline; text-underline-offset: 2px; }
+    .msg { margin: var(--space-md) 0 0; font-size: var(--text-sm); min-height: var(--space-lg); text-wrap: pretty; }
+    #request-msg { text-align: center; }
+    .msg.bad { color: var(--off-scope); }
+    .msg.ok { color: var(--validated); }
+    @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+
+    label { display: block; margin: var(--space-lg) 0 var(--space-xs); font-size: var(--text-xs); font-weight: var(--weight-medium); color: var(--ink-soft); }
     fieldset.tenants { border: 0; margin: var(--space-lg) 0 0; padding: 0; }
     .tenants legend { padding: 0; margin: 0 0 var(--space-sm); font-size: var(--text-xs); font-weight: var(--weight-medium); color: var(--ink-soft); }
     .choice { display: flex; align-items: center; gap: var(--space-md); margin: 0 0 var(--space-sm); padding: var(--space-md) var(--space-lg);
       border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper); color: var(--ink); cursor: pointer; }
     .choice:hover { border-color: var(--azure); }
     .choice:has(input:checked) { border-color: var(--azure); background: var(--azure-glow); }
-    .choice:has(input:focus-visible) { outline: 3px solid var(--azure); outline-offset: 2px; }
+    .choice:has(input:focus-visible) { outline: 2px solid var(--azure); outline-offset: 2px; }
     .choice input { accent-color: var(--action); margin: 0; flex: none; }
     .tenants .choice { margin-top: 0; font-size: var(--text-sm); font-weight: var(--weight-regular); }
     .choice .name { display: block; font-weight: var(--weight-semibold); font-size: var(--text-sm); }
     .choice .region { display: block; font-size: var(--text-xs); color: var(--ink-soft); }
     .choice .tag { margin-left: auto; flex: none; font-size: var(--text-xs); font-weight: var(--weight-medium); color: var(--validated);
       background: var(--validated-bg); border: 1px solid var(--validated-line); border-radius: var(--radius-pill); padding: 0 var(--space-sm); }
-    input:focus, select:focus { outline: none; border-color: var(--azure); box-shadow: 0 0 0 3px var(--azure-glow); }
-    :focus-visible { outline: 3px solid var(--azure); outline-offset: 2px; }
-    button { font: inherit; font-weight: var(--weight-semibold); font-size: var(--text-sm); border-radius: var(--radius-sm);
-      min-height: var(--target-min); padding: var(--space-sm) var(--space-xl); cursor: pointer;
-      border: 1px solid var(--control); background: var(--field); color: var(--ink);
-      transition: background var(--motion-fast) var(--ease), border-color var(--motion-fast) var(--ease); }
-    button:hover { border-color: var(--azure); }
-    button.primary { background: var(--action); color: var(--on-action); border-color: var(--action); width: 100%; margin-top: var(--space-lg); }
-    button.primary:hover { background: var(--action-hover); border-color: var(--action-hover); }
-    button.secondary { width: 100%; margin-top: var(--space-lg); }
-    button.primary:disabled { opacity: .5; cursor: not-allowed; }
-    button.link { border: 0; background: none; padding: 0; min-height: 0; width: auto; margin: 0; color: var(--azure-soft);
-      font-weight: var(--weight-medium); text-decoration: underline; text-underline-offset: 2px; }
-    .msg { margin: var(--space-md) 0 0; font-size: var(--text-sm); min-height: var(--space-lg); text-wrap: pretty; }
-    .msg.bad { color: var(--off-scope); }
-    .msg.ok { color: var(--validated); }
-    .card { background: var(--field); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm);
-      padding: var(--space-lg) var(--space-xl); margin: var(--space-xl) 0 0; }
+
+    /* ---- later steps: the same card language ---- */
+    .card { background: var(--field); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: var(--shadow-md);
+      padding: var(--space-lg) var(--space-xl); margin: 0 0 var(--space-md); }
     .card p { margin: 0 0 var(--space-sm); font-size: var(--text-sm); }
     .card p:last-child { margin-bottom: 0; }
-    .signed-in { display: flex; align-items: center; gap: var(--space-md); }
-    .signed-in .dot { width: var(--space-sm); height: var(--space-sm); border-radius: var(--radius-pill); background: var(--validated); flex: none; }
-    details.sees { margin: var(--space-md) 0 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper-2); font-size: var(--text-xs); }
-    details.sees summary { cursor: pointer; padding: var(--space-sm) var(--space-md); font-weight: var(--weight-medium); color: var(--ink); }
+    .card summary { cursor: pointer; font-size: var(--text-sm); }
+    details.card[open] summary { margin-bottom: var(--space-sm); }
+    .signed-in { display: flex; align-items: center; gap: var(--space-md); font-size: var(--text-sm); }
+    .signed-in .dot { width: var(--space-sm); height: var(--space-sm); border-radius: var(--radius-pill); background: var(--validated); flex: none;
+      box-shadow: 0 0 0 4px var(--validated-halo); }
+    details.sees { margin: var(--space-md) 0 0; border-radius: var(--radius-sm); background: var(--paper-2); font-size: var(--text-xs); }
+    details.sees summary { cursor: pointer; padding: var(--space-sm) var(--space-md); font-weight: var(--weight-medium); color: var(--ink); font-size: var(--text-xs); }
     details.sees p { margin: 0 var(--space-md) var(--space-sm); font-size: var(--text-xs); color: var(--ink-soft); }
     details.sees p b { color: var(--ink); }
-    .fine { color: var(--ink-soft); font-size: var(--text-xs); margin-top: var(--space-xl); text-wrap: pretty; }
-    .fine a, .card a { color: var(--azure-soft); }
+    .status { text-align: center; padding: var(--space-xl) var(--space-lg); }
+    .status h2 { margin: var(--space-md) 0 var(--space-xs); font-size: var(--text-xl); font-weight: var(--weight-semibold); letter-spacing: -.01em; }
+    .status p { margin: 0 auto; max-width: 42ch; color: var(--ink-soft); font-size: var(--text-sm); }
+    .status .badge { width: 48px; height: 48px; margin: 0 auto; border-radius: var(--radius-pill); display: grid; place-items: center;
+      color: var(--ink-soft); background: var(--paper); border: 1px solid var(--line); }
+    .status .badge svg { width: 24px; height: 24px; display: none; }
+    .status[data-state="on"] .badge { color: var(--validated); background: var(--validated-bg); border-color: var(--validated-line);
+      box-shadow: 0 0 0 6px var(--validated-halo); }
+    .status[data-state="on"] .i-on { display: block; }
+    .status[data-state="off"] .badge { color: var(--pending-ink); background: var(--pending-bg); border-color: var(--pending-line);
+      box-shadow: 0 0 0 6px var(--pending-halo); }
+    .status[data-state="off"] .i-off { display: block; } /* unknown: a plain circle, no claim and no alarm */
+    .tryit { margin-top: var(--space-md); }
+    .tryit h2 { margin: 0 0 var(--space-xs); font-size: var(--text-md); font-weight: var(--weight-semibold); }
+    .try-steps { list-style: none; margin: var(--space-md) 0 0; padding: 0; display: grid; gap: var(--space-lg); }
+    .try-steps li { display: grid; grid-template-columns: 28px 1fr; gap: var(--space-md); align-items: start; }
+    .try-steps .n { width: 28px; height: 28px; border-radius: var(--radius-pill); display: grid; place-items: center;
+      background: var(--brand-tint); border: 1px solid var(--brand-line); color: var(--brand); font-size: var(--text-sm);
+      font-weight: var(--weight-semibold); }
+    #sample { margin: 0 0 var(--space-sm); padding: var(--space-md); white-space: pre-wrap; font-family: var(--font-mono);
+      font-size: var(--text-xs); line-height: 1.6; background: var(--brand-tint); border: 1px solid var(--brand-line);
+      border-radius: var(--radius); color: var(--ink); }
+    .apps { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-top: var(--space-sm); }
+    .app { flex: 1 1 120px; display: inline-flex; justify-content: center; align-items: center; min-height: 40px;
+      padding: 0 var(--space-md); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--field);
+      color: var(--ink); font-size: var(--text-sm); font-weight: var(--weight-medium); text-decoration: none; }
+    .app:hover { border-color: var(--brand-line); color: var(--brand); }
+    .app:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+    #turn-on { margin-top: var(--space-md); }
+    body[data-step="skipped"] .hero h1, body[data-step="skipped"] .hero .lead,
+    body[data-step="skipped"] .hero .promise { display: none; }
+    .fine { color: var(--ink-soft); font-size: var(--text-xs); margin: var(--space-xl) 0 0; text-wrap: pretty; line-height: 1.6; }
+    .fine a, .card a { color: var(--azure-soft); text-underline-offset: 2px; }
     .nearest { margin: var(--space-md) 0 var(--space-xs); font-size: var(--text-sm); }
     .nearest .tag { margin-left: var(--space-xs); font-size: var(--text-xs); color: var(--validated); }
-    .path { background: var(--field); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow-sm);
-      padding: var(--space-lg) var(--space-xl); margin: 0 0 var(--space-md); }
-    .path h2 { margin: 0 0 var(--space-xs); font-size: var(--text-md); font-weight: var(--weight-semibold); letter-spacing: -.01em; }
-    .path p { margin: 0; font-size: var(--text-sm); color: var(--ink-soft); }
-    .path p b { color: var(--ink); }
-    .path button { margin-top: var(--space-md); }
     .step { display: none; }
     .step.active { display: block; }
+
+    /* ---- footer: quiet and centred, like the consumer frames ---- */
+    .quiet { display: flex; flex-direction: column; align-items: center; gap: var(--space-sm); margin-top: var(--space-lg); text-align: center; }
+    .quiet .fine { margin: 0; }
+    .closing { text-align: center; max-width: 440px; margin-left: auto; margin-right: auto; }
+    #step-request ~ .closing { margin-top: var(--space-sm); }
   </style>
 </head>
 <body>
 <main>
-  <div class="brand">
-    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" stroke="currentColor" stroke-width="3.6"/><circle cx="16" cy="16" r="4.6" fill="currentColor"/></svg>
-    Coriqo Shield
-  </div>
-  <h1>Connect Shield to Coriqo</h1>
-  <p class="lead" id="lead">
-    Optional. Shield keeps working either way, and pairing it with a Shield on this Mac
-    needs no account and no payment. Connecting links it to your Coriqo workspace, so your team can see this computer is
-    protected. Coriqo never receives what you type or what an AI replies.
-  </p>
+  <header class="hero">
+    <div class="mark" aria-hidden="true">
+      <svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="11" fill="none" stroke="currentColor" stroke-width="3.6"/><circle cx="16" cy="16" r="4.6" fill="currentColor"/></svg>
+    </div>
+    <p class="eyebrow">Coriqo Shield</p>
+    <h1>Connect Shield to Coriqo</h1>
+    <p class="lead" id="lead">
+      Let your team see this computer is protected. Optional: Shield keeps working either way, and
+      pairing it with a Shield on this Mac needs no account and no payment.
+    </p>
+    <p class="promise">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="9" width="11" height="8" rx="2" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M7 9V6.5a3 3 0 016 0V9" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/></svg>
+      Coriqo never receives what you type or what an AI replies.
+    </p>
+  </header>
 
   <section class="step active" id="step-request">
     <div class="paths">
       <div class="path">
-        <h2>I have a Coriqo account</h2>
+        <div class="path-head">
+          <span class="glyph" aria-hidden="true"><svg viewBox="0 0 20 20"><circle cx="10" cy="7" r="3.2" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M3.8 16.5c1.2-2.7 3.4-4 6.2-4s5 1.3 6.2 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" fill="none"/></svg></span>
+          <h2>I have a Coriqo account</h2>
+        </div>
         <p>Sign in with your work account.</p>
+        <ul class="points body">
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10.5l3 3 7-7" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Coriqo's own sign-in page opens. Shield never sees your password.</span></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10.5l3 3 7-7" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Your workspace is picked for you. You can change it.</span></li>
+          <li><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 10.5l3 3 7-7" stroke="currentColor" stroke-width="1.8" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <span>Then connect this computer in one step.</span></li>
+        </ul>
         <button class="primary" id="oauth-start">Sign in with Coriqo</button>
       </div>
 
       <div class="path">
-        <h2>I'm new to Coriqo</h2>
+        <div class="path-head">
+          <span class="glyph" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg></span>
+          <h2>I'm new to Coriqo</h2>
+        </div>
         <p><b>Personal and non-business accounts need a paid plan.</b></p>
-        <div class="offer" id="join-offer" hidden>
-          <p id="join-cost" hidden></p>
-          <p id="join-workspace" hidden></p>
+        <div class="body">
+          <div class="offer skel" id="join-wait" aria-hidden="true"><span></span><span></span></div>
+          <div class="offer" id="join-offer" hidden>
+            <div id="join-price" hidden>
+              <p class="lead-price"><span class="figure" id="join-figure"></span><span class="per" id="join-per"></span></p>
+              <ul class="alts" id="join-alts" hidden></ul>
+              <p class="terms" id="join-terms" hidden></p>
+            </div>
+            <p id="join-cost" hidden></p>
+            <p class="ws-line" id="join-workspace" hidden></p>
+          </div>
         </div>
         <button class="primary" id="join-new" disabled>Join Coriqo</button>
-        <p>Work for an organisation that uses Coriqo? Ask your administrator to add you; that's free for you.</p>
       </div>
+    </div>
+
+    <div class="org">
+      <span class="glyph" aria-hidden="true"><svg viewBox="0 0 20 20"><path d="M4 16.5V5.5l6-2.5v13.5M10 7.5l6 2v7M2.5 16.5h15M6.5 8h1M6.5 11h1M6.5 14h1M12.5 12h1M12.5 14.5h1" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg></span>
+      <p>Work for an organisation that uses Coriqo? Ask your administrator to add you; that's free for you.</p>
     </div>
 
     <p class="msg" id="request-msg"></p>
 
     <div class="quiet">
+      <button class="skip" id="skip">Skip for now</button>
       <p class="fine">You can connect later from the extension's popup.</p>
-      <button class="link" id="skip">Skip for now</button>
     </div>
+  </section>
+
+  <section class="step" id="step-skipped">
+    <div class="card status" id="skipped-card" data-state="unknown">
+      <span class="badge" aria-hidden="true">
+        <svg class="i-on" viewBox="0 0 20 20"><path d="M5 10.5l3.2 3.2L15 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <svg class="i-off" viewBox="0 0 20 20"><path d="M10 5.5v5.5M10 14.2v.3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      </span>
+      <h2 id="skipped-title"></h2>
+      <p id="skipped-text"></p>
+    </div>
+
+    <div class="card tryit" id="tryit" hidden>
+      <h2>Try it now</h2>
+      <p>Send this made-up message to an AI. Shield swaps the email, phone and card for labels before the AI sees them.</p>
+      <ol class="try-steps">
+        <li><span class="n" aria-hidden="true">1</span>
+          <div>
+            <pre id="sample">Draft a reply to jane.doe@example.com. Call her on 415-555-0132 and confirm the card 4242 4242 4242 4242.</pre>
+            <button class="primary" id="copy-sample">Copy sample message</button>
+            <p class="fine" id="copied" hidden role="status">Copied. Paste it into the chat and send.</p>
+          </div></li>
+        <li><span class="n" aria-hidden="true">2</span>
+          <div>
+            <p>Open a chat, paste it and press send.</p>
+            <div class="apps">
+              <a class="app" href="https://chatgpt.com/" target="_blank" rel="noopener">Open ChatGPT</a>
+              <a class="app" href="https://claude.ai/new" target="_blank" rel="noopener">Open Claude</a>
+              <a class="app" href="https://gemini.google.com/app" target="_blank" rel="noopener">Open Gemini</a>
+            </div>
+          </div></li>
+      </ol>
+      <p class="fine">Chat pages that were already open need a reload. On Gemini, Shield checks the message box when you send, which is best effort.</p>
+    </div>
+
+    <button class="primary" id="turn-on" hidden>Turn on protection</button>
+    <p class="fine" style="text-align: center">You can connect to Coriqo any time from the Shield icon in your toolbar.</p>
   </section>
 
   <section class="step" id="step-join">
@@ -197,7 +374,7 @@
     <p class="fine"><button class="link" id="sign-out">Sign out</button></p>
   </section>
 
-  <p class="fine">
+  <p class="fine closing">
     This does not turn on capture by itself — the extension's own consent
     screen still decides that. <a id="open-privacy" href="#">What Coriqo sees</a>
   </p>

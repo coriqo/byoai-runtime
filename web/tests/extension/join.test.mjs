@@ -451,11 +451,20 @@ describe('join offer (price line comes from Coriqo at run time)', () => {
   it('fetchJoinOffer sends only a known region, and full returns the workspace name', async () => {
     let url
     const fetchImpl = async (u) => { url = u; return res(200, { summary: 'S', workspace: { slug: 'coriqo_msp_uk', name: 'Coriqo MSP, United Kingdom' } }) }
-    expect(await L.fetchJoinOffer({ fetchImpl, base: BASE, region: 'uk', full: true })).toEqual({ summary: 'S', workspace: 'Coriqo MSP, United Kingdom' })
+    expect(await L.fetchJoinOffer({ fetchImpl, base: BASE, region: 'uk', full: true })).toEqual({ summary: 'S', workspace: 'Coriqo MSP, United Kingdom', options: [] })
     expect(new URL(url).searchParams.get('region')).toBe('uk')
     await L.fetchJoinOffer({ fetchImpl, base: BASE, region: 'mars' })
     expect(new URL(url).searchParams.has('region')).toBe(false)
     expect(await L.fetchJoinOffer({ fetchImpl, base: BASE, region: 'usa' })).toBe('S')
+  })
+  it('parseJoinOptions keeps plain labels and savings in order, and drops anything else', () => {
+    const opts = [{ interval: 'month', label: 'A each month' }, { interval: 'year', label: 'B each year', saving: 'Save C' },
+      { label: '<b>x</b>' }, { label: 'ok', saving: 'bad\u202e' }, 'x', null, { interval: 'week' }]
+    expect(L.parseJoinOptions({ options: opts })).toEqual([
+      { interval: 'month', label: 'A each month' }, { interval: 'year', label: 'B each year', saving: 'Save C' }, { label: 'ok' }])
+    expect(L.parseJoinOptions({ options: 'x' })).toEqual([])
+    expect(L.parseJoinOptions(null)).toEqual([])
+    expect(L.parseJoinOptions({ options: Array(9).fill({ label: 'L' }) })).toHaveLength(4)
   })
   it('parseJoinWorkspace rejects markup and junk', () => {
     expect(L.parseJoinWorkspace({ workspace: { name: '<b>x</b>' } })).toBeNull()
@@ -501,10 +510,11 @@ describe('review fixes: the price card reads cleanly and never contradicts itsel
     const body = read('login.js').match(/async function loadJoinCost\(\) \{[\s\S]*?\n\}/)[0]
     expect(body).toMatch(/\} else \{\s*btn\.disabled = true\s*btn\.hidden = true\s*node\.textContent = "Joining isn't available right now\. Try again later\."/)
   })
-  it('the card adds no full stop of its own, so a summary that ends in punctuation is not doubled', () => {
-    const src = read('login.js')
-    expect(src).toMatch(/`Join Coriqo · \$\{line\}`/)
-    expect(src).not.toMatch(/`Join Coriqo · \$\{line\}\./)
+  it('the join button keeps a short label; the price is shown in the card, as text', () => {
+    const body = read('login.js').match(/async function loadJoinCost\(\) \{[\s\S]*?\n\}/)[0]
+    expect(body).toMatch(/btn\.textContent = 'Join Coriqo'/)
+    expect(body).not.toMatch(/btn\.textContent = `/)
+    expect(read('login.js')).toMatch(/el\('join-figure'\)\.textContent = /)
   })
   it('the paid-plan paragraph does not say connecting costs nothing; the organisation sentence is its own paragraph', () => {
     const h = read('login.html')
@@ -515,5 +525,34 @@ describe('review fixes: the price card reads cleanly and never contradicts itsel
   it('loadJoinCost reuses the node it looked up', () => {
     const body = read('login.js').match(/async function loadJoinCost\(\) \{[\s\S]*?\n\}/)[0]
     expect(body.match(/el\('join-cost'\)/g).length).toBe(1)
+  })
+})
+
+describe('skip for now never leaves a dead page', () => {
+  it('skip closes the tab, and if it stays open shows a done state with Try it now', () => {
+    const js = read('login.js')
+    const body = js.match(/async function onSkip\(\) \{[\s\S]*?\n\}/)[0]
+    expect(body).toMatch(/window\.close\(\)/)
+    expect(body).toMatch(/showSkipped\(\)/)
+    // the screen changes before the close, never after waiting on the background
+    expect(body.indexOf('showSkipped()')).toBeLessThan(body.indexOf('window.close()'))
+    const shown = js.match(/const SKIPPED = \{[\s\S]*?\nasync function showSkipped\(\) \{[\s\S]*?\n\}/)[0]
+    // "all set" only when capture is agreed; otherwise it says one step is left and offers to turn it on
+    expect(shown).toMatch(/agent\.getConsent/)
+    expect(shown).toMatch(/r\?\.granted === true \? 'on' : r\?\.granted === false \? 'off' : 'unknown'/)
+    expect(shown).toMatch(/catch \{ return 'unknown' \}/)
+    expect(shown).toMatch(/One step left/)
+    expect(shown).toMatch(/showStep\('skipped'\)/)
+    expect(read('login.html')).not.toMatch(/You're protected/)
+    // the Skip screen hides the connect heading and intro
+    expect(js).toMatch(/document\.body\.dataset\.step = name/)
+    expect(read('login.html')).toMatch(/body\[data-step="skipped"\] \.hero h1/)
+    expect(js).toMatch(/\['request', 'join', 'done', 'skipped'\]/)
+    // agreed: the try-it steps right here; not agreed: a button to the welcome page's consent question
+    expect(shown).toMatch(/el\('tryit'\)\.hidden = state !== 'on'/)
+    expect(shown).toMatch(/el\('turn-on'\)\.hidden = state === 'on'/) // never a screen with nothing to press
+    expect(js).toMatch(/getURL\('welcome\.html'\)/)
+    const html = read('login.html')
+    expect(html).toMatch(/<section class="step" id="step-skipped">[\s\S]*id="sample"[\s\S]*chatgpt\.com[\s\S]*claude\.ai[\s\S]*id="turn-on"[\s\S]*<\/section>/)
   })
 })

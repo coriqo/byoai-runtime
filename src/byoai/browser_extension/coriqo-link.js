@@ -411,8 +411,27 @@
     return w && typeof w === 'object' ? plainText(w.name, 80) : null
   }
 
+  // The billing choices Coriqo lists, in Coriqo's order: each a short plain label, plus an optional
+  // plain saving line and interval word. Bad entries are dropped; a page shows nothing it cannot trust.
+  function parseJoinOptions(body) {
+    const list = body && typeof body === 'object' && Array.isArray(body.options) ? body.options : []
+    const out = []
+    for (const o of list.slice(0, 4)) {
+      if (!o || typeof o !== 'object') continue
+      const label = plainText(o.label, 60)
+      if (!label) continue
+      const opt = { label }
+      const interval = plainText(o.interval, 16)
+      if (interval) opt.interval = interval
+      const saving = plainText(o.saving, 60)
+      if (saving) opt.saving = saving
+      out.push(opt)
+    }
+    return out
+  }
+
   // GET only, no credentials, nothing about the person but the coarse region. Any failure is null, never a throw.
-  // With `full`, returns { summary, workspace } instead of the summary string.
+  // With `full`, returns { summary, workspace, options } instead of the summary string.
   async function fetchJoinOffer({ fetchImpl, base, region, full = false, timeoutMs = 4000 } = {}) {
     let timer
     const ctl = new AbortController()
@@ -427,14 +446,14 @@
         const body = await res.json()
         const summary = parseJoinOffer(body)
         if (!full) return summary
-        return summary ? { summary, workspace: parseJoinWorkspace(body) } : null
+        return summary ? { summary, workspace: parseJoinWorkspace(body), options: parseJoinOptions(body) } : null
       })()
       work.catch(() => {})
       return await Promise.race([work, timeout])
     } catch { return null } finally { clearTimeout(timer) }
   }
 
-  const api = { parseJoinOffer, parseJoinWorkspace, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
+  const api = { parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
     requestEnrolGrant, requestProofNonce, requestDeviceProof, linkLocalShield, verifiedShieldKey }
   root.CoriqoLink = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
