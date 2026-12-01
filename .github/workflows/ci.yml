@@ -56,9 +56,13 @@ jobs:
       - run: pip install -e ".[all,dev]"
       # The Shield proxy tests skip without mitmproxy, which is not a package
       # dependency (README installs it alongside). Without it here they never ran
-      # in CI and drifted unnoticed. Bounded so a new major cannot change them
-      # silently; pip picks the release in range each Python supports (11.0.2 locally).
-      - run: pip install "mitmproxy>=10.1,<12"
+      # in CI and drifted unnoticed. Only on 3.12+, with mitmproxy 12: older
+      # releases pin h11 0.14 under httpcore (which needs 0.16), so CI would test
+      # httpx on a set users never get. On 3.10/3.11 the proxy tests skip (README
+      # says so); every newer matrix entry gets them.
+      # Bounded so a new major cannot change them silently.
+      - if: ${{ !contains(fromJSON('["3.10", "3.11"]'), matrix.python-version) }}
+        run: pip install "mitmproxy>=12,<13" && pip check
       - run: python -m pytest -v --cov=byoai --cov-report=term-missing
 
   # The browser extension's own tests (web/tests/extension). They were never run
