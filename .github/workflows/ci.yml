@@ -56,7 +56,26 @@ jobs:
       - run: pip install -e ".[all,dev]"
       - run: python -m pytest -v --cov=byoai --cov-report=term-missing
 
+  # The browser extension's own tests (web/tests/extension). They were never run
+  # in CI, and 113 of them drifted out of date unnoticed until December 2026. The
+  # real-browser tests skip themselves when no Chromium is available, so this is
+  # the fast, headless part only.
+  extension:
+    name: Extension tests (vitest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+        working-directory: web
+      - run: npx vitest run tests/extension
+        working-directory: web
+
   build:
     name: Build distribution
-    needs: [lint, test]
+    needs: [lint, test, extension]
     uses: ./.github/workflows/build.yml
