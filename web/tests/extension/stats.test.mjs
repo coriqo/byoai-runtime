@@ -126,7 +126,8 @@ describe('popup state when no local Shield answers', () => {
   it('the popup wires it: protecting copy, the optional desktop line, no red alert', () => {
     const js = read('popup.js')
     const html = read('popup.html')
-    expect(js).toContain("set('ok', 'on', 'Protecting this browser', week())")
+    // With messages checked the tiles carry the numbers; with none, the week line explains what to do.
+    expect(js).toContain("set('ok', 'on', 'Protecting this browser', week7.checked ? 'Checks run on the page, before anything is sent.' : week())")
     expect(js).toContain("\"Your Shield desktop app isn't answering\"")
     expect(html).toContain('Optional: the Shield desktop app adds a sealed record and covers apps outside the browser.')
     expect(html.indexOf('shield-stats.js')).toBeLessThan(html.indexOf('popup.js'))

@@ -11,7 +11,7 @@
     {
       "app": "chatgpt",
       "hosts": ["chatgpt.com", "chat.openai.com"],
-      "compose": ["#prompt-textarea"],
+      "compose": ["#prompt-textarea", "form[data-chatgpt-composer] [data-composer-markdown][contenteditable=\"true\"]", "textarea#mobile-composer-prompt"],
       "send": ["button[data-testid=\"send-button\"]"],
       "chat_paths": ["/backend-api/conversation", "/backend-api/f/conversation"],
       "upload": ["input[type=\"file\"]"]
