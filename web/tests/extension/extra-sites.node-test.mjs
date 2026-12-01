@@ -91,7 +91,8 @@ function worker({ granted = [], scripting = true, stored = {} } = {}) {
   const listeners = {}
   const ev = (name) => ({ addListener: (f) => { (listeners[name] ||= []).push(f) } })
   const chrome = {
-    runtime: { id: 'x', getURL: () => 'chrome-extension://x/', onInstalled: ev('inst'), onStartup: ev('start'), onMessage: ev('msg') },
+    runtime: { id: 'x', getURL: () => 'chrome-extension://x/', onInstalled: ev('inst'), onStartup: ev('start'), onMessage: ev('msg'),
+      onMessageExternal: ev('ext'), getManifest: () => ({ version: '0' }) },
     action: { setBadgeText() {}, setBadgeBackgroundColor() {} },
     tabs: { create() {} },
     alarms: { onAlarm: ev('alarm'), clear() {}, create() {} },
@@ -121,7 +122,8 @@ function worker({ granted = [], scripting = true, stored = {} } = {}) {
     }
   }
   const ctx = {
-    chrome, console, setTimeout, clearTimeout, crypto: { randomUUID: () => 'u' }, atob, fetch: async () => ({ ok: false }),
+    chrome, console, setTimeout, clearTimeout, crypto: { randomUUID: () => 'u', subtle: globalThis.crypto.subtle }, atob, btoa,
+    TextEncoder, TextDecoder, URL, fetch: async () => ({ ok: false }),
     importScripts: (...fs) => { for (const f of fs) vm.runInContext(read(f), ctx) },
   }
   ctx.globalThis = ctx
