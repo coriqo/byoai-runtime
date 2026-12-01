@@ -38,9 +38,10 @@
     },
     "rekor_anchor": {
       "title": "Anchor receipts in Sigstore's public Rekor log",
-      "description": "\"off\" never anchors this browser's receipt chain in rekor.sigstore.dev and hides the switch in Settings. Unset: the person may turn it on in Settings (off by default). Only for a browser with no Shield app on the computer; with Shield, Shield anchors.",
+      "description": "\"on\" anchors this browser's receipt chain in rekor.sigstore.dev without a switch (the person grants the rekor.sigstore.dev permission once in Settings; Chrome policy cannot grant it). \"off\" never anchors it and hides the switch in Settings. Unset: the person may turn it on in Settings (off by default). Only for a browser with no Shield app on the computer; with Shield, Shield anchors.",
       "type": "string",
       "enum": [
+        "on",
         "off"
       ]
     }
