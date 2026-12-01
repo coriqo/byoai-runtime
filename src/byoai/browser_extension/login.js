@@ -13,7 +13,7 @@
  * in the popup's Details panel) so the auth half can be built, tested and
  * committed independently of that data-plane work.
  *
- * Talks directly to Coriqo's public (no-JWT) magic-link endpoints from the
+ * Talks directly to Coriqo's public (no-JWT) endpoints from the
  * extension's own origin — the same "CORS answers for our origin, no host
  * permission needed" approach already used for the local Shield pairing
  * check in `background.js`, and the one `/v1/shield/*` already relies on.
@@ -29,6 +29,8 @@ const CLIENT_ID_KEY = 'coriqo_client_id'
 const isDevBuild = () => !chrome.runtime.getManifest().update_url
 
 const el = (id) => document.getElementById(id)
+// The person's coarse region (usa, uk, eu, ca, au or null), the same everywhere on this page.
+const localRegion = () => globalThis.CoriqoLink.detectRegion({ language: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
 
 // The administrator's decision (managed storage), read the way shield_port is.
 async function getPolicy() {
@@ -97,7 +99,7 @@ async function onOAuth() {
     const redirectUri = chrome.identity.getRedirectURL()
     const pkce = await L.makePkce(crypto)
     const linked = await new Promise((r) => chrome.storage.local.get(LINK_KEY, (v) => r(v[LINK_KEY] || null)))
-    const regionHint = L.detectRegion({ language: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }) || undefined
+    const regionHint = localRegion() || undefined
     // A hint only: the workspace used last (a valid slug, from an unexpired session or the link), else just the
     // region and Coriqo picks. The workspace list after sign-in is still there to change it.
     const tenantHint = [linked?.tenant, (await getSession())?.tenant_slug].find((t) => typeof t === 'string' && L.isTenantSlug(t))
@@ -140,7 +142,7 @@ async function onJoin(msgId = 'join-msg') {
   if (!(await getPolicy()).enabled) return setMsg(msgId, OFF_TEXT, 'bad')
   try {
     const L = globalThis.CoriqoLink
-    const region = L.detectRegion({ language: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+    const region = localRegion()
     const guess = L.JOIN_REGIONS.includes(region) ? region : undefined
     const state = L.makeJoinState()
     const url = L.joinUrl({ base: await getApiBase(), region: guess, state })
@@ -224,7 +226,7 @@ async function showDone() {
   el('done-email').textContent = session.email || ''
   const L = globalThis.CoriqoLink
   const tenants = session.tenants || []
-  const region = L.detectRegion({ language: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone })
+  const region = localRegion()
   const picked = L.pickTenant(tenants, region, session.tenant_slug)
   const wrap = el('tenants')
   wrap.replaceChildren(...tenants.map((slug) => {
@@ -427,7 +429,7 @@ async function renderShare() {
 }
 
 function showStep(name) {
-  for (const s of ['request', 'join', 'consume', 'done']) {
+  for (const s of ['request', 'join', 'done']) {
     el(`step-${s}`).classList.toggle('active', s === name)
   }
 }
@@ -438,26 +440,7 @@ function setMsg(id, text, kind) {
   node.className = `msg${kind ? ` ${kind}` : ''}`
 }
 
-// The magic link's URL carries the raw token as `?magic_token=...` (see
-// coriqo's `_magic_link_url`). Accept either the full pasted URL or a bare
-// token, so "paste the link" and "paste just the code" both work — nobody
-// reading this UI knows or should need to know which one they have.
-function extractToken(pasted) {
-  const trimmed = pasted.trim()
-  try {
-    const url = new URL(trimmed)
-    const fromQuery = url.searchParams.get('magic_token')
-    if (fromQuery) return fromQuery
-  } catch {
-    /* not a URL — treat the whole thing as the token */
-  }
-  return trimmed
-}
-
-let pendingEmail = ''
-let pendingWorkspace = ''
-
-// True while a sign-in, a link or an email request is under way: Skip and Esc then do nothing,
+// True while a sign-in or a link is under way: Skip and Esc then do nothing,
 // so a skip can never close the page in the middle of one.
 let busy = false
 const working = (fn) => async (...args) => {
@@ -487,26 +470,11 @@ async function init() {
   el('join-new').addEventListener('click', working(() => onJoin('request-msg'))) // a person with no Coriqo account yet
   el('join-retry').addEventListener('click', working(() => onOAuth()))
 
-  el('email').addEventListener('input', updateSendEnabled)
-  el('workspace').addEventListener('input', updateSendEnabled)
-  el('token').addEventListener('input', () => {
-    el('consume').disabled = el('token').value.trim().length === 0
-  })
-
-  el('send').addEventListener('click', working(onSend))
-  el('consume').addEventListener('click', working(onConsume))
-  el('back').addEventListener('click', () => {
-    setMsg('consume-msg', '')
-    showStep('request')
-  })
   el('sign-out').addEventListener('click', async () => {
     await clearSession()
     chrome.storage.local.remove(LINK_KEY)
-    el('email').value = ''
-    el('workspace').value = ''
-    el('token').value = ''
-    updateSendEnabled()
     showStep('request')
+    loadJoinCost() // the offer may have failed when the page opened; ask again
   })
   el('open-privacy').addEventListener('click', (ev) => {
     ev.preventDefault()
@@ -538,97 +506,36 @@ async function init() {
   }
 }
 
-// The price line comes from Coriqo when this screen opens (one GET, no credentials); text only.
+// The price and the workspace this region joins come from Coriqo when this screen opens
+// (one GET, no credentials, only the coarse region); text only. The join button stays disabled
+// until the price is known, and with no price it is never offered.
 async function loadJoinCost() {
   const node = el('join-cost')
   if (!node) return
-  let line = null
-  try { line = await globalThis.CoriqoLink.fetchJoinOffer({ fetchImpl: fetch.bind(globalThis), base: await getApiBase() }) } catch { /* none */ }
-  node.textContent = line ? `Price: ${line}` : 'You will see the price before you pay.'
-}
-
-function updateSendEnabled() {
-  el('send').disabled = !(el('email').value.includes('@') && el('workspace').value.trim())
-}
-
-async function onSend() {
-  if (!(await getPolicy()).enabled) return setMsg('request-msg', OFF_TEXT, 'bad')
-  const email = el('email').value.trim()
-  const workspace = el('workspace').value.trim()
-  el('send').disabled = true
-  setMsg('request-msg', 'Sending…')
-  try {
-    const base = await getApiBase()
-    const res = await fetch(`${base}/api/v1/auth/magic-link`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ email, tenant_slug: workspace }),
-    })
-    // A response that arrived but said no is a different failure from the
-    // request never reaching Coriqo at all — "check your connection" is the
-    // wrong advice for a real server error, and retrying it immediately
-    // just repeats a doomed request.
-    if (!res.ok) throw new Error(`http:${res.status}`)
-    // The endpoint is deliberately generic on success (anti-enumeration) —
-    // this UI has nothing more specific to say either, and saying more
-    // would contradict the one honest thing the backend promises.
-    pendingEmail = email
-    pendingWorkspace = workspace
-    setMsg('request-msg', '')
-    showStep('consume')
-  } catch (err) {
-    const httpStatus = /^http:(\d+)$/.exec(err?.message || '')?.[1]
-    setMsg(
-      'request-msg',
-      err?.message === 'bad_base' ? BAD_BASE_TEXT
-        : httpStatus
-          ? `Coriqo had a problem (${httpStatus}). Try again shortly.`
-          : "Couldn't reach Coriqo. Check your connection and try again.",
-      'bad',
-    )
-    el('send').disabled = false
+  const L = globalThis.CoriqoLink
+  const btn = el('join-new')
+  const region = localRegion()
+  let offer = null
+  try { offer = await L.fetchJoinOffer({ fetchImpl: fetch.bind(globalThis), base: await getApiBase(), region, full: true }) } catch { /* none */ }
+  const line = offer?.summary
+  const ws = el('join-workspace')
+  if (line) {
+    btn.textContent = `Join Coriqo · ${line}`
+    btn.disabled = false
+    btn.hidden = false
+    node.textContent = ''
+    node.hidden = true
+    ws.textContent = offer.workspace ? `You will join ${offer.workspace}.` : ''
+    ws.hidden = !offer.workspace
+  } else {
+    btn.disabled = true
+    btn.hidden = true
+    node.textContent = "Joining isn't available right now. Try again later."
+    node.hidden = false
+    ws.textContent = ''
+    ws.hidden = true
   }
-}
-
-async function onConsume() {
-  if (!(await getPolicy()).enabled) return setMsg('consume-msg', OFF_TEXT, 'bad')
-  const token = extractToken(el('token').value)
-  el('consume').disabled = true
-  setMsg('consume-msg', 'Signing in…')
-  try {
-    const base = await getApiBase()
-    const res = await fetch(`${base}/api/v1/auth/magic-link/consume`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ token, tenant_slug: pendingWorkspace }),
-    })
-    if (res.status === 404) throw new Error('invalid')
-    if (res.status === 410) throw new Error('expired')
-    if (!res.ok) throw new Error(`http:${res.status}`)
-    const body = await res.json()
-    await setSession({
-      access_token: body.access_token,
-      email: pendingEmail,
-      tenant_slug: pendingWorkspace,
-      at: Date.now(),
-    })
-    setMsg('consume-msg', '')
-    el('done-email').textContent = pendingEmail
-    el('done-workspace').textContent = pendingWorkspace
-    showStep('done')
-  } catch (err) {
-    const httpStatus = /^http:(\d+)$/.exec(err?.message || '')?.[1]
-    const msg = err?.message === 'bad_base' ? BAD_BASE_TEXT
-      : err?.message === 'expired'
-      ? 'This sign-in link expired. Go back and send a new one.'
-      : err?.message === 'invalid'
-        ? "That link or code didn't match — check you copied all of it."
-        : httpStatus
-          ? `Coriqo had a problem (${httpStatus}). Try again shortly.`
-          : "Couldn't reach Coriqo. Check your connection and try again."
-    setMsg('consume-msg', msg, 'bad')
-    el('consume').disabled = false
-  }
+  el('join-offer').hidden = node.hidden && ws.hidden
 }
 
 init()

@@ -394,32 +394,47 @@
 
   // The one-line price text Coriqo publishes for joining. Nothing about it is known here: it is
   // shown only if it is a short plain string, and never as markup.
+  // A short plain string from Coriqo, or null: no control, bidi, zero-width or markup characters.
+  const UNSAFE_TEXT = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff<>]/
+  function plainText(v, max) {
+    const s = typeof v === 'string' ? v.trim() : ''
+    return s && s.length <= max && !UNSAFE_TEXT.test(s) ? s : null
+  }
   function parseJoinOffer(body) {
     if (!body || typeof body !== 'object' || Array.isArray(body)) return null
-    const s = typeof body.summary === 'string' ? body.summary.trim() : ''
-    if (!s || s.length > 120) return null
-    if (/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩﻿<>]/.test(s)) return null
-    return s
+    return plainText(body.summary, 120)
   }
 
-  // GET only, no credentials, nothing about the person. Any failure is null, never a throw.
-  async function fetchJoinOffer({ fetchImpl, base, timeoutMs = 4000 } = {}) {
+  // The workspace Coriqo says this region joins, display name only. Same plain-text rules as the price.
+  function parseJoinWorkspace(body) {
+    const w = body && typeof body === 'object' ? body.workspace : null
+    return w && typeof w === 'object' ? plainText(w.name, 80) : null
+  }
+
+  // GET only, no credentials, nothing about the person but the coarse region. Any failure is null, never a throw.
+  // With `full`, returns { summary, workspace } instead of the summary string.
+  async function fetchJoinOffer({ fetchImpl, base, region, full = false, timeoutMs = 4000 } = {}) {
     let timer
     const ctl = new AbortController()
     try {
-      const url = `${checkBase(base)}/api/v1/billing/msp-join/offer`
+      const u = new URL('/api/v1/billing/msp-join/offer', checkBase(base))
+      if (JOIN_REGIONS.includes(region)) u.searchParams.set('region', region)
+      const url = u.toString()
       const timeout = new Promise((_, rej) => { timer = setTimeout(() => { ctl.abort(); rej(new Error('timeout')) }, timeoutMs) })
       const work = (async () => {
         const res = await fetchImpl(url, { method: 'GET', credentials: 'omit', redirect: 'error', signal: ctl.signal, headers: { Accept: 'application/json' } })
         if (!res || res.status !== 200) return null
-        return parseJoinOffer(await res.json())
+        const body = await res.json()
+        const summary = parseJoinOffer(body)
+        if (!full) return summary
+        return summary ? { summary, workspace: parseJoinWorkspace(body) } : null
       })()
       work.catch(() => {})
       return await Promise.race([work, timeout])
     } catch { return null } finally { clearTimeout(timer) }
   }
 
-  const api = { parseJoinOffer, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
+  const api = { parseJoinOffer, parseJoinWorkspace, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
     requestEnrolGrant, requestProofNonce, requestDeviceProof, linkLocalShield, verifiedShieldKey }
   root.CoriqoLink = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
