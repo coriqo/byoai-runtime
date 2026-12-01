@@ -195,6 +195,27 @@ Rows with a `sha256` appear in the feed and are sealed with a `file` object (`mi
 
 What is scanned: every string in the request body except id-like keys (`id`, `*_id`, `uuid`, `model`, `signature`, media types) and base64 payloads (the top-level `model` name is not scanned as text; the extension records it as the `model` fact when the request states it), so system prompts, tool results, tool inputs and document text count as much as the typed message. Secret rules always scan the whole body; personal-detail and flag rules scan the first and last 1,000,000 characters of a body over 2,000,000 and add `flag:oversize`. A private key block is replaced whole when its END line follows within 8 KB; otherwise the send is still stopped on the header. In the extension, policy and warn answers travel over a private channel set up before the page's own scripts run, so the page can't lower the policy or answer the warn card itself; with no live channel a held send is redacted, never sent as typed.
 
+### Shield Rekor anchoring (`byoai-shield`)
+
+| Variable | Default | What it does |
+|---|---|---|
+| `BYOAI_SHIELD_REKOR` | on | `off`, `0`, `false` or `no` turns anchoring off. |
+| `BYOAI_SHIELD_REKOR_URL` | `https://rekor.sigstore.dev` | The Rekor instance signed seal-chain checkpoints are anchored to. |
+
+When on, Shield queues each newly signed checkpoint and a background thread
+submits the newest one at most once every 24 hours, only when the chain height
+grew since the last anchor; a failure is retried after 1, 2, 4 ... minutes, up
+to 6 hours apart. Recording never waits on it. The entry is a `hashedrekord`
+with only a SHA-256 hash of the checkpoint's signed bytes, an ECDSA P-256
+signature by the device's anchor key (`rekor_anchor_p256.pem` next to the
+device key, mode 0600, created on first use) and that public key. Anchors, key
+bindings and the queue are in `sealchain.rekor.json` next to `sealchain.json`
+(mode 0600). Receipts for entries an anchored checkpoint covers carry the
+anchor under `rekor`. Verify offline with `coriqo-verify receipt <file>
+--pubkey KEY [--rekor-key PEM] [--require-rekor]` (`coriqo-verify bundle`
+takes the same two flags); without `--rekor-key` the shipped public-good key
+is used. Format: `docs/seal-format.md` §10.4.
+
 ### Shield guard for your own chat app (`byoai-cache`)
 
 | Variable | Default | What it does |

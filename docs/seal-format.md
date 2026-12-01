@@ -642,6 +642,11 @@ info, and the nonce.
 
 ### 10.2 Rekor-style transparency log (`sigstore_rekor`)
 
+**Test-only stand-in.** This type does not match anything a real Rekor log
+returns and nothing in this repo produces it for a real log. It is kept,
+unchanged, for its existing vectors (§16). For real Rekor entries use
+`rekor_hashedrekord_v1` (10.4).
+
 Receipt, as stored in a bundle:
 
 ```json
@@ -692,7 +697,8 @@ same `0x00`/`0x01` hashing.
 
 ### 10.3 Root-of-trust duties
 
-`anchor.py` has no certificate store and no pinned keys. The following are
+`anchor.py` has no certificate store and no pinned keys. (`rekor_anchor.py`,
+10.4, ships one pinned key: the public-good Rekor log key.) The following are
 the verifier's job:
 
 - **TSA:** check that the chain ends at a TSA root you trust. By default
@@ -703,7 +709,7 @@ the verifier's job:
   the chain terminates at one of them — but even then, `pathLen`/`keyUsage`
   constraints and the trusted root's own validity period are not checked
   (§14).
-- **Rekor:** supply the log's public key via `rekor_public_key_b64`.
+- **Rekor (`sigstore_rekor`):** supply the log's public key via `rekor_public_key_b64`.
   Without it, `root_hash` comes from the receipt itself, and any party can
   build a tree that contains the epoch root. Step 5 then proves nothing
   about a real log.
@@ -724,6 +730,120 @@ the verifier's job:
 
 A bundle that carries its own keys proves it is internally consistent, not
 who wrote it.
+
+### 10.4 Rekor hashedrekord anchor (`rekor_hashedrekord_v1`)
+
+A real entry in a Rekor log (`hashedrekord` v0.0.1), made and checked by
+`rekor_anchor.py`. Desktop Shield uses it to anchor its signed seal-chain
+checkpoints (`byoai.shield.checkpoint.v1`); `verify_bundle` also accepts it as
+an epoch anchor.
+
+**Anchored bytes.** For a device checkpoint: the 32 bytes the device signs,
+`checkpoint_leaf_hash(checkpoint without sig)`. For an epoch: the raw 32-byte
+epoch root.
+
+**Anchor key.** Rekor accepts Ed25519 only as Ed25519ph, which the device key
+does not produce, so each device has a separate ECDSA P-256 anchor key
+(`rekor_anchor_p256.pem`, PKCS#8 PEM, mode 0600, next to the device key,
+created on first use). Rotation writes a new key and keeps the old one as
+`.rotated-<first 16 hex of its SPKI sha256>.rekor_anchor_p256.pem`.
+
+**Entry.** `POST /api/v1/log/entries` with exactly:
+
+```json
+{"apiVersion": "0.0.1", "kind": "hashedrekord",
+ "spec": {"data": {"hash": {"algorithm": "sha256", "value": "<hex sha256(anchored bytes)>"}},
+          "signature": {"content": "<base64 DER ECDSA P-256/SHA-256 over the anchored bytes>",
+                        "publicKey": {"content": "<base64 of the anchor key PEM>"}}}}
+```
+
+No entry content, host, app, count, height, device id or device key goes to
+the log. Rekor's canonical body keeps only these fields.
+
+**Binding.** The device Ed25519 key signs (6.2 encoding)
+
+```
+"byoai-rekor-anchor-key-v1\n" || device_id || "\n" || hex(sha256(anchor SPKI DER))
+```
+
+stored as `{"kind": "byoai.rekor_anchor_binding.v1", "device_id",
+"device_public_key_b64", "anchor_spki_sha256", "sig"}`.
+
+**Stored anchor.**
+
+```json
+{"type": "rekor_hashedrekord_v1",
+ "checkpoint": {<the signed device checkpoint>},
+ "binding": {<binding>},
+ "rekor": {"uuid", "body", "integratedTime", "logIndex", "logID",
+           "signedEntryTimestamp",
+           "inclusionProof": {"logIndex", "rootHash", "treeSize", "hashes", "checkpoint"}}}
+```
+
+`rekor` holds the log's response as returned (`body` is the base64 canonical
+body; `inclusionProof.logIndex` is the index in the log shard, `logIndex` the
+global one; `checkpoint` is the log's signed note). As an epoch anchor the
+receipt is the same object without `checkpoint`.
+
+**Verification** (`rekor_anchor.verify_rekor_anchor`, offline, never raises).
+The Rekor key defaults to the public-good `rekor.sigstore.dev` key shipped in
+`rekor_anchor.REKOR_PUBLIC_GOOD_PEM` (log ID
+`c0d23d6ad406973f9559f3ba2d1ca01f84147d8ffc5b8445c224f98b9591801d`); callers
+can pass another. Every check must pass:
+
+1. `logID` equals sha256 of the pinned Rekor key's SPKI DER.
+2. The SET (`signedEntryTimestamp`, DER ECDSA) verifies with the Rekor key
+   over `C({"body", "integratedTime", "logID", "logIndex"})`.
+3. RFC 6962 inclusion: leaf `SHA256(0x00 || body bytes)` at
+   `inclusionProof.logIndex` in a tree of `treeSize`, folded through `hashes`
+   by the 10.2 step 4 rule, equals `rootHash`.
+4. The log checkpoint is a signed note; every signature line's key hint is
+   the first 4 bytes of sha256(Rekor SPKI DER) and its ECDSA signature
+   verifies over the note text; the note's tree size and root equal
+   `treeSize` and `rootHash`.
+5. The body is exactly the shape above (no other fields, no duplicate keys,
+   `sha256`), and `data.hash.value` equals sha256 of the anchored bytes.
+6. The body's public key is a P-256 key and its signature verifies over the
+   anchored bytes.
+7. The binding verifies for that key's SPKI, its device key derives its
+   `device_id`, and its device key is the expected one: the pinned device key
+   if given, else (checkpoint) the checkpoint's `public_key_b64` or (epoch) the
+   bundle's device key. For a checkpoint, the checkpoint's own Ed25519
+   signature must also verify, and its key must equal the pinned key if one
+   was given.
+
+**Where it is used.**
+
+- Shield receipts (`byoai.receipt.v2`) may carry `rekor: {"anchor", "proof"}`:
+  the newest anchor whose checkpoint covers the entry and still matches the
+  chain, with the entry's proof in that checkpoint's tree.
+  `verify_device_receipt(..., rekor_public_key_pem=None, require_rekor=False)`
+  checks it and reports it under `rekor`. Missing or failing is a note by
+  default; with `require_rekor=True` it is a failed `rekor` check.
+- `verify_bundle(..., rekor_public_key_pem=None, require_rekor=False)`: an
+  epoch anchor of this type is checked as above; a failure is a finding like
+  any other anchor type (11.4). `require_rekor=True` makes every epoch
+  without a verified `rekor_hashedrekord_v1` anchor a finding.
+- CLI: `coriqo-verify receipt|bundle ... [--rekor-key PEM] [--require-rekor]`.
+
+Not checked: consistency between two log checkpoints, and that the log
+checkpoint is the newest one. One log checkpoint signed by the pinned key is
+taken as the log's word.
+
+**Vectors** (`tests/recorder/test_rekor_anchor_vectors.py`; keys derived from
+public strings, test keys only): device key `sha256("byoai rekor vector device
+key")`, device id `dev_3B3LFAHIREV7TPDG6Y7FTWNV4R`; anchor scalar
+`sha256("byoai rekor vector anchor key")`, SPKI sha256
+`8d150806b77ceaa940ec4e49f23572156b6ceacd1ae8ac97bf21fa0f170666dc`; binding sig
+`ed25519:7Rq2bvkMDUULDLbNGuEEIyLdP762tfKiEppPfL1sevgSuLSJSA8DSkTnbHrZzIt+IPbAA/MUuC5ldEiivDS+Aw==`.
+For the checkpoint `{"kind": "byoai.shield.checkpoint.v1", "root_hex": 64 zeros,
+"height": 1, "ts": "2026-12-01T00:00:00Z", device_id, public_key_b64}` the
+anchored bytes are
+`f377b1c0bdd69bc23eaf30455111ebfb4ecad13c1cba8d847c801b189c167c07` and
+`data.hash.value` is
+`ff6e4e77e6f656580d8848b4a0d8130c3d4bd2f1964f5e4f3350d0cafd4f009e`. The
+public-good entry at log index 300000000 (fetched read-only,
+`tests/recorder/fixtures/`) passes checks 1 to 4 with the shipped key.
 
 ## 11. Verification
 
@@ -932,7 +1052,9 @@ For each epoch, read `anchor.type` (default `"none"`):
    (item 5 below), in which case it is a finding.
 3. `"rfc3161_tsa"`: 10.1, with the caller's `tsa_trusted_roots_pem` if
    given. `"sigstore_rekor"`: 10.2, with the caller's
-   `rekor_public_key_b64`. Failure is a finding. The verifier's notes are
+   `rekor_public_key_b64`. `"rekor_hashedrekord_v1"`: 10.4, with the
+   caller's `rekor_public_key_pem` (default: the shipped public-good key).
+   Failure is a finding. The verifier's notes are
    copied into the report.
 4. Any other type: finding.
 5. **Key/root pinning** (`require_pinned_anchors=True`). By

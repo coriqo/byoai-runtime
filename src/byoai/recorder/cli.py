@@ -3,7 +3,7 @@
 Usage::
 
     coriqo-verify <ledger.db> [--pubkey B64] [--json]
-    coriqo-verify receipt <file> --pubkey KEY [--json]
+    coriqo-verify receipt <file> --pubkey KEY [--rekor-key PEM] [--require-rekor] [--json]
     coriqo-verify receipts <file.json> --pub HEX [--expect-first-seq N] [--expect-head HEX]
 
 Exit code 0 means the record verified clean. Exit code 1 means the record
@@ -408,6 +408,26 @@ def _parse_heartbeat_gaps(raw: list[str]) -> list[str]:
     return list(raw)
 
 
+def _add_rekor_flags(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--rekor-key", default=None, metavar="PEM",
+                        help="PEM file with the Rekor log's public key (default: the "
+                        "public-good rekor.sigstore.dev key shipped with byoai)")
+    parser.add_argument("--require-rekor", action="store_true",
+                        help="fail unless a rekor_hashedrekord_v1 anchor verifies")
+
+
+def _read_rekor_key(path: str | None) -> tuple[bool, str | None]:
+    """(readable, PEM text); the text is None for the default key."""
+    if path is None:
+        return True, None
+    try:
+        with open(path, encoding="ascii") as fh:
+            return True, fh.read()
+    except (OSError, ValueError) as exc:
+        print(f"coriqo-verify: --rekor-key: {exc}", file=sys.stderr)
+        return False, None
+
+
 def _receipt_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="coriqo-verify receipt",
@@ -420,9 +440,13 @@ def _receipt_main(argv: list[str]) -> int:
         help="the device's enrolled Ed25519 public key, hex or base64. Get it from "
         "your own record of the device, not from the receipt",
     )
+    _add_rekor_flags(parser)
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="emit the result as machine-readable JSON")
     args = parser.parse_args(argv)
+    readable, rekor_pem = _read_rekor_key(args.rekor_key)
+    if not readable:
+        return _EXIT_UNREADABLE
     try:
         with open(args.file, encoding="utf-8") as fh:
             doc = json.load(fh)
@@ -430,7 +454,8 @@ def _receipt_main(argv: list[str]) -> int:
         print(f"coriqo-verify: cannot read {args.file}: {exc}", file=sys.stderr)
         return _EXIT_UNREADABLE
     try:
-        result = verify_device_receipt(doc, args.pubkey)
+        result = verify_device_receipt(doc, args.pubkey, rekor_public_key_pem=rekor_pem,
+                                       require_rekor=args.require_rekor)
     except ValueError as exc:
         print(f"coriqo-verify: --pubkey: {exc}", file=sys.stderr)
         return _EXIT_UNREADABLE
@@ -440,6 +465,8 @@ def _receipt_main(argv: list[str]) -> int:
         print(f"Device receipt {result['seal'] or '(no seal)'}")
         for name, check in result["checks"].items():
             print(f"  {'PASS' if check['ok'] else 'FAIL'}  {name}: {check['detail']}")
+        if "rekor" not in result["checks"]:
+            print(f"  note  rekor: {result['rekor']['detail']}")
         print("")
         print("VERDICT: receipt verified." if result["ok"]
               else "VERDICT: receipt CANNOT be relied upon.")
@@ -465,9 +492,13 @@ def _bundle_main(argv: list[str]) -> int:
     _add_gap_flags(parser)
     parser.add_argument("--allow-no-heartbeats", action="store_true",
                         help="accept a bundle with no heartbeat entries")
+    _add_rekor_flags(parser)
     parser.add_argument("--json", dest="as_json", action="store_true",
                         help="emit the report as machine-readable JSON")
     args = parser.parse_args(argv)
+    readable, rekor_pem = _read_rekor_key(args.rekor_key)
+    if not readable:
+        return _EXIT_UNREADABLE
     try:
         with open(args.file, encoding="utf-8") as fh:
             bundle = json.load(fh)
@@ -485,6 +516,8 @@ def _bundle_main(argv: list[str]) -> int:
             allow_no_heartbeats=args.allow_no_heartbeats,
             strict_clock=args.strict_clock,
             clock_notes_accepted=args.accept_clock_notes,
+            rekor_public_key_pem=rekor_pem,
+            require_rekor=args.require_rekor,
         )
     except VerifyError as exc:
         print(f"coriqo-verify: {exc}", file=sys.stderr)

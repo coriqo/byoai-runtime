@@ -94,3 +94,9 @@ class ToolCallingProvider(FakeProvider):
 @pytest.fixture
 def fake_provider() -> FakeProvider:
     return FakeProvider()
+
+
+@pytest.fixture(autouse=True)
+def _no_public_rekor(monkeypatch):
+    """No test may anchor to the real public Rekor log."""
+    monkeypatch.setenv("BYOAI_SHIELD_REKOR", "off")

@@ -692,6 +692,18 @@ To settle "that isn't the file I sent", run `byoai shield check-file <path>`
 (add `--name <original name>` if the copy was renamed): it prints
 `hash: match|different`, `rules reproduce: yes|no` and `seal verifies: yes|no`.
 
+**Public timestamp (Rekor).** `byoai-shield` anchors its signed seal-chain
+checkpoint in the public Sigstore Rekor log at most once a day, and only when
+the chain has grown. The log gets a SHA-256 hash, a signature by a separate
+per-device ECDSA P-256 anchor key, and that key; never entry content, hosts,
+apps, counts or the chain height. The device key signs a statement binding the
+anchor key to the device. Submission is queued and retried in the background
+and never holds up recording. Anchors are kept in `sealchain.rekor.json` and a
+receipt for a covered entry carries one, which
+`coriqo-verify receipt <file> --pubkey KEY [--require-rekor]` checks offline
+against the shipped Rekor key. Turn it off with `BYOAI_SHIELD_REKOR=off`, or
+point it at another Rekor with `BYOAI_SHIELD_REKOR_URL` (see CONFIGURATION.md).
+
 **Which apps are covered?** Browser: Claude and ChatGPT are checked at input
 and on the network; Gemini and Copilot are checked at input. Desktop proxy: Claude, ChatGPT,
 GitHub Copilot chat, Mistral, DeepSeek, Groq, OpenRouter, Together

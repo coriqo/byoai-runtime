@@ -590,6 +590,9 @@ class ShieldConfig:
     managed_policy_path: Path | None = None
     sig_every: int = 8
     max_interactions: int = 400
+    #: Rekor instance to anchor signed checkpoints to; None = no anchoring.
+    #: :func:`default_paths` sets it from ``BYOAI_SHIELD_REKOR``/``_URL``.
+    rekor_url: str | None = None
 
 
 def flags_for(text: str, *, replies: bool = True) -> list[tuple[str, str, str]]:
@@ -926,10 +929,21 @@ class SealChain:
         #: was wiped or recreated; Coriqo compares it between sends.
         self.record_id: str = ""
         self._load()
+        self.rekor = None
+        if cfg.rekor_url:
+            from byoai.integrations.shield_rekor import RekorAnchorer, RekorClient
+            self.rekor = RekorAnchorer(
+                device_key=self._key, key_dir=cfg.key_dir,
+                state_path=self.rekor_path, client=RekorClient(cfg.rekor_url))
 
     @property
     def log_path(self) -> Path:
         return self.cfg.seal_path.with_name(self.cfg.seal_path.stem + ".log.jsonl")
+
+    @property
+    def rekor_path(self) -> Path:
+        """Rekor anchors of signed checkpoints, and the submission queue."""
+        return self.cfg.seal_path.with_name(self.cfg.seal_path.stem + ".rekor.json")
 
     @property
     def height(self) -> int:
@@ -1174,6 +1188,11 @@ class SealChain:
         cp["sig"] = self._key.sign(checkpoint_leaf_hash(cp))
         self.checkpoint = cp
         self._persist()
+        if self.rekor is not None:
+            try:
+                self.rekor.offer(cp)   # queued only; never waits on the network
+            except Exception:  # noqa: BLE001 - anchoring must never stop sealing
+                pass
         return cp
 
     def _checkpoint_matches(self) -> bool | None:
@@ -1292,7 +1311,39 @@ class SealChain:
             intact = self._verify_chain()["tamper_evident"]
             return {d: self._build_receipt(e, cp, intact) for d, e in found.items()}
 
+    def _rekor_for(self, entry: dict) -> dict | None:
+        """The newest Rekor anchor whose checkpoint covers ``entry`` and still
+        matches the chain, with the entry's proof in that checkpoint's tree."""
+        anchors = self.rekor.anchors if self.rekor is not None else []
+        if not anchors and self.rekor_path.exists():
+            try:
+                anchors = json.loads(self.rekor_path.read_text()).get("anchors") or []
+            except (OSError, ValueError, AttributeError):
+                anchors = []
+        idx = entry["height"] - 1
+        for anchor in reversed(anchors):
+            cp = anchor.get("checkpoint") if isinstance(anchor, dict) else None
+            h = cp.get("height") if isinstance(cp, dict) else None
+            if not isinstance(cp, dict) or not isinstance(h, int) or not entry["height"] <= h <= len(self._leaves):
+                continue
+            tree = MerkleTree(self._leaves[:h])
+            if tree.root.hex() != cp.get("root_hex"):
+                continue
+            p = tree.proof(idx)
+            return {"anchor": anchor, "proof": {
+                "leaf_index": p.leaf_index, "leaf_hash": p.leaf_hash.hex(),
+                "steps": [{"sibling": st.sibling.hex(), "side": st.side} for st in p.steps],
+                "root_hex": p.root.hex()}}
+        return None
+
     def _build_receipt(self, entry: dict, cp: dict, chain_intact: bool) -> dict:
+        receipt = self._build_receipt_core(entry, cp, chain_intact)
+        anchored = self._rekor_for(entry)
+        if anchored is not None:
+            receipt["rekor"] = anchored
+        return receipt
+
+    def _build_receipt_core(self, entry: dict, cp: dict, chain_intact: bool) -> dict:
         return {
             "kind": "byoai.receipt.v2",
             "seal": entry["seal"], "height": entry["height"],
@@ -3761,7 +3812,13 @@ def default_paths(ledger: str | Path) -> ShieldConfig:
         key_dir=DATA_DIR / "keys",
         policy_path=ledger.parent / "policy.json",
         sig_every=1, max_interactions=MAX_INTERACTIONS,
+        rekor_url=_rekor_url_from_env(),
     )
+
+
+def _rekor_url_from_env() -> str | None:
+    from byoai.integrations.shield_rekor import rekor_url_from_env
+    return rekor_url_from_env()
 
 
 def run_approve_browser(argv: list[str], out=None, cfg: ShieldConfig | None = None) -> int:
