@@ -10,10 +10,11 @@ import { useEffect, useState } from 'react'
 import { fetchPrivacy, savePolicy, scrubStoredText } from '@/api/shield'
 import type { ShieldPolicy, ShieldPrivacy, ShieldVerify } from '@/api/shield'
 import type { ShieldSearch } from '@/routes/shield'
+import { recordState } from '@/lib/recordState'
 import { FeedError, NewRows, usePagedFeed } from './paging'
 import type { PatchSearch } from './paging'
 import {
-  Banner, DEFAULT_PAGE_SIZE, HashChip, ModelChip, NeedFilter, Pager, SectionHead, StatusSeal, WhenFilter, flagTagClass, humanize,
+  Banner, DEFAULT_PAGE_SIZE, HashChip, ModelChip, NeedFilter, Pager, SectionHead, StatusSeal, WhenFilter, flagTagClass,
   plural, ruleLabel, toolLabel, ToolStages, whenStart,
 } from './shared'
 import type { Item, Need, When } from './shared'
@@ -53,14 +54,15 @@ export function Trust({ verify, policy, search: url, patch, onOpen, goSettings, 
   const narrowed = need !== 'all' || q !== '' || when === '7' || when === '30'
   const reset = () => { setTyped(''); patch({ need: undefined, when: undefined, q: undefined, page: undefined }) }
   const pick = (n: Need) => patch({ need: n === 'all' ? undefined : n, when: undefined, page: undefined })
-  const intact = verify?.tamper_evident && verify.checkpoint?.sig_valid !== false
+  const rec = verify ? recordState(verify) : null
+  const SEAL = { ok: 'verified', notice: 'review', bad: 'failed' } as const
   return (
     <div className="shield-split">
       <div className="shield-main">
-        <section className={`verdict ${!verify ? 'unknown' : intact ? 'ok' : 'bad'}`} aria-live="polite">
+        <section className={`verdict ${rec ? rec.kind : 'unknown'}`} aria-live="polite">
           <div className="state">
-            <StatusSeal size={32} status={!verify ? 'pending' : intact ? 'verified' : 'failed'} />
-            {!verify ? 'Checking…' : intact ? 'Shield is on' : 'Record failed verification'}
+            <StatusSeal size={32} status={rec ? SEAL[rec.kind] : 'pending'} />
+            {rec ? rec.title : 'Checking…'}
           </div>
           <p className="reading">
             {!counts ? 'Counting today\'s messages…'
@@ -69,15 +71,15 @@ export function Trust({ verify, policy, search: url, patch, onOpen, goSettings, 
                   : 'No exceptions today.'}
           </p>
           <p className="verdict-facts">
-            {verify
-              ? intact
+            {verify && rec
+              ? rec.kind === 'ok'
                 ? <>
                   <span>{plural(verify.entries ?? 0, 'sealed entry', 'sealed entries')}, tamper-evident and verified</span>
                   {verify.merkle_root && <span>Root <HashChip value={verify.merkle_root} noun="root hash" /></span>}
                 </>
                 : <>
-                  <span>Verification fails at entry {verify.broken_at ?? 'unknown'}: {humanize(verify.reason ?? 'entry does not match its seal')}.</span>
-                  {goLedger && <button className="btn sm" onClick={goLedger}>Open the sealed entries</button>}
+                  <span>{rec.detail}</span>
+                  {goLedger && <button className="btn sm" onClick={goLedger}>{rec.kind === 'bad' ? 'Open the record' : 'See what happened'}</button>}
                 </>
               : <span>Checking the seal chain…</span>}
           </p>

@@ -9,12 +9,13 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { fetchVerify } from '@/api/shield'
 import { checkReceipt } from '@/lib/receipt'
+import { LABEL, NEXT_STEP, incidentText, recordState } from '@/lib/recordState'
 import type { ReceiptCheck } from '@/lib/receipt'
 import type { ShieldSearch } from '@/routes/shield'
 import { FeedError, NewRows, usePagedFeed } from './paging'
 import type { PatchSearch } from './paging'
 import {
-  Banner, DEFAULT_PAGE_SIZE, FileEvidence, HashChip, NeedFilter, OutcomeTag, Pager, ReceiptButton, SectionHead, WhenFilter, downloadBlob, humanize, modelLabel, plural, tierLabel, tierTagClass, whenStart,
+  Banner, DEFAULT_PAGE_SIZE, FileEvidence, HashChip, NeedFilter, OutcomeTag, Pager, ReceiptButton, SectionHead, WhenFilter, downloadBlob, modelLabel, plural, tierLabel, tierTagClass, whenStart,
 } from './shared'
 import type { Item, Need, When } from './shared'
 
@@ -33,6 +34,8 @@ export function Ledger({ search, patch, onOpen }: {
   })
   const filtered = need !== 'all' || when !== 'all'
   const v = verify.data
+  const rec = v ? recordState(v) : null
+  const incidents = v?.incidents ?? []
 
   // Fetched at click time: the export must match the chain now, not the
   // copy the screen last polled.
@@ -48,12 +51,14 @@ export function Ledger({ search, patch, onOpen }: {
       <div className="shield-main">
         <SectionHead id="ledger-h" title="Sealed entries" accent />
         <div className="ledger-head">
-          {v
-            ? v.tamper_evident
-              ? <span className="tag ok">Verified</span>
-              : <span className="tag bad" role="alert">Verification fails at entry {v.broken_at ?? 'unknown'}: {humanize(v.reason ?? 'entry does not match its seal')}</span>
+          {rec
+            ? rec.kind === 'ok'
+              ? <span className="tag ok">{LABEL.ok}</span>
+              : rec.kind === 'notice'
+                ? <span className="tag warn">{LABEL.notice}: see the notices below</span>
+                : <span className="tag bad" role="alert">{rec.title}: {rec.detail}</span>
             : <span className="tag unknown">Checking…</span>}
-          {v?.tamper_evident && (
+          {rec?.kind === 'ok' && v && (
             <span className="verdict-facts">
               <span>{plural(v.entries ?? 0, 'sealed entry', 'sealed entries')}</span>
               {v.merkle_root && <span>Root <HashChip value={v.merkle_root} noun="root hash" /></span>}
@@ -68,6 +73,29 @@ export function Ledger({ search, patch, onOpen }: {
           </button>
           {exportChain.isError && <span className="tag bad" role="alert">Export failed: {exportChain.error.message}</span>}
         </div>
+        {rec && NEXT_STEP[rec.kind] && (
+          <Banner tone={rec.kind === 'bad' ? 'bad' : 'warn'} role="status">
+            <span>{rec.kind === 'notice' && <><b>{rec.detail}</b> </>}{NEXT_STEP[rec.kind]}</span>
+          </Banner>
+        )}
+        {incidents.length > 0 && (
+          <section aria-labelledby="notices-h" className="record-notices">
+            <SectionHead id="notices-h" title="Notices about the record"
+              help="What Shield noted about its record file, newest first. They stay on the record for good." />
+            <ul>
+              {[...incidents].reverse().map((i, n) => {
+                const [title, text] = incidentText(i)
+                return (
+                  <li key={`${i.at}-${n}`}>
+                    <b>{title}</b> <span className="when">{i.at}</span>
+                    <p>{text}</p>
+                    {i.detail && <p className="mono detail">{i.detail}</p>}
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        )}
         <p className="ledger-note">
           Each entry is sealed when Shield checks it. The seal covers the app,
           the verdict, the rules matched, the message length and its

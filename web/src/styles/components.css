@@ -284,6 +284,8 @@ tbody tr:last-child td { border-bottom: none; }
 .verdict.ok .state { color: var(--validated-ink); }
 .verdict.bad     { background: var(--off-scope-bg); border-color: var(--off-scope-line); }
 .verdict.bad .state { color: var(--off-scope); }
+.verdict.notice  { background: var(--pending-bg); border-color: var(--pending-line); }
+.verdict.notice .state { color: var(--pending-ink); }
 .verdict.unknown { background: var(--paper-2); border-color: var(--line); }
 .verdict.unknown .state { color: var(--ink-soft); }
 
@@ -885,3 +887,10 @@ button.search kbd { flex-shrink: 0; }
   .health-dot .worst, .health-dot .what { display: none; }
   .search { min-width: 0; }
 }
+
+/* Sealed entries: what Shield noted about its record file. */
+.record-notices ul { list-style: none; margin: 0 0 var(--space-lg); padding: 0; display: grid; gap: var(--space-sm); }
+.record-notices li { padding: var(--space-sm) var(--space-md); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--field); }
+.record-notices .when { color: var(--ink-soft); font-size: var(--text-xs); margin-left: var(--space-xs); }
+.record-notices p { margin: var(--space-xs) 0 0; color: var(--ink-soft); font-size: var(--text-sm); }
+.record-notices .detail { font-size: var(--text-xs); word-break: break-word; }

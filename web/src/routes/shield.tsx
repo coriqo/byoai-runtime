@@ -10,6 +10,7 @@ import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useCallback, useEffect, useState } from 'react'
 import { fetchPolicy, fetchVerify } from '@/api/shield'
+import { LABEL, recordState } from '@/lib/recordState'
 import { Applications } from '@/components/shield/Applications'
 import { Ledger } from '@/components/shield/Ledger'
 import { Settings } from '@/components/shield/Settings'
@@ -90,9 +91,7 @@ function ShieldPage() {
               </span>
               <span className="tag info">this Mac</span>
               {verify.data
-                ? verify.data.tamper_evident
-                  ? <span className="tag ok">Record verified</span>
-                  : <span className="tag bad">Record failed verification</span>
+                ? (k => <span className={`tag ${{ ok: 'ok', notice: 'warn', bad: 'bad' }[k]}`}>{LABEL[k]}</span>)(recordState(verify.data).kind)
                 : verify.isError
                   ? <span className="tag warn">Shield not reachable</span>
                   : <span className="tag unknown">Checking</span>}

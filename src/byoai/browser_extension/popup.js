@@ -374,12 +374,30 @@ function ago(ms) {
 }
 
 
+const showNotices = (incidents) => globalThis.ShieldNotices.showNotices(el, chrome.storage.local, incidents)
+
+// The Shield app, or one of its tabs (the record lives on "ledger").
+function openShield(tab) {
+  chrome.tabs.create({ url: baseOf(currentEndpoint) + '/shield' + (tab ? `?tab=${tab}` : '') })
+  window.close()
+}
+
 function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, app) {
   el('stats').hidden = true
+  showNotices(null)
   currentEndpoint = endpoint || FALLBACK_ENDPOINT
   el('version').textContent = `v${chrome.runtime.getManifest?.().version ?? ''}`
   const set = (kind, icon, title, detail) => {
     el('status').className = `status ${kind}`
+    // All well: a small "On" pill in the header, details on hover. The card
+    // is for states that need the person (off, not running, failed).
+    const calm = kind === 'ok' || kind === 'notice'
+    el('status').hidden = calm
+    el('on-pill').hidden = !calm
+    el('on-pill').classList.toggle('warn', kind === 'notice')
+    el('on-pill-text').textContent = kind === 'notice' ? 'Check record' : 'On'
+    el('on-pill').title = `${title}. ${detail}`
+    el('on-pill').setAttribute('aria-label', `${title}. ${detail}`)
     drawIcon(icon)
     el('state-title').textContent = title
     el('state-detail').textContent = detail
@@ -391,6 +409,7 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
   el('accept').hidden = true
   primary.hidden = false
   primary.textContent = 'Open the Shield app'
+  delete primary.dataset.ledger
   el('tab').textContent = ''
 
   if (state === 'off') {
@@ -460,24 +479,21 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
   }
   if (state !== 'protecting' && state !== 'away') delete primary.dataset.retry
   const v = verify || {}
-  const n = v.entries
   if (state === 'protecting' || state === 'away') {
     // status set above
   } else if (shorter) {
     showShorter(shorter)
     el('accept').hidden = false
-  } else if (v.incidents && v.incidents.length) {
-    set('bad', 'failed', 'The record was reset',
-      `${v.incidents[0].at}: Shield could not read its record file and started a new one. The old file was kept.`)
-  } else if (v.tamper_evident === false) {
-    set('bad', 'failed', 'The record failed verification',
-      'An entry no longer matches the signed checkpoint. Open the Shield app to see where.')
   } else {
-    set('ok', 'verified', state === 'paired' ? 'Paired with your Shield' : 'Shield is on',
-      typeof n === 'number'
-        ? `${n} sealed ${n === 1 ? 'entry' : 'entries'}, all verified.`
-        : 'The record is intact.')
+    const r = globalThis.ShieldNotices.recordState(v)
+    const title = r.kind === 'ok' && state === 'paired' ? 'Paired with your Shield' : r.title
+    set(r.kind, r.kind === 'bad' ? 'failed' : 'verified', title, r.kind === 'bad'
+      ? `${r.detail} ${globalThis.ShieldNotices.NEXT_STEP.bad}`
+      : r.detail)
+    if (r.kind === 'bad') { primary.textContent = 'Open the record'; primary.dataset.ledger = '1' }
   }
+  // Notices are history; a red card already says what is wrong now.
+  showNotices(el('status').classList.contains('bad') ? null : v.incidents)
   // A failure status must not sit under a reassuring summary.
   if (el('status').classList.contains('bad')) el('stats').hidden = true
   const tab = el('tab')
@@ -557,10 +573,9 @@ function wire() {
       return
     }
     if (ev.currentTarget.dataset.retry) { await refresh(); return }
-    const endpoint = currentEndpoint
-    chrome.tabs.create({ url: baseOf(endpoint) + '/shield' })
-    window.close()
+    openShield(ev.currentTarget.dataset.ledger ? 'ledger' : null)
   })
+  el('notice-open').addEventListener('click', () => openShield('ledger'))
   el('trust').addEventListener('click', async () => {
     await send({ type: 'agent.checkServer', trustCurrent: true })
     await refresh()

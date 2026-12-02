@@ -119,6 +119,26 @@
     .label { flex: 1; min-width: 0; font-weight: 500; }
     .sub { display: block; margin-top: 1px; color: var(--ink-soft); font-size: 11px; font-weight: 400; line-height: 1.35; }
     .sub:empty { display: none; }
+    .bell:not([hidden]) ~ .ver { margin-left: 4px; }
+    .onpill { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border-radius: 999px;
+      background: var(--validated-bg); color: var(--validated); font-size: 11px; font-weight: 600; cursor: default; }
+    .onpill.warn { background: var(--pending-bg); color: var(--pending); }
+    .onpill .led { width: 6px; height: 6px; aspect-ratio: 1; flex: none; border-radius: 50%; background: currentColor; }
+    .onpill:not([hidden]) ~ .bell { margin-left: 4px; }
+    .onpill:not([hidden]) ~ .ver { margin-left: 6px; }
+    #status[hidden] + .stats { margin-top: 14px; }
+    .bell { position: relative; margin-left: auto; width: 28px; height: 28px; display: grid; place-items: center; padding: 0;
+      border: 0; border-radius: 8px; background: none; color: var(--ink-soft); cursor: pointer; }
+    .bell:hover { background: var(--paper-2); color: var(--ink); }
+    .bell svg { width: 16px; height: 16px; }
+    .bell .dot { position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; aspect-ratio: 1; border-radius: 50%;
+      background: var(--off-scope); outline: 1.5px solid var(--paper); }
+    .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+    .notice { margin: 10px 0 0; padding: 10px 12px; border-radius: 12px; background: var(--field); outline: .5px solid var(--line); font-size: 12px; }
+    .notice b { display: block; font-weight: 600; }
+    .notice p { margin: 2px 0 4px; color: var(--ink-soft); line-height: 1.45; }
+    .notice .link { padding: 0; min-height: 24px; font-size: 12px; }
+    .notice-actions { display: flex; gap: 16px; }
     .chev { flex: none; width: 7px; height: 7px; border-right: 1.6px solid var(--ink-soft); border-top: 1.6px solid var(--ink-soft);
       transform: rotate(45deg); opacity: .7; }
     button.link { font-size: 13px; border-radius: 8px; }
@@ -136,7 +156,23 @@
   <div class="brand">
     <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" stroke="currentColor" stroke-width="3.6"/><circle cx="16" cy="16" r="4.6" fill="currentColor"/></svg>
     Coriqo Shield
+    <span class="onpill" id="on-pill" hidden role="status"><span class="led" aria-hidden="true"></span><span id="on-pill-text">On</span></span>
+    <button class="bell" id="notice-btn" hidden aria-expanded="false" aria-controls="notice">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3a4.5 4.5 0 0 0-4.5 4.5c0 3.5-1.5 5-1.5 5h12s-1.5-1.5-1.5-5A4.5 4.5 0 0 0 10 3Zm-1.7 12a1.8 1.8 0 0 0 3.4 0" stroke="currentColor" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="dot" id="notice-dot" hidden></span>
+      <span class="sr" id="notice-label">Notices</span>
+    </button>
     <span class="ver" id="version"></span>
+  </div>
+
+  <div class="notice" id="notice" hidden>
+    <b id="notice-title"></b>
+    <p id="notice-text"></p>
+    <p id="notice-ask"></p>
+    <div class="notice-actions">
+      <button class="link" id="notice-open">See the record</button>
+      <button class="link" id="notice-dismiss">Dismiss</button>
+    </div>
   </div>
 
   <div class="status wait" id="status" role="status">
@@ -199,6 +235,7 @@
   <script src="shield-stats.js"></script>
   <script src="ai-domains.js"></script>
   <script src="shield-common.js"></script>
+  <script src="popup-notices.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

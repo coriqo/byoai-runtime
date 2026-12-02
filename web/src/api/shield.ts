@@ -144,6 +144,14 @@ export const ShieldVerify = z.object({
   reason: z.string().nullish(),
   merkle_root: z.string().nullish(),
   checkpoint: ShieldCheckpoint.nullish(),
+  /** null when there is nothing to compare (no checkpoint, or height 0). */
+  checkpoint_matches_entries: z.boolean().nullish(),
+  /** Things Shield noted about the record file, oldest first. Kept for good. */
+  incidents: z.array(z.object({
+    at: z.string(),
+    what: z.string(),
+    detail: z.string().nullish(),
+  })).nullish(),
 })
 
 export const ShieldReceipt = z.object({
