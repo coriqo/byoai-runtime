@@ -55,6 +55,39 @@ async function renderRekor() {
   else msg.textContent = ''
 }
 
+/*
+ * Broad mode (discovery.js): shown only when an administrator set discovery_mode to "broad". The permission for
+ * every site is asked only from the Allow click; the list is what this browser spotted, kept on this computer.
+ */
+async function renderDiscovery() {
+  const r = await withTimeout(send({ type: 'agent.discoveryStatus' }), 5000).catch(() => null)
+  const status = r && !r.error ? r.status : null
+  const broad = !!(status && status.mode === 'broad')
+  // Broad mode is off but the all-sites permission is still held: offer to give it back.
+  el('discovery-leftover').hidden = broad || !(status && status.holds_permission)
+  el('discovery-section').hidden = !broad
+  if (!broad) return
+  el('discovery-ask').hidden = !status.needs_permission
+  const msg = el('discovery-msg')
+  msg.className = status.error ? 'msg bad' : 'msg'
+  msg.textContent = status.error ? status.error
+    : status.needs_permission ? 'Chrome will ask to let Shield read and change data on all sites. Shield uses it only to spot AI tools by the shape of their requests.'
+      : status.on ? '' : 'Turn capture on to start.'
+  const rows = Object.values(r.discovered || {}).sort((a, b) => b.last_seen - a.last_seen)
+  const list = el('discovery-list')
+  list.replaceChildren()
+  el('discovery-empty').hidden = !status.on || rows.length > 0
+  const words = { request_shape: 'request', stream_shape: 'reply stream' }
+  for (const d of rows) {
+    const row = Object.assign(document.createElement('div'), { className: 'row' })
+    const label = Object.assign(document.createElement('span'), { className: 'label', textContent: d.domain })
+    const value = Object.assign(document.createElement('span'), { className: 'value' })
+    value.textContent = `first seen ${new Date(d.first_seen).toLocaleDateString()} · ${d.signal.map((s) => words[s] || s).join(' + ')}${d.model ? ` · ${d.model}` : ''}`
+    row.append(label, value)
+    list.append(row)
+  }
+}
+
 /* Save this browser's receipts as the file `coriqo-verify receipts` reads: no download permission, just a link. */
 async function exportReceipts() {
   const msg = el('export-msg')
@@ -79,6 +112,16 @@ document.addEventListener('DOMContentLoaded', () => {
   renderCapture()
   renderEndpoint()
   renderRekor()
+  renderDiscovery()
+  el('discovery-remove').addEventListener('click', async () => {
+    try { await chrome.permissions.remove({ origins: [globalThis.SHIELD_DISCOVERY.ALL_URLS] }) } catch { /* kept */ }
+    renderDiscovery()
+  })
+  el('discovery-allow').addEventListener('click', async () => {
+    // From this click only (Chrome needs a user gesture); the worker sets up on permissions.onAdded too.
+    try { await chrome.permissions.request({ origins: [globalThis.SHIELD_DISCOVERY.ALL_URLS] }) } catch { /* refused */ }
+    renderDiscovery()
+  })
   el('rekor-on').addEventListener('change', async () => {
     const want = el('rekor-on').checked
     let on = false
@@ -87,6 +130,7 @@ document.addEventListener('DOMContentLoaded', () => {
       if (want) on = await chrome.permissions.request({ origins: [REKOR_ORIGIN] })
       else await chrome.permissions.remove({ origins: [REKOR_ORIGIN] })
     } catch { on = false }
+    await globalThis.ShieldSiteGrants.note(REKOR_ORIGIN, on)
     await withTimeout(send({ type: 'agent.setRekorAnchor', on }), 3000).catch(() => null)
     renderRekor()
   })

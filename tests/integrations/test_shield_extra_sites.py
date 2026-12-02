@@ -47,18 +47,22 @@ def test_manifest_list_validator_script_and_generator_agree():
     manifest = json.loads((EXT / "manifest.json").read_text())
     hosts = curated_hosts()
     assert manifest["optional_host_permissions"] == [f"https://{h}/*" for h in hosts] + [
-        "https://rekor.sigstore.dev/*"]
+        "https://rekor.sigstore.dev/*", "<all_urls>"]
     assert "scripting" in manifest["permissions"]
     assert manifest["version"] == "0.11.4"
     # Chrome Web Store limit for the summary the store shows.
     assert len(manifest["description"]) <= 132, len(manifest["description"])
     # Only extension pages open PRIVACY.md, and they need no exposure to a website.
     assert "web_accessible_resources" not in manifest
+    # "<all_urls>" is broad mode's (discovery.js): optional only, asked from a click on the
+    # Settings page when an administrator turned broad mode on; never granted at install.
     for pattern in manifest["optional_host_permissions"]:
+        if pattern == "<all_urls>":
+            continue
         assert pattern.startswith("https://") and "*." not in pattern and pattern.count("*") == 1
     forbidden = {"https://*/*", "<all_urls>", "*://*/*"}
-    every = set(manifest["permissions"]) | set(manifest["host_permissions"]) | set(
-        manifest["optional_host_permissions"])
+    every = set(manifest["permissions"]) | set(manifest["host_permissions"]) | {
+        p for p in manifest["optional_host_permissions"] if p != "<all_urls>"}
     for entry in manifest["content_scripts"]:
         every |= set(entry["matches"])
     assert not forbidden & every

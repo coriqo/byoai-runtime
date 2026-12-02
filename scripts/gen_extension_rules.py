@@ -63,9 +63,11 @@ def render_optional() -> str:
     )
 
 
-# Optional origins that are not chat sites: Sigstore's Rekor log, asked for
-# from a click on the Settings page to anchor the receipt chain (rekor-anchor.js).
-OTHER_OPTIONAL_ORIGINS = ("https://rekor.sigstore.dev/*",)
+# Optional origins that are not curated chat sites: Sigstore's Rekor log, asked for
+# from a click on the Settings page to anchor the receipt chain (rekor-anchor.js),
+# and "<all_urls>" for broad mode (discovery.js), asked for from a click on the
+# Settings page only when an administrator turned broad mode on.
+OTHER_OPTIONAL_ORIGINS = ("https://rekor.sigstore.dev/*", "<all_urls>")
 
 
 def render_manifest() -> str:

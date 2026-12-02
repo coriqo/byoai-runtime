@@ -22,7 +22,9 @@ The sign-in page has a *Skip for now* button (also Esc). Skipping sends nothing,
 When you send a message on Claude, ChatGPT, Gemini or Microsoft Copilot (the exact
 sites are listed in the extension's manifest), the extension notes the fact and
 hands it to **Shield, an optional desktop program running on your own computer**
-(`byoai-shield`). No other site is watched. The in-page checks (stopping
+(`byoai-shield`). No other site is watched, except in broad mode, which only
+your administrator can turn on and which is off by default (see "Spotting
+unknown AI sites"). The in-page checks (stopping
 secrets, replacing personal details, the warning card) run in the browser and
 need no desktop program. Without Shield running, no sealed record is kept: a
 few notes are held for a short while and dropped, and the extension keeps only
@@ -198,6 +200,50 @@ record the hash was made from (this browser's device id, the newest receipt's po
 receipts can later be checked against it. Your administrator can turn this off for you (`rekor_anchor: "off"`), which
 hides the switch. With the Shield app on the computer the extension never does this.
 
+## Spotting unknown AI sites (broad mode, off by default)
+
+Only an administrator can turn this on: the managed setting `discovery_mode`
+set to `broad`, or, with that unset, your paired Shield's policy saying
+`discovery_mode: "broad"`. There is no switch for you to turn it on. It also
+needs capture to be on, and it needs you to allow the extension on all sites:
+the Settings page shows an *Allow* button only when your administrator turned
+broad mode on, and Chrome asks you then. Until you allow it, nothing runs on
+other sites.
+
+When it is on, two small scripts run on every page Shield does not already
+cover (the chat sites above and the admin-added sites are left out), in the top
+frame only:
+
+- one in the page wraps the page's own `fetch` and `XMLHttpRequest` without
+  changing what they do. For a POST whose body is JSON text it checks whether
+  the body is shaped like a call to an AI model (a list of chat messages with
+  roles, `contents[].parts`, or a `prompt` with a `model`). For a reply sent as
+  a stream (`text/event-stream`) it reads at most the first 64 KB of a copy of
+  the stream (the page's own copy is untouched) and checks for streamed model
+  output. The body, the reply and the address are never kept or passed on;
+- the other passes on only which signal matched (`request_shape` or
+  `stream_shape`), the shape's name and a short model id if the request named
+  one, at most once per signal per page.
+
+The extension then takes the site's host name from the tab (never from the
+page) and keeps, per site, in `chrome.storage.local` `ai_discovered`: the host
+name, which signals were seen, a confidence (0.9 for a request, 0.8 for a
+stream, 0.95 for both), when it was first and last seen, and the model id if a
+request named one. Never message text, page addresses beyond the host name,
+request or reply bodies, or headers. At most 200 sites are kept; past that the
+one seen longest ago is dropped. A page can make itself look like an AI tool
+(it controls its own requests), so the list is a hint, not proof.
+
+The list stays on this computer for now: it is shown in the popup (on that
+site: "looks like an AI tool") and on the Settings page, and is not sent to
+Shield, to Coriqo or anywhere else. Nothing is blocked or changed on these
+sites. It is removed when broad mode is turned off or you turn capture off.
+Removing the all-sites permission (in Chrome's extension settings) stops the
+scripts at once. Turning broad mode off stops them too but leaves the
+permission in place, unused; the Settings page then offers *Remove access*.
+The all-sites permission never counts as your *Allow* for an admin-added site
+or for Rekor anchoring: those still need their own click.
+
 ## Consent and withdrawal
 
 - Nothing is checked, recorded, signed or read (including the account check) until you agree on the welcome page.
@@ -272,6 +318,9 @@ setting of Shield, off by default, not of this extension.
 | `chrome.storage.local` `pinned_shield` | Shield's public key, saved when first paired | until you re-pair |
 | `chrome.storage.local` `witness` / `rollback` | the highest count of sealed entries Shield reported (one number), and a flag if it later dropped | until you re-pair or accept |
 | `chrome.storage.local` `shield_policy` | Shield's mode, its per-tier actions and which apps it covers, as your paired Shield reported them | refreshed from Shield; removed when you turn capture off |
+| `chrome.storage.local` `ai_discovered` | only in broad mode: per site spotted, the host name, the signals seen, a confidence, first and last seen times and a model id if a request named one (see "Spotting unknown AI sites"). No text, addresses or bodies. Never sent anywhere | at most 200 sites; removed when broad mode is turned off or you turn capture off |
+| `chrome.storage.local` `discovery_status` | whether broad mode is on, whether it is waiting for the all-sites permission, and an error if setting it up failed (no site names) | overwritten each time it is checked |
+| the extension's IndexedDB `shield-site-grants` | the site addresses you pressed *Allow* for yourself (an admin-added site in the popup, Rekor anchoring on the Settings page), so that the all-sites permission never stands in for that click. Only the extension's own pages can read or write it, never a web page or a script in one | dropped as soon as that site's permission is removed; removed with the extension |
 | `chrome.storage.local` `extra_sites_status` | whether each admin-added site was set up, or why not (host names and a short reason, no content) | overwritten on each policy refresh |
 | `chrome.storage.local` `health_unmatched` | the time the canary last fired, per app | until that app's sends are recognised again, or you turn capture off |
 | `chrome.storage.local` `local_counts` | per app (Claude, ChatGPT, Gemini, Copilot) and per day: how many messages were checked, secrets stopped, personal details replaced and warnings shown, and how often each rule matched, by rule name. Numbers only: no message text, no replaced values, no addresses. Shown in the popup and on the activity page it opens (`dashboard.html`, "See all activity"), which reads only these counts and the activity log below. Never sent anywhere, except the daily counts described in "Daily counts from a browser connected on its own", when you connected this browser on its own and left sharing ticked | the last 30 days, older days dropped on each write; removed when you turn capture off. Not counted for an app Shield is set not to check |
@@ -311,13 +360,20 @@ daily counts described below and, if you turned it on, the public timestamp desc
   `chat.mistral.ai` and `chat.deepseek.com`): not granted at install. Chrome
   asks you, for one site at a time, when you press the button in the popup that
   says which site your administrator added. Until you allow it, nothing runs
-  there. There is no `https://*/*` or all-sites permission, and a site that is
-  not in the manifest's list cannot be added by policy, only by a new release.
+  there. A site that is not in the manifest's list cannot be added by policy,
+  only by a new release.
   An administrator can pre-grant these origins on managed browsers through
   Chrome's ExtensionSettings policy; whether its `runtime_allowed_hosts`
   setting grants optional hosts (rather than only exempting them from
   `runtime_blocked_hosts`) is not verified here, so test it on one managed
   browser before relying on it.
+- Optional access to all sites (`<all_urls>`): not granted at
+  install, and never asked for unless your administrator turned broad mode on.
+  Chrome asks only when you press *Allow* on the Settings page. It is used only
+  to run the two broad-mode scripts described in "Spotting unknown AI sites",
+  and only while broad mode and capture are on; the full checks still run only
+  on the sites listed above. You can take it back in Chrome's extension
+  settings at any time.
 - Optional host access to `rekor.sigstore.dev`: not granted at install. Chrome
   asks only when you turn on the public timestamp on the Settings page, and
   turning it off gives the access back. It is used only to send the timestamp
@@ -327,7 +383,8 @@ daily counts described below and, if you turned it on, the public timestamp desc
 
 - **Turn it off:** popup → Details → *Turn capture off*. This stops recording
   and replacing, and removes anything still waiting to be sent, plus the
-  per-app times, the count, the local counts and the saved policy above.
+  per-app times, the count, the local counts, the saved policy and the list of
+  sites broad mode spotted.
 - **Remove it:** uninstalling the extension stops capture at the source.
 - **Erase what Shield already kept:** Shield's Settings → Privacy → *Remove
   now* (`POST /api/privacy/scrub`). Sealed entries stay, because removing

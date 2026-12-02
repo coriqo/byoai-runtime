@@ -82,6 +82,36 @@
     for permission to reach that address. Only for a browser without the Shield app; with Shield, Shield does this.</p>
   </section>
 
+  <section id="discovery-leftover" hidden>
+  <h2>Unknown AI sites</h2>
+  <div class="group">
+    <div class="row">
+      <span class="label">Your administrator turned spotting unknown AI sites off. Shield no longer uses its access to all sites.</span>
+      <button class="small" id="discovery-remove">Remove access</button>
+    </div>
+  </div>
+  </section>
+
+  <section id="discovery-section" hidden>
+  <h2>Unknown AI sites</h2>
+  <div class="group">
+    <div class="row" id="discovery-ask" hidden>
+      <span class="label">Allow Shield to look at every site</span>
+      <button class="primary" id="discovery-allow">Allow</button>
+    </div>
+    <div class="row" id="discovery-empty" hidden>
+      <span class="label">No unknown AI sites seen yet</span>
+    </div>
+    <div id="discovery-list"></div>
+  </div>
+  <p class="msg" id="discovery-msg"></p>
+  <p class="note">Your administrator turned on spotting AI tools Shield does not know yet. On sites Shield does not
+    already cover, the extension watches the shape of the page's own requests (for example a list of chat messages
+    sent to a model) and keeps only the site's name, which kind of signal was seen, when, and a model name if the
+    request gave one. It never keeps message text, page addresses or request bodies, and the list stays on this
+    computer. Nothing is blocked on these sites.</p>
+  </section>
+
   <h2>Receipts</h2>
   <div class="group">
     <div class="row">
@@ -123,6 +153,8 @@
 </main>
 <script src="consent.js"></script>
 <script src="shield-common.js"></script>
+<script src="site-grants.js"></script>
+<script src="discovery.js"></script>
 <script src="options.js"></script>
 </body>
 </html>

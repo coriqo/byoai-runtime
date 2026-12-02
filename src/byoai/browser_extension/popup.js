@@ -81,10 +81,9 @@ async function renderExtraSites() {
     const X = globalThis.SHIELD_EXTRA_SITES
     const store = await chrome.storage.local.get(['shield_policy', 'extra_sites_status'])
     const wanted = X.cleanExtraSites(store.shield_policy?.extra_sites, globalThis.SHIELD_OPTIONAL_SITES)
+    // The person's own click only: "<all_urls>" (broad discovery) must not count for a site.
     const granted = new Set()
-    for (const s of wanted) {
-      if (await chrome.permissions.contains({ origins: [X.originOf(s.host)] })) granted.add(s.host)
-    }
+    for (const s of wanted) if (await globalThis.ShieldSiteGrants.granted(X.originOf(s.host))) granted.add(s.host)
     const line = (text) => { const p = document.createElement('p'); p.className = 'help'; p.textContent = text; box.append(p) }
     for (const site of X.pendingGrants(wanted, granted)) {
       line(X.grantLine(site))
@@ -94,7 +93,10 @@ async function renderExtraSites() {
       b.addEventListener('click', async () => {
         let ok = false
         try { ok = await chrome.permissions.request({ origins: [X.originOf(site.host)] }) } catch { ok = false }
-        if (ok) await send({ type: 'agent.syncExtraSites' }).catch(() => null)
+        if (ok) {
+          await globalThis.ShieldSiteGrants.note(X.originOf(site.host), true)
+          await send({ type: 'agent.syncExtraSites' }).catch(() => null)
+        }
         else b.textContent = `Not allowed. Click to try again: ${site.host}`
         await renderExtraSites()
       })
@@ -312,6 +314,7 @@ async function currentApp() {
     let aiTool = null
     let optional = null
     let enabledExtra = null
+    let discovered = null
     if (!name && host) {
       const hostname = new URL(tab.url).hostname
       const D = globalThis.ShieldAiDomains
@@ -324,9 +327,13 @@ async function currentApp() {
         else optional = curated
       } else {
         aiTool = D.knownAiTool(hostname, await D.loadAiDomains())
+        // Spotted by broad mode (discovery.js) from its own traffic; kept on this device only.
+        const DISC = globalThis.SHIELD_DISCOVERY
+        const h = DISC.hostOfTabUrl(tab.url)
+        if (!aiTool && h && DISC.cleanMap((await chrome.storage.local.get(DISC.STORE_KEY))[DISC.STORE_KEY])[h]) discovered = h
       }
     }
-    return { host, name, lastSeen: seen[host] || null, outdated: stale, aiTool, optional, enabledExtra,
+    return { host, name, lastSeen: seen[host] || null, outdated: stale, aiTool, optional, enabledExtra, discovered,
       seen, notedToday: today?.day === new Date().toDateString() ? today.n : 0 }
   } catch {
     return { host: '', name: null, lastSeen: null, seen: {}, notedToday: 0 }
@@ -519,6 +526,8 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
     tab.textContent = `${app.optional.vendor} is an AI tool Shield can check, but it is not turned on here. An admin can turn it on in Shield policy.`
   } else if (app.aiTool) {
     tab.textContent = `${app.aiTool} is an AI tool Shield doesn't check yet.`
+  } else if (app.discovered) {
+    tab.textContent = globalThis.SHIELD_DISCOVERY.popupLine(app.discovered)
   } else if (app.host) {
     tab.textContent = `Shield doesn't watch this site (${app.host}).`
   }

@@ -18,6 +18,8 @@ Works on its own, with nothing to install. The extension keeps text-free counts 
 
 What it cannot see: voice input, sites it does not cover, messages sent from another device or app, and page layouts it does not recognise (it says so in the popup instead of failing silently). It is a safety net for mistakes, not a guarantee against a determined user.
 
+For organisations: an administrator can turn on spotting AI tools the extension does not know yet. Only then, and only after you press Allow on the Settings page, does it ask to run on all sites, where it looks at the shape of each page's own requests (never their text) and keeps the site's name in this browser. It is off by default and blocks nothing.
+
 - Asks before it starts. Nothing is checked or recorded until you agree on the welcome page.
 - No analytics. Message text never leaves your browser.
 - Checks that it is talking to your own desktop app and not another program on the same port.

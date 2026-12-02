@@ -44,6 +44,16 @@
         "on",
         "off"
       ]
+    },
+    "discovery_mode": {
+      "title": "Spot unknown AI sites (broad mode)",
+      "description": "\"broad\" lets the extension spot AI chat sites it does not know by the shape of each page's own network requests (never their text), once the person allows access to all sites from the Settings page. It keeps only the site name, which signals were seen, times and a model name, on this computer. \"off\" and \"proxy\" keep it off in the browser. Overrides the Shield policy's discovery_mode. Unset: the Shield policy decides (off in the browser unless it says broad).",
+      "type": "string",
+      "enum": [
+        "off",
+        "proxy",
+        "broad"
+      ]
     }
   }
 }
