@@ -240,7 +240,8 @@
    * The warn bar. The page capture holds a send and asks for it here; the
    * bar lives in a closed Shadow DOM (the page's CSS and scripts can't
    * restyle or click it) and shows human names for the rules, never the
-   * matched text: it may be screenshotted. Labels arrive from the page, which
+   * matched text: it may be screenshotted. (The one card with message text,
+   * the copy prompt, shows only the masked version.) Labels arrive from the page, which
    * can be forged, so only names in RULE_LABEL become text; anything else
    * reads as "sensitive data".
    */
@@ -267,24 +268,54 @@
   }
 
   // Light and dark follow the page's scheme. One card layout serves the warn
-  // bar and every notice; all text goes in with textContent.
+  // bar and every notice; all text goes in with textContent. Colours are the
+  // extension's brand tokens (shield-tokens.css), written out here because a
+  // content script can't load that sheet into the page.
   const CARD_CSS = ':host{all:initial}' +
     '.wrap{position:fixed;top:16px;left:50%;transform:translateX(-50%);width:min(440px,calc(100vw - 24px));' +
-    'display:flex;flex-direction:column;gap:10px;font:14px/1.45 system-ui,-apple-system,sans-serif;' +
-    '--bg:#fff;--fg:#111827;--mut:#4b5563;--line:#e5e7eb;--chip:#f3f4f6;--btn:#fff;--accent:#2563eb;--tone:#d97706}' +
-    '@media(prefers-color-scheme:dark){.wrap{--bg:#1c1f26;--fg:#f3f4f6;--mut:#9ca3af;--line:#343a46;--chip:#2a2f3a;--btn:#262b35;--accent:#3b82f6;--tone:#fbbf24}}' +
-    '.card{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-left:4px solid var(--tone);border-radius:12px;' +
-    'padding:14px 16px;box-shadow:0 12px 32px rgba(0,0,0,.22);animation:in .16s ease-out}' +
-    '.card.ok{--tone:#16a34a}.card.stop{--tone:#dc2626}' +
-    '@keyframes in{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}' +
-    '@media(prefers-reduced-motion:reduce){.card{animation:none}}' +
-    '.head{display:flex;align-items:center;gap:8px;font-weight:600}.dot{width:8px;height:8px;border-radius:50%;background:var(--tone);flex:none}' +
-    '.body{color:var(--mut);margin-top:4px}.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}' +
-    '.chip{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12.5px}' +
-    '.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}' +
-    'button{font:inherit;font-weight:500;border:1px solid var(--line);border-radius:8px;padding:6px 14px;background:var(--btn);color:var(--fg);cursor:pointer}' +
-    'button:hover{filter:brightness(.97)}button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}' +
-    'button.main{background:var(--accent);border-color:var(--accent);color:#fff}' +
+    'display:flex;flex-direction:column;gap:10px;' +
+    'font:13.5px/1.5 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;letter-spacing:-.003em;' +
+    '-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;' +
+    '--bg:rgba(255,255,255,.9);--fg:#1D1D1F;--mut:#5F5F64;--line:rgba(29,29,31,.09);--well:rgba(243,241,235,.75);' +
+    '--chip:rgba(29,29,31,.05);--btn:rgba(29,29,31,.055);--btn-h:rgba(29,29,31,.09);' +
+    '--action:#0A1834;--action-h:#16294F;--on-action:#fff;--ring:#2447A6;' +
+    '--ph:#2447A6;--ph-bg:rgba(36,71,166,.09);--ph-line:rgba(36,71,166,.2);' +
+    '--tone:#815411;--halo:rgba(129,84,17,.14);' +
+    '--shadow:0 0 0 .5px rgba(0,0,0,.05),0 1px 2px rgba(0,0,0,.04),0 8px 20px -6px rgba(0,0,0,.1),0 24px 48px -16px rgba(0,0,0,.18)}' +
+    '@media(prefers-color-scheme:dark){.wrap{--bg:rgba(28,30,35,.88);--fg:#f2f3f5;--mut:#9a9fab;--line:rgba(255,255,255,.09);' +
+    '--well:rgba(0,0,0,.22);--chip:rgba(255,255,255,.06);--btn:rgba(255,255,255,.08);--btn-h:rgba(255,255,255,.13);' +
+    '--action:#3d7eff;--action-h:#709fff;--on-action:#0b1220;--ring:#709fff;' +
+    '--ph:#9dbcff;--ph-bg:rgba(61,126,255,.15);--ph-line:rgba(112,159,255,.28);' +
+    '--tone:#e0b15a;--halo:rgba(224,177,90,.16);' +
+    '--shadow:0 0 0 .5px rgba(255,255,255,.06),0 1px 2px rgba(0,0,0,.3),0 10px 24px -6px rgba(0,0,0,.45),0 28px 56px -16px rgba(0,0,0,.6)}}' +
+    '.card{background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:14px;padding:16px 18px;' +
+    'box-shadow:var(--shadow);-webkit-backdrop-filter:saturate(180%) blur(20px);backdrop-filter:saturate(180%) blur(20px);' +
+    'animation:in .32s cubic-bezier(.2,.9,.25,1)}' +
+    '.card.ok{--tone:#1B6A48;--halo:rgba(27,106,72,.14)}.card.stop{--tone:#9B2C24;--halo:rgba(155,44,36,.13)}' +
+    '@media(prefers-color-scheme:dark){.card.ok{--tone:#4ad6a0;--halo:rgba(74,214,160,.15)}.card.stop{--tone:#e8857b;--halo:rgba(232,133,123,.16)}}' +
+    '@keyframes in{from{opacity:0;transform:translateY(-8px) scale(.985)}to{opacity:1;transform:none}}' +
+    '@media(prefers-reduced-motion:reduce){.card,.btn-ico{animation:none!important}button{transition:none!important}}' +
+    '.head{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:600;letter-spacing:-.01em}' +
+    '.dot{width:7px;height:7px;border-radius:50%;background:var(--tone);box-shadow:0 0 0 4px var(--halo);flex:none;margin:0 2px}' +
+    '.body{color:var(--mut);margin-top:6px}.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}' +
+    '.chip{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:12px}' +
+    '.preview{margin-top:12px;background:var(--well);border:1px solid var(--line);border-radius:10px;padding:10px 12px;' +
+    'font:12.5px/1.6 ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:0;color:var(--fg);' +
+    'white-space:pre-wrap;overflow-wrap:anywhere;max-height:calc(6 * 1.6em);overflow:auto;overscroll-behavior:contain;' +
+    'user-select:text;-webkit-user-select:text;cursor:text;scrollbar-width:thin}' +
+    '.preview:focus-visible{outline:2px solid var(--ring);outline-offset:2px}' +
+    '.ph{color:var(--ph);background:var(--ph-bg);box-shadow:inset 0 0 0 1px var(--ph-line);border-radius:5px;padding:0 4px;' +
+    'font-weight:500;-webkit-box-decoration-break:clone;box-decoration-break:clone}' +
+    '.acts{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}' +
+    'button{font:inherit;font-size:13px;font-weight:500;letter-spacing:-.005em;border:0;border-radius:9px;height:32px;padding:0 14px;' +
+    'background:var(--btn);color:var(--fg);cursor:pointer;display:inline-flex;align-items:center;gap:6px;' +
+    'transition:background-color .15s ease,transform .1s ease}' +
+    'button:hover{background:var(--btn-h)}button:active{transform:scale(.98)}' +
+    'button:focus-visible{outline:2px solid var(--ring);outline-offset:2px}' +
+    'button.main{background:var(--action);color:var(--on-action)}button.main:hover{background:var(--action-h)}' +
+    'button.copy{padding:0 14px 0 11px;min-width:96px;justify-content:center}button svg{width:15px;height:15px;flex:none}' +
+    '.btn-ico{animation:pop .22s cubic-bezier(.2,.9,.25,1.2)}@keyframes pop{from{transform:scale(.6);opacity:.3}to{transform:none;opacity:1}}' +
+    '.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}' +
     '.kbd{margin-left:auto;align-self:center;font-size:12px;color:var(--mut)}'
 
   function onWarnHost() {
@@ -299,25 +330,74 @@
     ;(document.documentElement || document.body).append(barHost)
   }
 
+  // Inline icons (no external assets): a copy glyph and a check.
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+  function icon(kind) {
+    const svg = document.createElementNS(SVG_NS, 'svg')
+    const set = (el, attrs) => { for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v) }
+    set(svg, { viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.6',
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', class: 'btn-ico' })
+    const shapes = kind === 'check'
+      ? [['path', { d: 'M3.5 8.5l3 3 6-7' }]]
+      : [['rect', { x: '5.5', y: '5.5', width: '8', height: '8', rx: '2' }],
+          ['path', { d: 'M10.5 3.5v-.25A1.75 1.75 0 0 0 8.75 1.5h-5.5A1.75 1.75 0 0 0 1.5 3.25v5.5c0 .97.78 1.75 1.75 1.75h.25' }]]
+    for (const [tag, attrs] of shapes) {
+      const el = document.createElementNS(SVG_NS, tag)
+      set(el, attrs)
+      svg.append(el)
+    }
+    return svg
+  }
+
+  // The masked text, read-only. Placeholders the redactor puts in ([EMAIL_1],
+  // [SECRET_2]; shield-core.js) are marked; everything goes in as text nodes.
+  const PLACEHOLDER = /\[[A-Z][A-Z0-9_]*_\d+\]/g
+  function previewOf(text) {
+    const box = document.createElement('div')
+    box.className = 'preview'
+    box.tabIndex = 0 // so a keyboard can scroll it
+    box.setAttribute('role', 'region')
+    box.setAttribute('aria-label', 'Safe version')
+    let at = 0
+    for (const m of text.matchAll(PLACEHOLDER)) {
+      if (m.index > at) box.append(document.createTextNode(text.slice(at, m.index)))
+      const ph = document.createElement('span')
+      ph.className = 'ph'
+      ph.textContent = m[0]
+      box.append(ph)
+      at = m.index + m[0].length
+    }
+    if (at < text.length) box.append(document.createTextNode(text.slice(at)))
+    return box
+  }
+
+  let cardSeq = 0
   // Builds one card: tone (warn|stop|ok), a title, a line of text, optional
-  // chips, and buttons [{label, main, fn}]. fn runs on click.
-  function buildCard({ role, tone, title, text, chips, actions }) {
+  // chips, an optional read-only preview, and buttons [{label, main, fn}].
+  // fn runs on click. A button with `copy` set keeps the card open and says
+  // whether fn's clipboard write went through.
+  function buildCard({ role, tone, title, text, chips, preview, actions }) {
+    const id = `c${++cardSeq}`
     const row = document.createElement('div')
     row.className = `card bar ${tone}`
     row.setAttribute('role', role)
+    row.setAttribute('aria-labelledby', `${id}t`)
     const head = document.createElement('div')
     head.className = 'head'
     const dot = document.createElement('span')
     dot.className = 'dot'
     const t = document.createElement('span')
     t.className = 'msg'
+    t.id = `${id}t`
     t.textContent = title
     head.append(dot, t)
     row.append(head)
     if (text) {
       const b = document.createElement('div')
       b.className = 'body'
+      b.id = `${id}b`
       b.textContent = text
+      row.setAttribute('aria-describedby', `${id}b`)
       row.append(b)
     }
     if (chips && chips.length) {
@@ -331,17 +411,46 @@
       }
       row.append(c)
     }
+    const box = typeof preview === 'string' ? previewOf(preview) : null
+    if (box) row.append(box)
+    const live = document.createElement('span')
+    live.className = 'sr'
+    live.setAttribute('aria-live', 'polite')
     const acts = document.createElement('div')
     acts.className = 'acts'
     let first = null
     for (const a of actions) {
       const btn = document.createElement('button')
-      btn.textContent = a.label
+      btn.type = 'button'
       if (a.main) { btn.className = 'main'; first = btn }
-      btn.addEventListener('click', a.fn)
+      if (a.copy) {
+        btn.classList.add('copy')
+        const label = document.createElement('span')
+        const show = (kind, words) => { btn.querySelector('svg')?.remove(); btn.prepend(icon(kind)); label.textContent = words }
+        btn.append(label)
+        show('copy', a.label)
+        let reset
+        const after = (kind, words, said, ms) => {
+          clearTimeout(reset)
+          show(kind, words)
+          live.textContent = said
+          reset = setTimeout(() => { show('copy', a.label); live.textContent = '' }, ms)
+        }
+        btn.addEventListener('click', () => {
+          let p
+          try { p = a.fn() } catch (e) { p = Promise.reject(e) }
+          Promise.resolve(p).then(() => after('check', 'Copied', 'Copied. Paste it into the box.', 1500), () => {
+            after('copy', "Couldn't copy", "Couldn't copy. Select the text and copy it.", 2500)
+            try { if (box) window.getSelection().selectAllChildren(box) } catch { /* no selection here */ }
+          })
+        })
+      } else {
+        btn.textContent = a.label
+        btn.addEventListener('click', a.fn)
+      }
       acts.append(btn)
     }
-    row.append(acts)
+    row.append(acts, live)
     return { row, focus: () => (first || acts.firstChild)?.focus?.() }
   }
 
@@ -396,13 +505,16 @@
    */
   const NOTICE_MS = 20_000
   // `actions` come only from this file's own callers (never from the page's
-  // message): [{label, main, fn}], each closing the card after it runs.
+  // message): [{label, main, fn}], each closing the card after it runs. A
+  // copy action ({copy: true, preview, back}) keeps the card open and is the
+  // only source of the preview text, so the page can't put text in a card.
   function onNotice(req, actions = []) {
     if (!req) return
     const isMessage = req.message === true
     if (!isMessage && !Array.isArray(req.names)) return
     const names = isMessage ? ['this message'] : req.names.filter((n) => typeof n === 'string').map((n) => n.slice(0, 80)).slice(0, 5)
     if (!names.length) return
+    const copy = actions.find((a) => a.copy && typeof a.preview === 'string')
     const why = [...new Set((Array.isArray(req.labels) ? req.labels : [])
       .map((n) => RULE_LABEL[n] ?? 'sensitive data'))].slice(0, 5)
     const verb = req.verdict === 'blocked' ? 'stopped' : req.verdict === 'removed' ? 'removed' : 'cancelled'
@@ -418,8 +530,8 @@
       text = 'Your message is clean and still in the box. Press send again.'
     } else if (req.rewrite === true) {
       title = "This box wouldn't take the edit"
-      text = `${why.length ? `It contains ${why.join(', ')}. ` : ''}Nothing was sent.` +
-        `${actions.length ? ' A masked copy is ready to paste.' : ' Remove the details and send again.'}`
+      text = copy ? "Nothing was sent. Here's the safe version to paste:"
+        : `${why.length ? `It contains ${why.join(', ')}. ` : ''}Nothing was sent. Remove the details and send again.`
     } else if (isMessage) {
       title = 'Shield stopped this message'
       text = `${why.length ? `It contains ${why.join(', ')}. ` : ''}Nothing was sent.` +
@@ -434,16 +546,32 @@
       if (!barHost) onWarnHost()
       let timer
       let card
+      const ms = req.masked ? 8000 : NOTICE_MS
       const close = () => {
         clearTimeout(timer)
+        const wasIn = copy && card.row.contains(card.row.getRootNode().activeElement)
         try { card.row.remove(); if (barBox && !barBox.children.length) { barHost.remove(); barHost = null; barBox = null } } catch { /* page gone */ }
+        // Back to the message box, ready to paste, when the card had focus.
+        try { if (wasIn && copy.back && copy.back.isConnected) copy.back.focus({ preventScroll: true }) } catch { /* page gone */ }
       }
-      const acts = actions.map((a) => ({ ...a, fn: () => { close(); a.fn() } }))
+      const acts = actions.map((a) => (a.copy ? a : { ...a, fn: () => { close(); a.fn() } }))
       acts.push({ label: acts.length ? 'Dismiss' : 'OK', fn: close })
-      card = buildCard({ role: 'status', tone, title, text, chips: req.masked ? [] : why, actions: acts })
+      card = buildCard({ role: copy ? 'alertdialog' : 'status', tone, title, text, chips: req.masked || copy ? [] : why,
+        preview: copy ? copy.preview : undefined, actions: acts })
       barBox.append(card.row)
       card.row.addEventListener('keydown', (e) => { if (e.key === 'Escape') close() })
-      timer = setTimeout(close, req.masked ? 8000 : NOTICE_MS)
+      timer = setTimeout(close, ms)
+      if (copy) {
+        // It waits while the person reads or works in it.
+        let pointer = false
+        let focus = false
+        const hold = () => { clearTimeout(timer); if (!pointer && !focus) timer = setTimeout(close, ms) }
+        card.row.addEventListener('pointerenter', () => { pointer = true; hold() })
+        card.row.addEventListener('pointerleave', () => { pointer = false; hold() })
+        card.row.addEventListener('focusin', () => { focus = true; hold() })
+        card.row.addEventListener('focusout', (e) => { focus = card.row.contains(e.relatedTarget); hold() })
+        card.focus() // Copy, the one thing to do here
+      }
     } catch { /* the record still says what happened */ }
   }
 
@@ -743,12 +871,13 @@
         if (ok) { lastDec = null; onNotice({ message: true, masked: true, labels: j.blocked }); return }
         // Put the original back untouched if the edit half-applied.
         if (rules.length && compose.isConnected && readText(compose) !== text) setText(compose, text)
-        onNotice({ message: true, rewrite: true, labels: j.blocked, verdict: 'blocked' }, copyAction(out, rules.length))
+        onNotice({ message: true, rewrite: true, labels: j.blocked, verdict: 'blocked' }, copyAction(out, rules.length, compose))
       },
     }
-    const copyAction = (out, any) => (any ? [{
-      label: 'Copy safe version', main: true,
-      fn: () => { try { window.navigator.clipboard.writeText(out) } catch { /* no clipboard: the box still holds the text */ } },
+    // Copies the masked text, and shows it: only ever `out`, never the original.
+    const copyAction = (out, any, back) => (any ? [{
+      label: 'Copy', main: true, copy: true, preview: out, back,
+      fn: () => window.navigator.clipboard.writeText(out), // a throw or rejection shows "Couldn't copy"; the box still holds the text
     }] : [])
     if (j.top === eng.ORDER.block) {
       dec.stopped = true
@@ -770,7 +899,7 @@
       dec.stopped = true
       gateRow({ ...j.facts, gate_id: id, verdict: 'blocked', reason: 'rewrite_failed' })
       onNotice({ message: true, rewrite: true, labels, verdict: 'blocked' },
-        copyAction(redacted(text, maskAll).out, maskAll.size))
+        copyAction(redacted(text, maskAll).out, maskAll.size, compose))
     }
     if (j.top === eng.ORDER.warn) {
       dec.stopped = true
