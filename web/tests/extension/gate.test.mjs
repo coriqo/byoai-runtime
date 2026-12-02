@@ -439,15 +439,17 @@ describe('input gate: review findings', () => {
     w.type(`k ${AWS}\nmail ${EMAIL} <b>x</b>`)
     w.key()
     w.buttons()['Mask it'].click()
-    const card = w.shadow.querySelector('[role=alertdialog]')
-    expect(card.textContent).toContain("Here's the safe version to paste")
+    const card = w.shadow.querySelector('.preview').closest('.card')
+    expect(card.getAttribute('role')).toBe('status')
+    expect(card.textContent).toMatch(/It contains .+\. Nothing was sent\. Here's the safe version to paste/)
     const preview = card.querySelector('.preview')
     expect(preview.textContent).toBe('k [SECRET_1]\nmail [EMAIL_1] <b>x</b>')
     expect([...preview.querySelectorAll('.ph')].map((e) => e.textContent)).toEqual(['[SECRET_1]', '[EMAIL_1]'])
     expect(preview.querySelector('b')).toBeNull() // text, not markup
     expect(w.noticeText()).not.toContain(AWS)
     expect(w.noticeText()).not.toContain(EMAIL)
-    expect(w.shadow.activeElement).toBe(w.buttons()['Copy'])
+    // Focus stays where the person types and pastes; the card does not take it.
+    expect(w.shadow.activeElement ?? null).toBeNull()
   })
   it('a warn whose rewrite fails previews the masked text too', async () => {
     const w = gate({ exec: 'false', config: { actions: { secret: 'warn' } } })
@@ -495,6 +497,7 @@ describe('input gate: review findings', () => {
     w.type(`k ${AWS}`)
     w.key()
     w.buttons()['Mask it'].click()
+    w.buttons()['Copy'].focus()
     w.buttons()['Copy'].dispatchEvent(new w.win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     expect(w.shadow.querySelector('.preview')).toBeNull()
     expect(w.doc.activeElement).toBe(w.compose)

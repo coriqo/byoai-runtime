@@ -350,8 +350,12 @@
   }
 
   // The masked text, read-only. Placeholders the redactor puts in ([EMAIL_1],
-  // [SECRET_2]; shield-core.js) are marked; everything goes in as text nodes.
-  const PLACEHOLDER = /\[[A-Z][A-Z0-9_]*_\d+\]/g
+  // [SECRET_2]) are marked; everything goes in as text nodes. The labels are
+  // the ones shield-core.js's redactWithRules uses: the rules' placeholder
+  // names, else REDACTED, then _<n>.
+  const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const PLACEHOLDER = new RegExp(`\\[(?:${[...new Set([...Object.values((RULES && RULES.placeholder) || {}), 'REDACTED'])]
+    .filter((l) => typeof l === 'string' && l).map(reEsc).join('|')})_\\d+\\]`, 'g')
   function previewOf(text) {
     const box = document.createElement('div')
     box.className = 'preview'
@@ -419,6 +423,7 @@
     const acts = document.createElement('div')
     acts.className = 'acts'
     let first = null
+    const timers = new Set()
     for (const a of actions) {
       const btn = document.createElement('button')
       btn.type = 'button'
@@ -431,10 +436,11 @@
         show('copy', a.label)
         let reset
         const after = (kind, words, said, ms) => {
-          clearTimeout(reset)
+          clearTimeout(reset); timers.delete(reset)
           show(kind, words)
           live.textContent = said
-          reset = setTimeout(() => { show('copy', a.label); live.textContent = '' }, ms)
+          reset = setTimeout(() => { timers.delete(reset); show('copy', a.label); live.textContent = '' }, ms)
+          timers.add(reset)
         }
         btn.addEventListener('click', () => {
           let p
@@ -451,7 +457,7 @@
       acts.append(btn)
     }
     row.append(acts, live)
-    return { row, focus: () => (first || acts.firstChild)?.focus?.() }
+    return { row, focus: () => (first || acts.firstChild)?.focus?.(), dispose: () => { for (const t of timers) clearTimeout(t); timers.clear() } }
   }
 
   function onWarn(req) {
@@ -530,7 +536,7 @@
       text = 'Your message is clean and still in the box. Press send again.'
     } else if (req.rewrite === true) {
       title = "This box wouldn't take the edit"
-      text = copy ? "Nothing was sent. Here's the safe version to paste:"
+      text = copy ? `${why.length ? `It contains ${why.join(', ')}. ` : ''}Nothing was sent. Here's the safe version to paste:`
         : `${why.length ? `It contains ${why.join(', ')}. ` : ''}Nothing was sent. Remove the details and send again.`
     } else if (isMessage) {
       title = 'Shield stopped this message'
@@ -549,6 +555,7 @@
       const ms = req.masked ? 8000 : NOTICE_MS
       const close = () => {
         clearTimeout(timer)
+        card.dispose()
         const wasIn = copy && card.row.contains(card.row.getRootNode().activeElement)
         try { card.row.remove(); if (barBox && !barBox.children.length) { barHost.remove(); barHost = null; barBox = null } } catch { /* page gone */ }
         // Back to the message box, ready to paste, when the card had focus.
@@ -556,7 +563,7 @@
       }
       const acts = actions.map((a) => (a.copy ? a : { ...a, fn: () => { close(); a.fn() } }))
       acts.push({ label: acts.length ? 'Dismiss' : 'OK', fn: close })
-      card = buildCard({ role: copy ? 'alertdialog' : 'status', tone, title, text, chips: req.masked || copy ? [] : why,
+      card = buildCard({ role: 'status', tone, title, text, chips: req.masked || copy ? [] : why,
         preview: copy ? copy.preview : undefined, actions: acts })
       barBox.append(card.row)
       card.row.addEventListener('keydown', (e) => { if (e.key === 'Escape') close() })
@@ -570,7 +577,7 @@
         card.row.addEventListener('pointerleave', () => { pointer = false; hold() })
         card.row.addEventListener('focusin', () => { focus = true; hold() })
         card.row.addEventListener('focusout', (e) => { focus = card.row.contains(e.relatedTarget); hold() })
-        card.focus() // Copy, the one thing to do here
+        // Focus stays in the message box: the person pastes there, and typing must not go into the card.
       }
     } catch { /* the record still says what happened */ }
   }
@@ -875,7 +882,8 @@
       },
     }
     // Copies the masked text, and shows it: only ever `out`, never the original.
-    const copyAction = (out, any, back) => (any ? [{
+    // `out` is judged again: if any rule above flag level still matches it, nothing is offered.
+    const copyAction = (out, any, back) => (any && !judge(out).hits.some((h) => h.tier !== 'flag') ? [{
       label: 'Copy', main: true, copy: true, preview: out, back,
       fn: () => window.navigator.clipboard.writeText(out), // a throw or rejection shows "Couldn't copy"; the box still holds the text
     }] : [])
