@@ -25,6 +25,8 @@ def _no_constant(_name: str):
 
 
 _MODEL = re.compile(r"[A-Za-z0-9._:/-]{1,64}")  # used with fullmatch: "$" would also accept a trailing newline
+#: The model id shape, public for the browser rows Shield ingests (shield.clean_discovered_row). Use with fullmatch.
+MODEL_RE = _MODEL
 _ROLES = frozenset({"system", "user", "assistant", "tool", "developer", "function", "model"})
 _CALLERS = frozenset({"user", "system", "developer"})
 

@@ -206,8 +206,9 @@ Only an administrator can turn this on: the managed setting `discovery_mode`
 set to `broad`, or, with that unset, your paired Shield's policy saying
 `discovery_mode: "broad"`. There is no switch for you to turn it on. It also
 needs capture to be on, and it needs you to allow the extension on all sites:
-the Settings page shows an *Allow* button only when your administrator turned
-broad mode on, and Chrome asks you then. Until you allow it, nothing runs on
+the Settings page shows an *Unknown AI sites* switch only when your
+administrator turned broad mode on, and Chrome asks you when you switch it on.
+Switching it off gives that access back. Until you allow it, nothing runs on
 other sites.
 
 When it is on, two small scripts run on every page Shield does not already
@@ -234,13 +235,42 @@ request or reply bodies, or headers. At most 200 sites are kept; past that the
 one seen longest ago is dropped. A page can make itself look like an AI tool
 (it controls its own requests), so the list is a hint, not proof.
 
-The list stays on this computer for now: it is shown in the popup (on that
-site: "looks like an AI tool") and on the Settings page, and is not sent to
-Shield, to Coriqo or anywhere else. Nothing is blocked or changed on these
-sites. It is removed when broad mode is turned off or you turn capture off.
+The list is shown in the popup (on that site: "looks like an AI tool") and on
+the activity page (`dashboard.html`, Overview, "Unknown AI tools spotted"). On
+a spotted site the toolbar icon shows a small amber dot (a warning badge, such
+as the record warning `!` or offline `-`, always takes its place). If your administrator wrote a notice for these
+sites (the policy or managed setting `nudge`), it shows as one line on the
+page with a button to the tool your organisation approves and *Dismiss*
+(hidden for that site until the next day, `discovered_nudge_dismissed`). The
+notice never blocks or changes anything, and nothing about it is recorded or
+sent.
+
+Host names leave this computer only while broad mode is on, and only in
+exactly these two cases, each reported to your organisation as an
+unregistered AI tool (the popup and the activity page then say so):
+
+- with a paired Shield app, one `browser.ai.discovered` row per site per day
+  (sent again on a later visit if it did not arrive) goes to it on
+  `127.0.0.1`: the host name, the signals, the confidence, when it was first
+  seen and the model id if the contract allows it. Shield keeps and seals it
+  into its record only if your administrator set broad mode in Shield's own
+  policy, and names each row it kept in its reply; only those count as
+  reported, for the day they were spotted. Otherwise (or with an older Shield that does not say) the extension
+  sends it no more for a day and does not call them reported
+  (`ai_discovered_shield_off`). Shield's own sync to Coriqo (only at its `events` level)
+  then sends one `app_seen` event per site per day: the host name and the time,
+  nothing else;
+- in a browser connected to Coriqo on its own with *Share daily counts* on,
+  the same rows (at most once per site per day) go to that workspace in a
+  separate signed upload (`ai_discovered`), apart from the daily counts.
+
+Never message text, page addresses or paths, request or reply bodies, headers,
+or the last-seen time. Nothing is blocked or changed on these sites. The list
+is removed when broad mode is turned off or you turn capture off.
 Removing the all-sites permission (in Chrome's extension settings) stops the
-scripts at once. Turning broad mode off stops them too but leaves the
-permission in place, unused; the Settings page then offers *Remove access*.
+scripts at once, and so does switching *Unknown AI sites* off. Turning broad
+mode off stops them too but leaves the permission in place, unused; the
+Settings page then offers *Remove access*.
 The all-sites permission never counts as your *Allow* for an admin-added site
 or for Rekor anchoring: those still need their own click.
 
@@ -318,16 +348,19 @@ setting of Shield, off by default, not of this extension.
 | `chrome.storage.local` `pinned_shield` | Shield's public key, saved when first paired | until you re-pair |
 | `chrome.storage.local` `witness` / `rollback` | the highest count of sealed entries Shield reported (one number), and a flag if it later dropped | until you re-pair or accept |
 | `chrome.storage.local` `shield_policy` | Shield's mode, its per-tier actions and which apps it covers, as your paired Shield reported them | refreshed from Shield; removed when you turn capture off |
-| `chrome.storage.local` `ai_discovered` | only in broad mode: per site spotted, the host name, the signals seen, a confidence, first and last seen times and a model id if a request named one (see "Spotting unknown AI sites"). No text, addresses or bodies. Never sent anywhere | at most 200 sites; removed when broad mode is turned off or you turn capture off |
+| `chrome.storage.local` `ai_discovered` | only in broad mode: per site spotted, the host name, the signals seen, a confidence, first and last seen times and a model id if a request named one (see "Spotting unknown AI sites"). No text, addresses or bodies. Sent only as described there (to a paired Shield, or in a connected browser's shared upload), never the last-seen time | at most 200 sites; removed when broad mode is turned off or you turn capture off |
+| `chrome.storage.local` `ai_discovered_reported` | only in broad mode with a paired Shield: per site, the day of the newest sighting Shield confirmed it kept, so it goes at most once a day | only today's entries are kept; removed when broad mode is turned off or you turn capture off |
+| `chrome.storage.local` `ai_discovered_shield_off` | only in broad mode with a paired Shield that answered it does not keep these rows: until when none is sent to it (a time, no site names) | a day; removed when broad mode is turned off or you turn capture off |
+| `chrome.storage.local` `discovered_nudge_dismissed` | per site, the day you dismissed your administrator's notice on it | pruned to today's date on the next dismissal |
 | `chrome.storage.local` `discovery_status` | whether broad mode is on, whether it is waiting for the all-sites permission, and an error if setting it up failed (no site names) | overwritten each time it is checked |
 | the extension's IndexedDB `shield-site-grants` | the site addresses you pressed *Allow* for yourself (an admin-added site in the popup, Rekor anchoring on the Settings page), so that the all-sites permission never stands in for that click. Only the extension's own pages can read or write it, never a web page or a script in one | dropped as soon as that site's permission is removed; removed with the extension |
 | `chrome.storage.local` `extra_sites_status` | whether each admin-added site was set up, or why not (host names and a short reason, no content) | overwritten on each policy refresh |
 | `chrome.storage.local` `health_unmatched` | the time the canary last fired, per app | until that app's sends are recognised again, or you turn capture off |
-| `chrome.storage.local` `local_counts` | per app (Claude, ChatGPT, Gemini, Copilot) and per day: how many messages were checked, secrets stopped, personal details replaced and warnings shown, and how often each rule matched, by rule name. Numbers only: no message text, no replaced values, no addresses. Shown in the popup and on the activity page it opens (`dashboard.html`, "See all activity"), which reads only these counts and the activity log below. Never sent anywhere, except the daily counts described in "Daily counts from a browser connected on its own", when you connected this browser on its own and left sharing ticked | the last 30 days, older days dropped on each write; removed when you turn capture off. Not counted for an app Shield is set not to check |
+| `chrome.storage.local` `local_counts` | per app (Claude, ChatGPT, Gemini, Copilot) and per day: how many messages were checked, secrets stopped, personal details replaced and warnings shown, and how often each rule matched, by rule name. Numbers only: no message text, no replaced values, no addresses. Shown in the popup and on the activity page it opens (`dashboard.html`, "See all activity"), which reads only these counts, the activity log below, the spotted-sites list (`ai_discovered`, `discovery_status`) and, to say whether those sites are reported, whether a Shield is paired and this browser's Coriqo link and sharing choice (`pinned_shield`, `coriqo_browser_*`, the managed `coriqo_browser_sync`). Never sent anywhere, except the daily counts described in "Daily counts from a browser connected on its own", when you connected this browser on its own and left sharing ticked | the last 30 days, older days dropped on each write; removed when you turn capture off. Not counted for an app Shield is set not to check |
 | `chrome.storage.local` `local_log` | one entry per checked message, for the Timeline on the activity page: when, which app (Claude, ChatGPT, Gemini, Copilot), the message length in characters, what happened (checked, details replaced, warned, stopped) and the names of the rules that matched with their tier (secret or personal detail). No message text, no replaced values, no addresses. Never sent anywhere | the newest 200 entries from the last 30 days; removed when you turn capture off. Not kept for an app Shield is set not to check |
 | `chrome.storage.local` `last_capture` / `today` | one "last message noted" time per app, and today's message count | overwritten on each send; removed when you turn capture off |
 
-| `chrome.storage.local` `coriqo_browser_device` / `coriqo_browser_share` / `coriqo_browser_state` | only for a browser connected to Coriqo on its own: the Coriqo address, the device id Coriqo gave it, the workspace name and the public key; whether you share daily counts; and which counts Coriqo already acknowledged (the same numbers as `local_counts`), the batch waiting for an answer, and why sending stopped, if it did | until you connect again |
+| `chrome.storage.local` `coriqo_browser_device` / `coriqo_browser_share` / `coriqo_browser_state` | only for a browser connected to Coriqo on its own: the Coriqo address, the device id Coriqo gave it, the workspace name and the public key; whether you share daily counts; and which counts Coriqo already acknowledged (the same numbers as `local_counts`), the batch waiting for an answer, which spotted sites were sent today (host names, broad mode only), and why sending stopped, if it did | until you connect again |
 | `chrome.storage.local` `account_rows` | the latest account check result for each of Claude, ChatGPT, Gemini and Copilot, at most four rows: the app, the kind (`work`, `personal` or `unknown`), the plan class (`enterprise`, `team`, `free`, `paid` or `unknown`), whether the app matched your organisation, the check's name and whether that check has been confirmed against the live site. No email address, domain, organisation id or cookie | until you turn capture off, share again or link again; replaced by the next check |
 | `chrome.storage.local` `local_receipts` | the signed receipts described under "Receipts" below, at most 500 | until you turn capture off or link again |
 | `chrome.storage.local` `nudge_dismissed` | for each app, the day you dismissed the personal-account note | pruned to today's date on the next dismissal |
@@ -369,7 +402,8 @@ daily counts described below and, if you turned it on, the public timestamp desc
   browser before relying on it.
 - Optional access to all sites (`<all_urls>`): not granted at
   install, and never asked for unless your administrator turned broad mode on.
-  Chrome asks only when you press *Allow* on the Settings page. It is used only
+  Chrome asks only when you switch *Unknown AI sites* on in Settings, and
+  switching it off gives the access back. It is used only
   to run the two broad-mode scripts described in "Spotting unknown AI sites",
   and only while broad mode and capture are on; the full checks still run only
   on the sites listed above. You can take it back in Chrome's extension
@@ -425,7 +459,12 @@ how many messages were checked, how many secrets were stopped, how many personal
 details were replaced, and how often each rule matched, by rule name and its
 tier (for example `pii:emails`). It sends only what grew since the last send, so
 nothing counted before you connected (or while sharing was off) is sent. Each
-send is signed with the browser's key.
+send is signed with the browser's key. Only while your administrator's broad
+mode is on, a separate signed send carries the sites it spotted (`ai_discovered`:
+per site the host name, the signals, a confidence, when it was first seen and a
+short model id; each site at most once a day), so your organisation sees them
+as unregistered AI tools. If Coriqo refuses it, the extension waits a day
+before trying again; the daily counts are never affected.
 
 Never sent: message text, the values that were replaced, addresses or page
 URLs, warnings shown, or anything else. Coriqo refuses any other field.

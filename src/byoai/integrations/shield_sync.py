@@ -13,7 +13,8 @@ Levels (the ``sync`` key of the signed policy):
 ``daily``   per-day totals per app, aggregated here so the server never holds
             per-message rows
 ``events``  one row per message: app, model, time, length, verdict, rule ids;
-            one row per app seen that Shield can't read
+            one row per app seen that Shield can't read, and one per AI site
+            the browser extension's broad mode spotted (``source`` "browser")
 
 Sending these to Coriqo is not wired up yet; today the level is only
 disclosed to the person (see ``/api/policy`` -> ``sharing``).
@@ -147,8 +148,12 @@ def _model(item: dict) -> tuple[str | None, str | None]:
 
 def _sighting_event(item: dict, device_id: str, person_id: str | None) -> dict | None:
     """An app Shield saw on the network but cannot read (pinned or binary
-    traffic, Cursor and the like): its host and nothing else. No seal, since
-    nothing about the traffic was recorded beyond the sighting."""
+    traffic, Cursor and the like), or an AI site the browser extension's broad
+    mode spotted (``source`` "browser", from ``browser.ai.discovered`` rows):
+    its host and nothing else. No seal on the wire, as the ``app_seen`` schema
+    has it (a browser sighting is sealed locally all the same); the closed
+    event schema has no field for the signals or confidence, so they stay on
+    the device."""
     event_id, host = item.get("id"), item.get("host")
     occurred_at = _occurred_at(item)
     if not (isinstance(event_id, str) and _ID_RE.match(event_id)
@@ -157,7 +162,7 @@ def _sighting_event(item: dict, device_id: str, person_id: str | None) -> dict |
     app = item.get("app")
     return {
         "event_id": event_id, "occurred_at": occurred_at, "device_id": device_id,
-        "person_id": person_id, "source": "desktop",
+        "person_id": person_id, "source": "browser" if item.get("source") == "browser" else "desktop",
         "app": app if isinstance(app, str) and _NAME_RE.match(app) else host[:40].rstrip("."),
         "kind": "app_seen", "chars": None, "verdict": "observed", "flags": [],
         "redactions": 0, "tool": None, "seal": None,

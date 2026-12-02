@@ -48,7 +48,36 @@
     return out
   }
 
-  var api = { KEY: KEY, appOfHost: appOfHost, dayOf: dayOf, decide: decide, dismiss: dismiss }
+  // The admin's notice on a site broad mode spotted (discovery.js): shown only while broad mode is on, only on a host in
+  // the spotted list, only when a valid `nudge` is set (the managed one wins over the Shield policy's), and not again
+  // that local day once dismissed. Returns {host, text, url, target_app} or null. Never blocks; nothing is recorded.
+  var DISCOVERED_KEY = 'discovered_nudge_dismissed' // { host: 'YYYY-MM-DD' }
+  function decideDiscovered(o) {
+    try {
+      if (!o || o.consented !== true || typeof o.host !== 'string' || !o.host) return null
+      if (!o.status || o.status.mode !== 'broad') return null
+      var D = o.disc || (typeof module !== 'undefined' && module.exports ? require('./discovery.js') : root.SHIELD_DISCOVERY)
+      if (!D.cleanMap(o.discovered)[o.host]) return null
+      var W = o.work || (typeof module !== 'undefined' && module.exports ? require('./work-scope.js') : root.SHIELD_WORK_SCOPE)
+      var n = W.cleanNudge(o.managedNudge) || W.cleanNudge(o.policy && o.policy.nudge)
+      if (!n) return null
+      if (own(o.dismissed, o.host) && o.dismissed[o.host] === o.today) return null
+      return { host: o.host, text: n.message, url: n.url, target_app: n.target_app }
+    } catch (e) { return null }
+  }
+
+  // The map to store after dismissing the notice on `host`: today's entries only.
+  function dismissDiscovered(map, host, today) {
+    var out = {}
+    if (map && typeof map === 'object') {
+      Object.keys(map).forEach(function (h) { if (map[h] === today) out[h] = today })
+    }
+    if (typeof host === 'string' && host) out[host] = today
+    return out
+  }
+
+  var api = { KEY: KEY, DISCOVERED_KEY: DISCOVERED_KEY, appOfHost: appOfHost, dayOf: dayOf, decide: decide, dismiss: dismiss,
+    decideDiscovered: decideDiscovered, dismissDiscovered: dismissDiscovered }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.ShieldNudge = api
 })(typeof self !== 'undefined' ? self : globalThis)

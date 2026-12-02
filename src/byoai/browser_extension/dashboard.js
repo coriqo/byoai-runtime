@@ -1,9 +1,11 @@
 /**
  * The full-page activity view, opened from the popup, laid out like the local
- * Shield UI: Overview (counts), Timeline (the activity log) and Coriqo
- * (connect). It reads only what the extension keeps (shield-stats.js
- * `local_counts` and `local_log`: facts, never text) and the Coriqo sign-in
- * state, and redraws when they change, so an open tab stays current.
+ * Shield UI: Overview (counts, and the AI tools broad mode spotted), Timeline
+ * (the activity log) and Coriqo (connect). It reads only what the extension
+ * keeps (shield-stats.js `local_counts` and `local_log`: facts, never text;
+ * discovery.js `ai_discovered` and `discovery_status`: host names and times)
+ * and the Coriqo sign-in state, and redraws when they change, so an open tab
+ * stays current.
  */
 ;(function () {
   'use strict'
@@ -77,6 +79,28 @@
       return tr
     }))
     el('rules-empty').hidden = rules.length > 0
+  }
+
+  // The AI tools broad mode spotted (discovery.js), and whether they are reported. Text goes in with textContent only.
+  const DISC = globalThis.SHIELD_DISCOVERY
+  const dayTime = (ms) => new Date(ms).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+  async function renderSpotted() {
+    try {
+      const store = await chrome.storage.local.get([DISC.STORE_KEY, ...DISC.REPORT_KEYS])
+      let managedSync
+      try { managedSync = (await chrome.storage.managed.get('coriqo_browser_sync'))?.coriqo_browser_sync } catch { /* none */ }
+      const v = DISC.spottedView({ map: store[DISC.STORE_KEY], status: store[DISC.STATUS_KEY], route: DISC.reportRoute(store, managedSync) })
+      el('spotted-count').textContent = v.count ? `(${v.count})` : ''
+      el('spotted-table').hidden = !v.rows.length
+      el('spotted-rows').replaceChildren(...v.rows.map((r) => {
+        const tr = document.createElement('tr')
+        const site = cell(r.host)
+        if (v.reported) site.append(' ', tag('reported to your organisation', 'warned'))
+        tr.append(site, cell(dayTime(r.first_seen)), cell(dayTime(r.last_seen)), cell(r.signals), cell(r.model || '—'))
+        return tr
+      }))
+      el('spotted-note').textContent = v.note
+    } catch { /* the page works without it */ }
   }
 
   const OUTCOME = { stopped: 'Stopped', replaced: 'Details replaced', warned: 'Warned', checked: '' }
@@ -187,6 +211,7 @@
     const store = await chrome.storage.local.get([S.KEY, S.LOG_KEY, 'consent']).catch(() => ({}))
     render(store[S.KEY], store.consent?.version === globalThis.SHIELD_CONSENT_VERSION)
     renderTimeline(store[S.LOG_KEY])
+  renderSpotted()
   }
 
   function showTab(name) {
@@ -233,6 +258,7 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return
     if (S.KEY in changes || S.LOG_KEY in changes || 'consent' in changes) load()
+    else if (DISC.STORE_KEY in changes || DISC.REPORT_KEYS.some((k) => k in changes)) renderSpotted()
     if ('coriqo_session' in changes || 'coriqo_link' in changes) renderCoriqo()
   })
   if (location.hash === '#timeline' || location.hash === '#coriqo') showTab(location.hash.slice(1))

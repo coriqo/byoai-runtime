@@ -23,6 +23,8 @@ const RECEIPTS = req(path.join(EXT, 'shield-receipts.js'))
 const REKOR = req(path.join(EXT, 'rekor-anchor.js'))
 const ACCOUNT_STORE = req(path.join(EXT, 'shield-account-store.js'))
 const VECTOR = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', 'browser_sync_vector.json'), 'utf8'))
+const DISC_VECTOR = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', 'browser_sync_ai_discovered.json'), 'utf8'))
+const DISC = req(path.join(EXT, 'discovery.js'))
 const subtle = webcrypto.subtle
 const enc = (s) => new TextEncoder().encode(s)
 
@@ -43,6 +45,10 @@ describe('signing vector shared with the Python shipper', () => {
     expect(S.canonicalJson(VECTOR.events_body)).toBe(VECTOR.events_canonical)
     expect(S.canonicalJson(VECTOR.policy_body)).toBe(VECTOR.policy_canonical)
   })
+  it('the ai_discovered field (fractions in confidence) matches byoai.recorder.canonical byte for byte', () => {
+    expect(S.canonicalJson(DISC_VECTOR.body)).toBe(DISC_VECTOR.canonical)
+    expect(S.canonicalJson({ a: 1.5, b: -0, c: 0.1 })).toBe('{"a":1.5,"b":0,"c":0.1}')
+  })
   it('signatures over them match DeviceKey.sign byte for byte', async () => {
     const sign = signWith(await vectorKey())
     expect(await sign(enc(VECTOR.events_canonical))).toBe(VECTOR.events_signature)
@@ -55,8 +61,10 @@ describe('signing vector shared with the Python shipper', () => {
     expect(await signWith(await vectorKey())(msg)).toBe(p.signature)
   })
   it('refuses what canonical JSON cannot promise, and a malformed proof input', () => {
-    expect(() => S.canonicalJson({ a: 1.5 })).toThrow()
     expect(() => S.canonicalJson({ a: NaN })).toThrow()
+    expect(() => S.canonicalJson({ a: Infinity })).toThrow()
+    expect(() => S.canonicalJson({ a: 2 ** 60 })).toThrow()
+    expect(() => S.canonicalJson({ a: undefined, b: [undefined] })).toThrow()
     expect(() => S.proofMessage('x\ny', 'acme', VECTOR.public_key_hex)).toThrow('bad_nonce')
     expect(() => S.proofMessage(VECTOR.proof.nonce, 'acme\nother', VECTOR.public_key_hex)).toThrow('bad_tenant')
     expect(() => S.proofMessage(VECTOR.proof.nonce, 'acme', 'AB'.repeat(32))).toThrow('bad_key')
@@ -195,12 +203,12 @@ function coriqo(answers) {
 const DEVICE = { base: 'https://app.coriqo.io', device_id: 'dev-123' }
 const LOCAL = counts({ '2026-11-28': { claude: app({ checked: 2, rules: { emails: 1 } }) } })
 
-async function round(answers, state = {}, local = LOCAL) {
+async function round(answers, state = {}, local = LOCAL, extra = {}) {
   const c = coriqo(answers)
   const sign = signWith(await vectorKey())
   const saved = []
   const r = await S.uploadOnce({ fetchImpl: c.fetchImpl, sign, subtle, device: DEVICE, state, localCounts: local, tiers: TIERS,
-    now: Date.now(), save: async (s) => { saved.push(JSON.parse(JSON.stringify(s))) } })
+    now: Date.now(), save: async (s) => { saved.push(JSON.parse(JSON.stringify(s))) }, ...extra })
   return { ...r, calls: c.calls, saved }
 }
 
@@ -264,23 +272,111 @@ describe('uploader', () => {
   })
 })
 
+describe('spotted AI sites: their own upload (discoveredOnce)', () => {
+  const rows = DISC_VECTOR.body.ai_discovered
+  const READY = { policy_at: 1 }
+  async function disc(answers, state = READY, o = {}) {
+    const c = coriqo(answers)
+    const r = await S.discoveredOnce({ fetchImpl: c.fetchImpl, sign: signWith(await vectorKey()), subtle, device: DEVICE, state,
+      discovered: rows, localDay: () => '2026-12-01', now: Date.now(), ...o })
+    return { ...r, calls: c.calls }
+  }
+  it('a signed upload of only ai_discovered in the BatchIn envelope, once per host per local day', async () => {
+    const r = await disc([{ status: 200, body: { accepted: 1 } }])
+    expect(r.outcome).toBe('ok')
+    const ev = r.calls[0]
+    expect(ev.url).toBe('https://app.coriqo.io/v1/shield/events')
+    expect(ev.init.body).toBe(S.canonicalJson(ev.body))
+    expect(ev.init.headers['x-coriqo-signature']).toMatch(/^ed25519:/)
+    expect(Object.keys(ev.body).sort()).toEqual(['ai_discovered', 'batch_id', 'daily', 'device_id', 'level', 'sent_at'])
+    expect(ev.body.daily).toEqual([])
+    expect(ev.body.ai_discovered).toEqual(rows)
+    expect(JSON.stringify(ev.body)).not.toContain('last_seen')
+    expect((await disc([], r.state)).calls).toEqual([]) // nothing new today
+    const next = await disc([{ status: 200, body: {} }], r.state, { localDay: () => '2026-12-02' })
+    expect(next.calls[0].body.ai_discovered).toHaveLength(3)
+  })
+  it('a 422 or any 4xx holds it for a day; offline or 5xx changes nothing', async () => {
+    for (const status of [422, 400, 409, 403]) {
+      const r = await disc([{ status, body: { error: 'schema' } }])
+      expect(r.outcome).toBe('held')
+      expect(r.state.discovered_hold_until).toBeGreaterThan(Date.now())
+      expect(r.state.discovered_sent).toBeUndefined()
+      expect((await disc([], r.state)).calls).toEqual([])
+    }
+    for (const a of [{ status: 503, body: null }, { throws: true }]) {
+      const r = await disc([a])
+      expect(r.outcome).toBe('retry')
+      expect(r.state.discovered_inflight.rows).toEqual(rows) // kept for an unchanged resend
+      expect(r.state.discovered_sent).toBeUndefined()
+    }
+  })
+  it('a batch without an answer is resent unchanged (same rows, same batch_id); new hosts wait for the next batch', async () => {
+    const first = await disc([{ throws: true }], READY, { discovered: rows.slice(0, 2) })
+    expect(first.outcome).toBe('retry')
+    expect(first.state.discovered_inflight.rows).toEqual(rows.slice(0, 2))
+    // a third host is spotted meanwhile
+    const again = await disc([{ status: 200, body: {} }], first.state, { discovered: rows })
+    const [a, b] = [first.calls[0].body, again.calls[0].body]
+    expect(b.batch_id).toBe(a.batch_id)
+    expect(S.canonicalJson(b.ai_discovered)).toBe(S.canonicalJson(a.ai_discovered))
+    expect(S.canonicalJson({ ...b, sent_at: 0 })).toBe(S.canonicalJson({ ...a, sent_at: 0 })) // only sent_at is fresh
+    expect(again.state.discovered_inflight).toBeNull()
+    expect(Object.keys(again.state.discovered_sent).sort()).toEqual(rows.slice(0, 2).map((r) => r.domain).sort())
+    const next = await disc([{ status: 200, body: {} }], again.state, { discovered: rows })
+    expect(next.calls[0].body.ai_discovered).toEqual([rows[2]])
+    expect(next.calls[0].body.batch_id).not.toBe(a.batch_id)
+  })
+  it('a 2xx whose ai_discovered part was refused holds it too', async () => {
+    const r = await disc([{ status: 200, body: { ai_discovered: { status: 'rejected' } } }])
+    expect(r.state.discovered_hold_until).toBeGreaterThan(Date.now())
+    expect(r.state.discovered_sent).toBeUndefined()
+  })
+  it('nothing before the policy round, once stopped, or with nothing to send', async () => {
+    expect((await disc([], {})).calls).toEqual([])
+    expect((await disc([], { ...READY, stopped: 'admin_off' })).calls).toEqual([])
+    expect((await disc([], READY, { discovered: [] })).calls).toEqual([])
+  })
+  it('the counts upload is byte-for-byte as before: it never carries ai_discovered, whatever happens to it', async () => {
+    const held = await disc([{ status: 422, body: {} }])
+    const r = await round([{ status: 200, body: {} }], held.state)
+    expect(r.calls).toHaveLength(1)
+    expect('ai_discovered' in r.calls[0].body).toBe(false)
+    expect(r.state.discovered_hold_until).toBe(held.state.discovered_hold_until)
+    // and a refused counts batch leaves the spotted sites' state alone
+    const bad = await round([{ status: 200, body: {} }, { status: 422, body: {} }], { discovered_sent: { a: '2026-12-01' } })
+    expect(bad.state.discovered_sent).toEqual({ a: '2026-12-01' })
+    expect(bad.state.discovered_hold_until).toBeUndefined()
+  })
+  it('discovery.js wireRows: contract fields only, never last_seen; a model with "/" is left out', () => {
+    const map = DISC.cleanMap({
+      'a.example.com': { domain: 'a.example.com', signal: ['request_shape'], first_seen: 1, last_seen: 5, model: 'meta/llama' },
+      localhost: { domain: 'localhost', signal: ['request_shape'], first_seen: 1, last_seen: 9 },
+    })
+    expect(DISC.wireRows(map)).toEqual([{ v: 1, domain: 'a.example.com', signal: ['request_shape'], confidence: 0.9, first_seen: 1 }])
+  })
+})
+
 // The service worker's uploader, with a stubbed chrome: it never uploads with a Shield app around.
 function extract(src, name) {
   const s = src.indexOf(`async function ${name}`)
   if (s < 0) throw new Error(name)
   return src.slice(s, src.indexOf('\n}\n', s) + 2)
 }
-async function tick({ pinned, shieldUp = false, share, managed, consent = true, device = DEVICE, state = {} }) {
+async function tick({ pinned, shieldUp = false, share, managed, consent = true, device = DEVICE, state = {}, mode = 'proxy', discovered }) {
   const bgSrc = read('background.js')
   const consts = bgSrc.slice(bgSrc.indexOf('const BROWSER_DEVICE_KEY'), bgSrc.indexOf('async function managedBrowserSync'))
   const code = consts + ['managedBrowserSync', 'shieldAnswers', 'desktopShieldPresent', 'browserSyncTick'].map((n) => extract(bgSrc, n)).join('\n')
     + `\nconst RECEIPT_KEY = ${/const RECEIPT_KEY = ('[^']+')/.exec(bgSrc)[1]}`
     + '\nlet browserSyncBusy = false\nreturn browserSyncTick'
-  const store = { coriqo_browser_device: device, coriqo_browser_share: share, coriqo_browser_state: state, local_counts: LOCAL, pinned_shield: pinned }
+  const store = { coriqo_browser_device: device, coriqo_browser_share: share, coriqo_browser_state: state, local_counts: LOCAL, pinned_shield: pinned,
+    ai_discovered: discovered }
   const coriqoCalls = []
+  const bodies = []
   const fetchImpl = async (url, init) => {
     if (String(url).startsWith('http://127.0.0.1')) { if (shieldUp) return { status: 200, ok: true }; throw new TypeError('refused') }
     coriqoCalls.push(url)
+    bodies.push(JSON.parse(init.body))
     return { status: 200, ok: true, json: async () => ({}) }
   }
   const chrome = { storage: {
@@ -289,11 +385,11 @@ async function tick({ pinned, shieldUp = false, share, managed, consent = true, 
   } }
   const key = await vectorKey()
   const g = { BrowserSync: S, BrowserKey: { sign: signWith(key) }, ShieldReceipts: RECEIPTS, ShieldAccountStore: ACCOUNT_STORE, RekorAnchor: REKOR }
-  const fn = new Function('chrome', 'fetch', 'globalThis', 'crypto', 'restore', 'consentOn', 'STATS', 'PIN_KEY', 'getEndpoint', 'RULE_TIERS', code)(
+  const fn = new Function('chrome', 'fetch', 'globalThis', 'crypto', 'restore', 'consentOn', 'STATS', 'PIN_KEY', 'getEndpoint', 'RULE_TIERS', 'DISC', 'discoveryMode', code)(
     chrome, fetchImpl, g, webcrypto, async () => {}, consent, { KEY: 'local_counts' }, 'pinned_shield',
-    async () => 'http://127.0.0.1:17831/api/browser', TIERS)
+    async () => 'http://127.0.0.1:17831/api/browser', TIERS, DISC, async () => mode)
   const outcome = await fn({ force: true })
-  return { outcome, coriqoCalls, store }
+  return { outcome, coriqoCalls, store, bodies }
 }
 
 describe('service worker uploader gating', () => {
@@ -310,6 +406,17 @@ describe('service worker uploader gating', () => {
     expect((await tick({ share: { on: false } })).coriqoCalls).toEqual([])
     expect((await tick({ managed: 'off', share: { on: true } })).coriqoCalls).toEqual([])
     expect((await tick({ consent: false })).coriqoCalls).toEqual([])
+  })
+  it('spotted sites go only with broad mode on and sharing on', async () => {
+    const discovered = { 'www.genspark.ai': { domain: 'www.genspark.ai', signal: ['request_shape'], first_seen: 7, last_seen: 9, model: 'gpt-4o' } }
+    const on = await tick({ mode: 'broad', discovered })
+    expect(on.bodies).toHaveLength(3) // policy, counts, then the spotted sites on their own
+    expect('ai_discovered' in on.bodies[1]).toBe(false)
+    expect(on.bodies[2].ai_discovered).toEqual([{ v: 1, domain: 'www.genspark.ai', signal: ['request_shape'], confidence: 0.9, first_seen: 7, model: 'gpt-4o' }])
+    expect(JSON.stringify(on.bodies[2])).not.toContain('last_seen')
+    expect(Object.keys(on.store.coriqo_browser_state.discovered_sent)).toEqual(['www.genspark.ai'])
+    expect((await tick({ mode: 'proxy', discovered })).bodies).toHaveLength(2)
+    expect((await tick({ mode: 'broad', discovered, share: { on: false } })).coriqoCalls).toEqual([])
   })
   it('"daily" from the admin uploads even if the person had unticked it', async () => {
     expect((await tick({ managed: 'daily', share: { on: false } })).outcome).toBe('ok')

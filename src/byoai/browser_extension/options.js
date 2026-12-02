@@ -56,8 +56,9 @@ async function renderRekor() {
 }
 
 /*
- * Broad mode (discovery.js): shown only when an administrator set discovery_mode to "broad". The permission for
- * every site is asked only from the Allow click; the list is what this browser spotted, kept on this computer.
+ * Broad mode (discovery.js): shown only when an administrator set discovery_mode to "broad". The switch is the
+ * person's own: on asks Chrome for every site (only from the click), off gives that access back. The list of spotted
+ * sites is on the activity page (dashboard.html), not here.
  */
 async function renderDiscovery() {
   const r = await withTimeout(send({ type: 'agent.discoveryStatus' }), 5000).catch(() => null)
@@ -67,25 +68,18 @@ async function renderDiscovery() {
   el('discovery-leftover').hidden = broad || !(status && status.holds_permission)
   el('discovery-section').hidden = !broad
   if (!broad) return
-  el('discovery-ask').hidden = !status.needs_permission
+  el('discovery-on').checked = status.holds_permission === true
   const msg = el('discovery-msg')
   msg.className = status.error ? 'msg bad' : 'msg'
-  msg.textContent = status.error ? status.error
-    : status.needs_permission ? 'Chrome will ask to let Shield read and change data on all sites. Shield uses it only to spot AI tools by the shape of their requests.'
-      : status.on ? '' : 'Turn capture on to start.'
-  const rows = Object.values(r.discovered || {}).sort((a, b) => b.last_seen - a.last_seen)
-  const list = el('discovery-list')
-  list.replaceChildren()
-  el('discovery-empty').hidden = !status.on || rows.length > 0
-  const words = { request_shape: 'request', stream_shape: 'reply stream' }
-  for (const d of rows) {
-    const row = Object.assign(document.createElement('div'), { className: 'row' })
-    const label = Object.assign(document.createElement('span'), { className: 'label', textContent: d.domain })
-    const value = Object.assign(document.createElement('span'), { className: 'value' })
-    value.textContent = `first seen ${new Date(d.first_seen).toLocaleDateString()} · ${d.signal.map((s) => words[s] || s).join(' + ')}${d.model ? ` · ${d.model}` : ''}`
-    row.append(label, value)
-    list.append(row)
-  }
+  msg.textContent = discoveryLine(status)
+}
+
+/** The one-line status under the switch: on, waiting for permission, or off. */
+function discoveryLine(status) {
+  if (status.error) return status.error
+  if (status.on) return 'On: Shield is spotting AI tools by the shape of their traffic.'
+  if (status.needs_permission || !status.holds_permission) return 'Waiting for permission: switch on to let Shield look at every site.'
+  return 'Off: turn capture on to start.'
 }
 
 /* Save this browser's receipts as the file `coriqo-verify receipts` reads: no download permission, just a link. */
@@ -117,10 +111,18 @@ document.addEventListener('DOMContentLoaded', () => {
     try { await chrome.permissions.remove({ origins: [globalThis.SHIELD_DISCOVERY.ALL_URLS] }) } catch { /* kept */ }
     renderDiscovery()
   })
-  el('discovery-allow').addEventListener('click', async () => {
-    // From this click only (Chrome needs a user gesture); the worker sets up on permissions.onAdded too.
-    try { await chrome.permissions.request({ origins: [globalThis.SHIELD_DISCOVERY.ALL_URLS] }) } catch { /* refused */ }
+  el('discovery-on').addEventListener('change', async () => {
+    const all = globalThis.SHIELD_DISCOVERY.ALL_URLS
+    // From this click only (Chrome needs a user gesture); the worker sets up again on permissions.onAdded / onRemoved.
+    try {
+      if (el('discovery-on').checked) await chrome.permissions.request({ origins: [all] })
+      else await chrome.permissions.remove({ origins: [all] })
+    } catch { /* refused: the switch shows the real state below */ }
     renderDiscovery()
+  })
+  el('discovery-open').addEventListener('click', (ev) => {
+    ev.preventDefault()
+    chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') })
   })
   el('rekor-on').addEventListener('change', async () => {
     const want = el('rekor-on').checked

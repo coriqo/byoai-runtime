@@ -153,7 +153,8 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
     await chrome.storage.local.set({
       [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites, site_profiles,
         work_domains: WORK.cleanDomains(p?.work_domains), work_tenant_ids: WORK.cleanTenantIds(p?.work_tenant_ids),
-        discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account), at: Date.now() },
+        discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account),
+        nudge: WORK.cleanNudge(p?.nudge), at: Date.now() },
     })
     syncExtraSites(extra_sites)
     const dm = WORK.cleanDiscoveryMode(p?.discovery_mode)
@@ -255,7 +256,7 @@ async function doSyncDiscovery() {
       try { granted = !!(await chrome.permissions.contains({ origins: [DISC.ALL_URLS] })) } catch (e) { status.error = String(e?.message || e) }
       status.needs_permission = !granted
     }
-    if (!want) await chrome.storage.local.remove(DISC.STORE_KEY) // kept only while broad mode is on
+    if (!want) await chrome.storage.local.remove([DISC.STORE_KEY, DISC.REPORTED_KEY, DISC.SHIELD_OFF_KEY]) // kept only while broad mode is on
     // Not removed here: Chrome could take per-site grants with it. Settings
     // offers "Remove access" while it is held and broad mode is off.
     try { status.holds_permission = (await chrome.permissions.getAll())?.origins?.includes(DISC.ALL_URLS) === true } catch { /* unknown */ }
@@ -280,17 +281,19 @@ async function doSyncDiscovery() {
 /*
  * One sighting from discover-relay.js. The site is the tab's, never anything
  * in the message; the message only says which signal and, if the request named
- * one, a short model id. Kept on this device only (not sent to Shield or Coriqo).
+ * one, a short model id. Kept on this device; with a paired Shield, one
+ * `browser.ai.discovered` row per host per local day is queued to it
+ * (reportDiscovered), and the tab's badge gets the amber dot.
  */
 function sameHost(a, b) {
   try { return new URL(a).hostname === new URL(b).hostname } catch { return false }
 }
 let discoveredChain = Promise.resolve()
-function noteDiscovered(tabUrl, msg) {
-  const job = () => recordDiscovered(tabUrl, msg)
+function noteDiscovered(tabUrl, msg, tabId) {
+  const job = () => recordDiscovered(tabUrl, msg, tabId)
   return (discoveredChain = discoveredChain.then(job, job))
 }
-async function recordDiscovered(tabUrl, msg) {
+async function recordDiscovered(tabUrl, msg, tabId) {
   try {
     await restore()
     if (!consentOn) return
@@ -304,8 +307,104 @@ async function recordDiscovered(tabUrl, msg) {
       globalThis.__shieldAiShapes.toDiscovered)
     if (!next || !consentOn) return // withdrawn while reading: write nothing back
     await chrome.storage.local.set({ [DISC.STORE_KEY]: next })
+    await reportDiscovered(next[host])
+    if (tabId != null) await badgeDiscovered(tabId, tabUrl)
   } catch { /* a lost sighting is seen again on the next visit */ }
 }
+
+/*
+ * A spotted site, to the paired Shield: the contract row (host, signals,
+ * confidence, first seen, model id; never last_seen, text or a URL), queued
+ * like any other row. Only with a paired Shield (a pinned key). A host counts
+ * as reported for the day only once Shield accepted a batch holding its row
+ * (noteDiscoveredSent); until then a row already waiting in the queue is not
+ * queued twice, and a row that was lost (trimmed, or the send failed for good)
+ * is queued again on the next sighting. Runs inside the discovered chain.
+ */
+async function reportDiscovered(entry) {
+  const row = DISC.wireRow(entry)
+  if (!row || !consentOn) return
+  const kept = await chrome.storage.local.get([PIN_KEY, DISC.REPORTED_KEY])
+  if (!kept[PIN_KEY]) return
+  const day = DISC.localDay(Date.now())
+  if (!DISC.shouldReport(kept[DISC.REPORTED_KEY], row.domain, day)) return
+  // Shield said it does not keep these (its own policy is not broad): none are sent to it for a day.
+  const off = (await chrome.storage.local.get(DISC.SHIELD_OFF_KEY))[DISC.SHIELD_OFF_KEY]
+  if (Number.isFinite(off?.until) && off.until > Date.now()) return
+  await restore()
+  // Waiting in the queue, or in the batch being sent right now, for the same day: not queued twice.
+  const pending = (r) => r.kind === 'browser.ai.discovered' && r.domain === row.domain && r[SPOTTED_DAY] === day
+  if (!consentOn || queue.some(pending) || inflightRows().some(pending)) return
+  // The local day it was spotted stays on the queued row (never sent: flush strips it, wireOf), so a row delivered after
+  // midnight marks the day it belongs to.
+  queue.push({ kind: 'browser.ai.discovered', ...row, sent_at: new Date().toISOString(), row_id: crypto.randomUUID(), [SPOTTED_DAY]: day })
+  trimQueue()
+  persist()
+  scheduleFlush()
+}
+
+/*
+ * The amber dot on the toolbar badge for a tab on a spotted site (discovery.js
+ * badgeFor). Per tab, so it never replaces the badge on other tabs; Chrome
+ * clears a tab's own badge when it navigates. Every warning badge ("!" and the
+ * offline "-") wins: no dot while one shows, warnBadge puts the warning on the
+ * dotted tabs too, and the dots come back only once the badge is calm again.
+ */
+const amberTabs = new Set()
+// The global warning badge in force ({text, color, title}), or null while the badge is calm.
+let badgeWarning = null
+function warnBadge(w) {
+  badgeWarning = w
+  chrome.action.setBadgeText({ text: w.text })
+  chrome.action.setBadgeBackgroundColor({ color: w.color })
+  chrome.action.setTitle({ title: w.title })
+  // A tab's own badge would hide the warning there: the amber dots give way to it.
+  for (const tabId of amberTabs) {
+    chrome.action.setBadgeText({ tabId, text: w.text })
+    chrome.action.setBadgeBackgroundColor({ tabId, color: w.color })
+    chrome.action.setTitle?.({ tabId, title: w.title })
+  }
+}
+// The badge is calm again: the spotted-site tabs get their dot back.
+function calmBadge() {
+  if (!badgeWarning) return
+  badgeWarning = null
+  refreshAmberTabs()
+}
+async function badgeDiscovered(tabId, url) {
+  if (!Number.isInteger(tabId) || tabId < 0) return
+  try {
+    await restore()
+    const host = DISC.hostOfTabUrl(url)
+    const got = await chrome.storage.local.get([DISC.STORE_KEY, DISC.STATUS_KEY])
+    const b = consentOn ? DISC.badgeFor({ host, map: got[DISC.STORE_KEY], status: got[DISC.STATUS_KEY], warning: rolledBack || !!badgeWarning }) : null
+    if (b) {
+      amberTabs.add(tabId)
+      chrome.action.setBadgeText({ tabId, text: b.text })
+      chrome.action.setBadgeBackgroundColor({ tabId, color: b.color })
+      chrome.action.setTitle?.({ tabId, title: b.title })
+    } else if (!(rolledBack || badgeWarning) && amberTabs.delete(tabId)) {
+      // No longer a spotted site (the list was cleared): back to the badge every tab shows.
+      chrome.action.setBadgeText({ tabId, text: null })
+      chrome.action.setTitle?.({ tabId, title: null })
+    }
+  } catch { /* the badge is a hint, not a dependency */ }
+}
+async function refreshAmberTabs() {
+  for (const tabId of [...amberTabs]) {
+    try {
+      const tab = await chrome.tabs.get(tabId)
+      await badgeDiscovered(tabId, tab?.url)
+    } catch { amberTabs.delete(tabId) } // closed
+  }
+}
+chrome.tabs?.onActivated?.addListener?.(({ tabId }) => {
+  chrome.tabs.get?.(tabId).then((tab) => badgeDiscovered(tabId, tab?.url), () => {})
+})
+chrome.tabs?.onUpdated?.addListener?.((tabId, info, tab) => {
+  if (info?.url || info?.status === 'complete') badgeDiscovered(tabId, tab?.url || info?.url)
+})
+chrome.tabs?.onRemoved?.addListener?.((tabId) => { amberTabs.delete(tabId) })
 
 // A content script shares the extension's id but runs for a web page and reports
 // that page's URL; only our own pages (the popup) report an extension URL.
@@ -417,11 +516,50 @@ async function caughtToday() {
 const PAUSE_KEY = 'paused_apps'
 // Over the cap, the oldest rows go first, but a pause row is kept: an unchecked hour must not
 // vanish from the record because chat rows piled up while Shield was away.
+// A spotted-site row goes FIRST, before any audit row: that is safe because a host is marked reported only after
+// Shield accepted its row (noteDiscoveredSent), so a dropped row is queued again on the host's next sighting.
 function trimQueue() {
   while (queue.length > MAX_QUEUED) {
-    const i = queue.findIndex((r) => r.kind !== 'browser.health.paused')
+    let i = queue.findIndex((r) => r.kind === 'browser.ai.discovered')
+    if (i < 0) i = queue.findIndex((r) => r.kind !== 'browser.health.paused')
     queue.splice(i < 0 ? 0 : i, 1)
   }
+}
+
+// Shield accepted a batch. A spotted-site row counts as reported only when Shield's reply names its row_id in
+// `discovered_kept` (it is in the record); its host is then marked for the local day that row was spotted
+// (`spotted_day`), never the current day. A reply without that list (an older Shield, which drops the kind) or one
+// saying it skipped them (`skipped: {"browser.ai.discovered": n}`: its own policy is not broad) marks nothing and
+// pauses these rows to Shield for a day (`ai_discovered_shield_off`), so there is no resend loop and nothing claims
+// they were reported. A row not named stays unreported, and its host is queued again on its next sighting.
+async function noteDiscoveredSent(batch, reply) {
+  const rows = batch.filter((r) => r.kind === 'browser.ai.discovered' && typeof r.domain === 'string')
+  if (!rows.length) return
+  const skipped = reply && reply.skipped && reply.skipped['browser.ai.discovered']
+  const kept = reply && Array.isArray(reply.discovered_kept) ? reply.discovered_kept : null
+  if (!kept || (Number.isInteger(skipped) && skipped > 0)) {
+    try { if (consentOn) await chrome.storage.local.set({ [DISC.SHIELD_OFF_KEY]: { until: Date.now() + 24 * 60 * 60 * 1000 } }) } catch { /* asked again next sighting */ }
+    return
+  }
+  const confirmed = rows.filter((r) => typeof r.row_id === 'string' && kept.includes(r.row_id))
+  if (!confirmed.length) return
+  try {
+    const today = DISC.localDay(Date.now())
+    let reported = (await chrome.storage.local.get(DISC.REPORTED_KEY))[DISC.REPORTED_KEY]
+    for (const r of confirmed) {
+      const day = typeof r[SPOTTED_DAY] === 'string' ? r[SPOTTED_DAY] : DISC.localDay(Date.parse(r.sent_at) || Date.now())
+      reported = DISC.markReported(reported, r.domain, day, today)
+    }
+    if (consentOn) await chrome.storage.local.set({ [DISC.REPORTED_KEY]: reported })
+  } catch { /* sent again on a later sighting, which Shield seals as one more row */ }
+}
+
+// The local day a spotted-site row was queued for; kept on the queued row only, never sent.
+const SPOTTED_DAY = 'spotted_day'
+const wireOf = (r) => {
+  if (!r || r.kind !== 'browser.ai.discovered' || !(SPOTTED_DAY in r)) return r
+  const { [SPOTTED_DAY]: _day, ...rest } = r
+  return rest
 }
 const PAUSE_MAX_MIN = 60
 async function pauseAllowed() {
@@ -456,9 +594,7 @@ const WORKING_TITLE = 'Shield on this page: personal details are replaced before
 
 function setOffline() {
   badgeGen++
-  chrome.action.setBadgeText({ text: OFFLINE_BADGE })
-  chrome.action.setBadgeBackgroundColor({ color: '#dc2626' })
-  chrome.action.setTitle({ title: 'Shield is offline on this Mac — start it with byoai-shield. Rows are being dropped after 50 queued.' })
+  warnBadge({ text: OFFLINE_BADGE, color: '#dc2626', title: 'Shield is offline on this Mac — start it with byoai-shield. Rows are being dropped after 50 queued.' })
 }
 
 function setRefused(why) {
@@ -468,9 +604,7 @@ function setRefused(why) {
     : why === 'old'
       ? 'Shield is too old to prove it is yours. Update it (pip install -U byoai) and restart it.'
       : "The server on Shield's address isn't your Shield. Nothing is being sent. Open this popup."
-  chrome.action.setBadgeText({ text: '!' })
-  chrome.action.setBadgeBackgroundColor({ color: '#b42318' })
-  chrome.action.setTitle({ title: text })
+  warnBadge({ text: '!', color: '#b42318', title: text })
 }
 
 // True while a shorter record is unacknowledged; kept in step with storage so
@@ -479,8 +613,9 @@ let rolledBack = false
 
 function setWorking() {
   badgeGen++
+  if (consentOn && rolledBack) { setRefused('shorter'); return }
+  calmBadge()
   if (!consentOn) { chrome.action.setBadgeText({ text: '' }); return }
-  if (rolledBack) { setRefused('shorter'); return }
   chrome.action.setBadgeText({ text: WATCHED_BADGE })
   chrome.action.setBadgeBackgroundColor({ color: '#16a34a' })
   chrome.action.setTitle({ title: WORKING_TITLE })
@@ -574,6 +709,9 @@ restore()
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'managed' && 'discovery_mode' in changes) syncDiscovery()
   if (area !== 'local') return
+  // The sending tab's dot is set with each sighting; all dotted tabs are looked at again only when broad mode's
+  // status changes or the list is cleared.
+  if (DISC.STATUS_KEY in changes || (DISC.STORE_KEY in changes && !changes[DISC.STORE_KEY].newValue)) refreshAmberTabs()
   if (CONSENT_KEY in changes) {
     consentOn = isGranted(changes[CONSENT_KEY].newValue)
     if (!consentOn) chrome.action.setBadgeText({ text: '' })
@@ -725,7 +863,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           // Their Rekor anchors go with them: they name seqs of the chain that was just removed.
           globalThis.RekorAnchor?.ANCHORS_KEY, globalThis.RekorAnchor?.STATE_KEY,
           // Sites broad mode spotted: kept only while capture (and broad mode) is on.
-          DISC.STORE_KEY].filter(Boolean))
+          DISC.STORE_KEY, DISC.REPORTED_KEY, DISC.SHIELD_OFF_KEY].filter(Boolean))
           .then(async () => {
             // A batch already built for upload holds receipts too; drop it, and what was learned about the last upload.
             const st = (await chrome.storage.local.get(BROWSER_STATE_KEY))[BROWSER_STATE_KEY]
@@ -754,7 +892,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     // sender.url is the document that sent it; the tab may already have moved
     // on, so both must name the same host or the sighting is dropped.
     if (sender.id === chrome.runtime.id && sender.tab && sender.frameId === 0 &&
-        typeof sender.url === 'string' && sameHost(sender.url, sender.tab.url)) noteDiscovered(sender.url, msg)
+        typeof sender.url === 'string' && sameHost(sender.url, sender.tab.url)) noteDiscovered(sender.url, msg, sender.tab.id)
     return false
   } else if (msg?.type === 'agent.discoveryStatus') {
     // The Settings page: set up again (it may have just got the permission), then report.
@@ -964,6 +1102,10 @@ async function hashesSettled() {
     new Promise((resolve) => setTimeout(resolve, HASH_WAIT_MS))])
 }
 
+// Batches flush() is sending: each stays here until it is put back in the queue, or until Shield accepted it
+// and its spotted hosts were marked reported, so a sighting in between never queues a host's row twice.
+const inflightBatches = new Set()
+const inflightRows = () => [...inflightBatches].flat()
 async function flush() {
   timer = null
   await restore()
@@ -973,27 +1115,27 @@ async function flush() {
   queue = []
   persist()
   if (!batch.length) { return }
+  inflightBatches.add(batch)
+  let endpoint
+  let res
   try {
-    const endpoint = await getEndpoint()
+    endpoint = await getEndpoint()
     const check = await checkServer(endpoint)
     if (check.state !== 'ok' && check.state !== 'paired') throw new Error(check.state)
-    const res = await fetch(endpoint, {
+    res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ rows: batch }),
+      body: JSON.stringify({ rows: batch.map(wireOf) }),
     })
     if (!res.ok) throw new Error(String(res.status))
-    if (Date.now() - policyAskedAt > 60_000) refreshPolicy(endpoint, { verified: true })
-    const reply = await res.json().catch(() => null)
-    if (await noteWitness(reply?.sealed_total)) setRefused('shorter')
-    else setWorking() // synced: green check
-    chrome.alarms?.clear('shield-retry')
   } catch (err) {
     // Server not up yet: put the rows back, retry later — inside the same
     // cap, so an off-again server days out still means dropped rows, not
     // an ever-growing local record.
+    inflightBatches.delete(batch)
     if (!consentOn) { dropEverythingWaiting(); return } // withdrawn mid-send: do not put rows back
-    queue = [...batch, ...queue].slice(-MAX_QUEUED)
+    queue = [...batch, ...queue]
+    trimQueue() // the same priority as any overflow: chat rows go first
     const mismatch = err?.message === 'mismatch'
     const old = err?.message === 'unverifiable'
     // A different program on the port will not turn into Shield in seconds, so
@@ -1004,7 +1146,21 @@ async function flush() {
     chrome.alarms?.create('shield-retry', { delayInMinutes: 1.1 })
     if (mismatch) setRefused(); else if (old) setRefused('old'); else setOfflineIfPaired()
     persist()
+    return
   }
+  // Shield accepted the batch (2xx): from here nothing puts it back in the queue, and each step catches its own errors.
+  let reply = null
+  try { reply = await res.json() } catch { /* no count in the reply */ }
+  try {
+    const marked = () => noteDiscoveredSent(batch, reply).finally(() => inflightBatches.delete(batch))
+    discoveredChain = discoveredChain.then(marked, marked)
+  } catch { inflightBatches.delete(batch) }
+  try { if (Date.now() - policyAskedAt > 60_000) refreshPolicy(endpoint, { verified: true }) } catch { /* asked again later */ }
+  try {
+    if (await noteWitness(reply?.sealed_total)) setRefused('shorter')
+    else setWorking() // synced: green check
+  } catch { /* the witness is checked again on the next send */ }
+  try { chrome.alarms?.clear('shield-retry') } catch { /* the alarm finds an empty queue */ }
 }
 
 /*
@@ -1164,7 +1320,7 @@ async function browserSyncTick({ force = false } = {}) {
   try {
     await restore()
     const S = globalThis.BrowserSync
-    const store = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY, BROWSER_STATE_KEY, STATS.KEY, globalThis.ShieldReceipts.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore.KEY, globalThis.RekorAnchor.ANCHORS_KEY])
+    const store = await chrome.storage.local.get([BROWSER_DEVICE_KEY, BROWSER_SHARE_KEY, BROWSER_STATE_KEY, STATS.KEY, globalThis.ShieldReceipts.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore.KEY, globalThis.RekorAnchor.ANCHORS_KEY, DISC.STORE_KEY])
     const device = store[BROWSER_DEVICE_KEY]
     if (!device?.base || !device?.device_id) return null
     const state = store[BROWSER_STATE_KEY] || {}
@@ -1181,6 +1337,8 @@ async function browserSyncTick({ force = false } = {}) {
       return cur[BROWSER_DEVICE_KEY]?.device_id === device.device_id && ((cur[BROWSER_STATE_KEY] || {}).gen || 0) === gen
     }
     const save = async (s) => { if (await stillCurrent()) await chrome.storage.local.set({ [BROWSER_STATE_KEY]: { ...s, gen } }) }
+    // Spotted sites go only while broad mode is on (and sharing is on, checked above): host-level rows only.
+    const broad = (await discoveryMode()) === 'broad'
     const { state: next, outcome } = await S.uploadOnce({
       fetchImpl: fetch, sign: (bytes) => globalThis.BrowserKey.sign(bytes), subtle: crypto.subtle,
       device, state: { ...state, last_attempt_at: Date.now(), receipts_acked: store[RECEIPT_KEY] },
@@ -1192,6 +1350,17 @@ async function browserSyncTick({ force = false } = {}) {
     // Toggled or disconnected while the request was out: that choice wins over this answer.
     if (!(await stillCurrent())) return 'off'
     await save(next)
+    // Then, on its own, the spotted sites (browser-sync.js discoveredOnce): its outcome never touches the counts' state.
+    if (broad) {
+      try {
+        const d = await S.discoveredOnce({ fetchImpl: fetch, sign: (bytes) => globalThis.BrowserKey.sign(bytes), subtle: crypto.subtle,
+          device, state: next, discovered: DISC.wireRows(store[DISC.STORE_KEY]), localDay: DISC.localDay, now: Date.now() })
+        if (d.outcome !== 'nothing' && (await stillCurrent())) {
+          await save({ ...next, discovered_sent: d.state.discovered_sent, discovered_hold_until: d.state.discovered_hold_until,
+            discovered_inflight: d.state.discovered_inflight })
+        }
+      } catch { /* tried again on the next tick */ }
+    }
     if (Number.isSafeInteger(next.receipts_acked) && next.receipts_acked !== store[RECEIPT_KEY]) {
       await chrome.storage.local.set({ [RECEIPT_KEY]: next.receipts_acked })
     }

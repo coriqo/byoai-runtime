@@ -54,6 +54,22 @@
         "proxy",
         "broad"
       ]
+    },
+    "nudge": {
+      "title": "Notice on unknown AI sites",
+      "description": "Shown as one in-page line on a site broad mode spotted (only while discovery_mode is broad, only on sites in the spotted list), with a button that opens url and a Dismiss button (hidden for that site until the next day). Never blocks. Exactly three keys: target_app (a short id, 1 to 64 characters of letters, digits, _ . : -), url (an https address, at most 300 printable ASCII characters) and message (1 to 200 characters, no control characters). Anything else is ignored. Overrides the Shield policy's nudge.",
+      "type": "object",
+      "properties": {
+        "target_app": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      }
     }
   }
 }
