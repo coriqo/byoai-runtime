@@ -1,0 +1,382 @@
+{
+ "_about": "Shared by web/src/lib/recordState.test.ts and web/tests/extension/popup-notices.test.mjs: the app and the popup must agree on every case.",
+ "cases": [
+  {
+   "name": "verdict true, no incidents",
+   "verify": {
+    "tamper_evident": true,
+    "checkpoint_matches_entries": true,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 3
+    },
+    "entries": 3,
+    "incidents": []
+   },
+   "kind": "ok"
+  },
+  {
+   "name": "no verdict at all: red, never verified",
+   "verify": {},
+   "kind": "bad"
+  },
+  {
+   "name": "real Shield 2026-12-01: past tampering, checks pass now",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint_matches_entries": true,
+    "entries": 1220,
+    "checkpoint": {
+     "height": 1220,
+     "sig_valid": true
+    },
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "chain_changed",
+      "detail": "d"
+     },
+     {
+      "at": "2026-10-01 09:25:33",
+      "what": "checkpoint_mismatch",
+      "detail": "d"
+     },
+     {
+      "at": "2026-10-05 15:24:30",
+      "what": "chain_broken",
+      "detail": "entry 460 does not match its own hash; the log was kept as x"
+     },
+     {
+      "at": "2026-10-05 15:24:30",
+      "what": "checkpoint_mismatch",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "notice"
+  },
+  {
+   "name": "chain_changed only, checks pass",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint_matches_entries": true,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 3
+    },
+    "entries": 3,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "chain_changed",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "notice"
+  },
+  {
+   "name": "broken entry now",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint_matches_entries": true,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 3
+    },
+    "entries": 3,
+    "broken_at": 7,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "chain_unreadable",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "checkpoint mismatch now",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint_matches_entries": false,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 3
+    },
+    "entries": 3,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "chain_unreadable",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "bad signature",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint_matches_entries": true,
+    "checkpoint": {
+     "sig_valid": false,
+     "height": 3
+    },
+    "entries": 3,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "chain_unreadable",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "signature unknown",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint": {
+     "sig_valid": null,
+     "height": 3
+    },
+    "checkpoint_matches_entries": true,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "x",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "match missing with a checkpoint",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 3
+    },
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "x",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "height-0 checkpoint, null match",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 0
+    },
+    "checkpoint_matches_entries": null,
+    "entries": 0,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "chain_unreadable",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "notice"
+  },
+  {
+   "name": "null match with a real checkpoint",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 5
+    },
+    "checkpoint_matches_entries": null,
+    "entries": 5,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "chain_unreadable",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "upgrade dropped the checkpoint",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint": null,
+    "checkpoint_matches_entries": null,
+    "entries": 5,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "migrated",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "notice"
+  },
+  {
+   "name": "entries, no checkpoint yet, past incident: amber, not verified",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint": null,
+    "checkpoint_matches_entries": null,
+    "entries": 5,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "chain_unreadable",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "notice"
+  },
+  {
+   "name": "no verdict but failing checks",
+   "verify": {
+    "checkpoint": {
+     "sig_valid": false
+    },
+    "checkpoint_matches_entries": false
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "verdict not a boolean",
+   "verify": {
+    "tamper_evident": "no",
+    "incidents": []
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "no verdict with incidents",
+   "verify": {
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "chain_changed",
+      "detail": "d"
+     }
+    ],
+    "checkpoint_matches_entries": true,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 3
+    },
+    "entries": 3
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "verdict false, no incidents",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint_matches_entries": true,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 3
+    },
+    "entries": 3,
+    "incidents": []
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "verdict true with incidents (contradiction)",
+   "verify": {
+    "tamper_evident": true,
+    "checkpoint_matches_entries": true,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 3
+    },
+    "entries": 3,
+    "incidents": [
+     {
+      "at": "2026-10-01 09:25:04",
+      "what": "migrated",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "fresh record, no checkpoint signed yet (Shield signs every few entries)",
+   "verify": {
+    "tamper_evident": true,
+    "checkpoint": null,
+    "checkpoint_matches_entries": null,
+    "entries": 3,
+    "incidents": []
+   },
+   "kind": "ok"
+  },
+  {
+   "name": "verdict false with only a reason",
+   "verify": {
+    "tamper_evident": false,
+    "reason": "content hash mismatch",
+    "incidents": []
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "past incident plus a reason now, no broken_at",
+   "verify": {
+    "tamper_evident": false,
+    "reason": "chain hash mismatch",
+    "checkpoint": null,
+    "entries": 3,
+    "incidents": [
+     {
+      "at": "t",
+      "what": "migrated",
+      "detail": "d"
+     }
+    ]
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "error body instead of a verdict",
+   "verify": {
+    "error": "boom"
+   },
+   "kind": "bad"
+  },
+  {
+   "name": "malformed incident entry",
+   "verify": {
+    "tamper_evident": false,
+    "checkpoint_matches_entries": true,
+    "checkpoint": {
+     "sig_valid": true,
+     "height": 3
+    },
+    "entries": 3,
+    "incidents": [
+     null
+    ]
+   },
+   "kind": "bad"
+  }
+ ]
+}
