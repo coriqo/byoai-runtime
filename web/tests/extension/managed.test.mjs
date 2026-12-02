@@ -80,7 +80,7 @@ describe('manifest and service worker', () => {
   it('declares the schema file, which exists and is valid', () => {
     expect(manifest.storage).toEqual({ managed_schema: 'managed_schema.json' })
     const schema = JSON.parse(read('managed_schema.json'))
-    expect(Object.keys(schema.properties).sort()).toEqual(['coriqo_api_base', 'coriqo_browser_sync', 'coriqo_link', 'managed_by', 'rekor_anchor', 'shield_port'])
+    expect(Object.keys(schema.properties).sort()).toEqual(['coriqo_api_base', 'coriqo_browser_sync', 'coriqo_link', 'discovery_mode', 'managed_by', 'rekor_anchor', 'shield_port'])
     expect(schema.properties.shield_port).toMatchObject({ type: 'integer', minimum: 1024, maximum: 65535 })
   })
   it('adds no permission (managed storage needs none)', () => {

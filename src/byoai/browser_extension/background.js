@@ -42,8 +42,9 @@ const isGranted = (value) => value?.version === CONSENT_VERSION
 let consentOn = false
 const hasConsent = async () => { await restore(); return consentOn }
 importScripts('extra-sites.js', 'shield-optional.js', 'shield-stats.js')
-importScripts('site-profiles.js')
+importScripts('site-profiles.js', 'site-grants.js')
 importScripts('work-scope.js')
+importScripts('shield-ai-shapes.js', 'discovery.js')
 importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js', 'shield-account-store.js', 'rekor-anchor.js')
 // The shipped ruleset is written for the page world (it sets window.__shieldRules). The worker reads
 // only each rule's name and tier from it, for the daily counts' "tier:rule" keys.
@@ -54,6 +55,7 @@ const RULE_TIERS = globalThis.BrowserSync.tierMap(globalThis.__shieldRules)
 const STATS = globalThis.ShieldStats
 const EXTRA = globalThis.SHIELD_EXTRA_SITES
 const WORK = globalThis.SHIELD_WORK_SCOPE
+const DISC = globalThis.SHIELD_DISCOVERY
 const EXTRA_STATUS_KEY = 'extra_sites_status'
 const TODAY_KEY = 'today'
 // app -> when Shield last saw chat traffic it does not recognise (the canary).
@@ -154,6 +156,8 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
         discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account), at: Date.now() },
     })
     syncExtraSites(extra_sites)
+    const dm = WORK.cleanDiscoveryMode(p?.discovery_mode)
+    if (dm !== lastPolicyDiscoveryMode) { lastPolicyDiscoveryMode = dm; syncDiscovery() }
   } catch { /* unreachable: keep what was saved */ }
 }
 
@@ -179,7 +183,7 @@ async function doSyncExtraSites(wantedIn) {
     const granted = new Set()
     for (const site of wanted) {
       try {
-        if (await chrome.permissions.contains({ origins: [EXTRA.originOf(site.host)] })) granted.add(site.host)
+        if (await grantedExactly(EXTRA.originOf(site.host))) granted.add(site.host)
       } catch (e) { status.errors[site.host] = String(e?.message || e) }
     }
     const registered = (await chrome.scripting.getRegisteredContentScripts())
@@ -201,8 +205,107 @@ const syncExtraFromStore = async () => {
   const kept = (await chrome.storage.local.get(POLICY_KEY))[POLICY_KEY]
   return syncExtraSites(kept?.extra_sites || [])
 }
-chrome.permissions?.onAdded?.addListener(() => { syncExtraFromStore() })
-chrome.permissions?.onRemoved?.addListener(() => { syncExtraFromStore() })
+chrome.permissions?.onAdded?.addListener(() => { syncExtraFromStore(); syncDiscovery() })
+chrome.permissions?.onRemoved?.addListener((removed) => {
+  // A site taken away drops its noted click at once, before anything re-checks.
+  const SG = globalThis.ShieldSiteGrants
+  const drop = removed?.origins?.includes('<all_urls>') ? SG.forgetFolded() : SG.forget(removed?.origins)
+  drop.finally(() => { syncExtraFromStore(); syncDiscovery() })
+})
+
+/*
+ * Broad mode (discovery.js): spotting AI chat sites Shield does not know by the
+ * shape of their own traffic. Admin-only: the managed `discovery_mode`, or with
+ * that unset Shield's policy `discovery_mode`, must say "broad"; capture consent
+ * must be on; and the person must have allowed "<all_urls>" from the Settings
+ * page. Anything else unregisters the scripts and forgets the sites seen.
+ * Every outcome is written to `discovery_status`.
+ */
+async function managedDiscovery() {
+  try { return (await chrome.storage.managed.get(['discovery_mode']))?.discovery_mode } catch { return undefined }
+}
+async function discoveryMode() {
+  const kept = (await chrome.storage.local.get(POLICY_KEY))[POLICY_KEY]
+  return DISC.effectiveMode(await managedDiscovery(), kept?.discovery_mode)
+}
+// Pages the extension already covers (manifest content scripts and the curated optional sites) are never watched here.
+function coveredMatches() {
+  const out = []
+  try {
+    for (const cs of chrome.runtime.getManifest?.()?.content_scripts || []) out.push(...(cs.matches || []))
+  } catch { /* none */ }
+  for (const site of globalThis.SHIELD_OPTIONAL_SITES || []) out.push(EXTRA.originOf(site.host))
+  return [...new Set(out)]
+}
+const coveredHosts = () => new Set(DISC.hostsOfMatches(coveredMatches()))
+const grantedExactly = (origin) => globalThis.ShieldSiteGrants.granted(origin)
+let lastPolicyDiscoveryMode = null // set by refreshPolicy; startup and events sync anyway
+let discoveryChain = Promise.resolve()
+function syncDiscovery() {
+  return (discoveryChain = discoveryChain.then(doSyncDiscovery, doSyncDiscovery))
+}
+async function doSyncDiscovery() {
+  const status = { at: Date.now(), mode: 'proxy', on: false, needs_permission: false, holds_permission: false, error: null }
+  try {
+    await restore()
+    status.mode = await discoveryMode()
+    const want = consentOn && status.mode === 'broad'
+    let granted = false
+    if (want) {
+      try { granted = !!(await chrome.permissions.contains({ origins: [DISC.ALL_URLS] })) } catch (e) { status.error = String(e?.message || e) }
+      status.needs_permission = !granted
+    }
+    if (!want) await chrome.storage.local.remove(DISC.STORE_KEY) // kept only while broad mode is on
+    // Not removed here: Chrome could take per-site grants with it. Settings
+    // offers "Remove access" while it is held and broad mode is off.
+    try { status.holds_permission = (await chrome.permissions.getAll())?.origins?.includes(DISC.ALL_URLS) === true } catch { /* unknown */ }
+    if (!chrome.scripting?.registerContentScripts) {
+      if (want) status.error = 'This browser has no scripting API, so unknown AI sites cannot be spotted.'
+      return
+    }
+    const registered = await chrome.scripting.getRegisteredContentScripts()
+    const plan = DISC.planDiscovery({ want: want && granted, registered, exclude: coveredMatches() })
+    if (plan.unregister.length) await chrome.scripting.unregisterContentScripts({ ids: plan.unregister })
+    if (plan.update.length) await chrome.scripting.updateContentScripts(plan.update)
+    if (plan.register.length) await chrome.scripting.registerContentScripts(plan.register)
+    status.on = want && granted
+  } catch (e) {
+    status.on = false
+    status.error = `Spotting unknown AI sites could not be set up: ${String(e?.message || e)}`
+  } finally {
+    try { await chrome.storage.local.set({ [DISC.STATUS_KEY]: status }) } catch { /* nothing to report to */ }
+  }
+}
+
+/*
+ * One sighting from discover-relay.js. The site is the tab's, never anything
+ * in the message; the message only says which signal and, if the request named
+ * one, a short model id. Kept on this device only (not sent to Shield or Coriqo).
+ */
+function sameHost(a, b) {
+  try { return new URL(a).hostname === new URL(b).hostname } catch { return false }
+}
+let discoveredChain = Promise.resolve()
+function noteDiscovered(tabUrl, msg) {
+  const job = () => recordDiscovered(tabUrl, msg)
+  return (discoveredChain = discoveredChain.then(job, job))
+}
+async function recordDiscovered(tabUrl, msg) {
+  try {
+    await restore()
+    if (!consentOn) return
+    const host = DISC.hostOfTabUrl(tabUrl)
+    if (!host || coveredHosts().has(host)) return
+    const m = DISC.validMessage({ __shieldDiscover: 1, shape: msg?.shape, model: msg?.model, signal: msg?.signal })
+    if (!m) return
+    if ((await discoveryMode()) !== 'broad') return
+    const kept = (await chrome.storage.local.get(DISC.STORE_KEY))[DISC.STORE_KEY]
+    const next = DISC.mergeSighting(kept, { host, signal: m.signal, model: m.model, now: Date.now() },
+      globalThis.__shieldAiShapes.toDiscovered)
+    if (!next || !consentOn) return // withdrawn while reading: write nothing back
+    await chrome.storage.local.set({ [DISC.STORE_KEY]: next })
+  } catch { /* a lost sighting is seen again on the next visit */ }
+}
 
 // A content script shares the extension's id but runs for a web page and reports
 // that page's URL; only our own pages (the popup) report an extension URL.
@@ -450,6 +553,7 @@ chrome.runtime.onInstalled.addListener((details) => {
   ensureBrowserSyncAlarm()
   ensureRekorAlarm()
   syncExtraFromStore() // an update may have dropped runtime-registered scripts
+  syncDiscovery()
   // First install: show exactly what this does and ask, before anything runs.
   // Also for someone upgrading from a build that asked less (before 0.5 it
   // captured without asking; before 0.6 it never rewrote a message): they are
@@ -464,10 +568,11 @@ chrome.runtime.onInstalled.addListener((details) => {
 // A worker that starts fresh (cold start, after termination, after browser
 // restart) resumes from what it persisted — or, finding nothing, honestly
 // reports the gap.
-chrome.runtime.onStartup.addListener(() => { syncExtraFromStore(); ensureBrowserSyncAlarm(); ensureRekorAlarm() })
+chrome.runtime.onStartup.addListener(() => { syncExtraFromStore(); syncDiscovery(); ensureBrowserSyncAlarm(); ensureRekorAlarm() })
 restore()
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'managed' && 'discovery_mode' in changes) syncDiscovery()
   if (area !== 'local') return
   if (CONSENT_KEY in changes) {
     consentOn = isGranted(changes[CONSENT_KEY].newValue)
@@ -613,18 +718,21 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       if (!consentOn) dropEverythingWaiting()
       const done = consentOn
         ? chrome.storage.local.set({ [CONSENT_KEY]: { version: CONSENT_VERSION, at: Date.now() } })
-          .then(() => { getEndpoint().then((e) => refreshPolicy(e)) })
+          .then(() => { getEndpoint().then((e) => refreshPolicy(e)); syncDiscovery() })
         : chrome.storage.local.remove([CONSENT_KEY, LAST_CAPTURE_KEY, TODAY_KEY, POLICY_KEY, HEALTH_KEY, STATS.KEY, STATS.LOG_KEY,
           // Unsent receipts go too: "turn it off" removes anything waiting to be sent. The next one starts a new chain.
           globalThis.ShieldReceipts?.KEY, RECEIPT_KEY, globalThis.ShieldAccountStore?.KEY,
           // Their Rekor anchors go with them: they name seqs of the chain that was just removed.
-          globalThis.RekorAnchor?.ANCHORS_KEY, globalThis.RekorAnchor?.STATE_KEY].filter(Boolean))
+          globalThis.RekorAnchor?.ANCHORS_KEY, globalThis.RekorAnchor?.STATE_KEY,
+          // Sites broad mode spotted: kept only while capture (and broad mode) is on.
+          DISC.STORE_KEY].filter(Boolean))
           .then(async () => {
             // A batch already built for upload holds receipts too; drop it, and what was learned about the last upload.
             const st = (await chrome.storage.local.get(BROWSER_STATE_KEY))[BROWSER_STATE_KEY]
             if (st) await chrome.storage.local.set({ [BROWSER_STATE_KEY]: { ...st, inflight: null, receipts_acked: null, receipts_hold_until: null, receipts_rejected: null, accounts_hold_until: null, anchors_acked_at: null, anchors_hold_until: null } })
           })
           .then(() => syncExtraSites([])) // withdrawn: admin-added sites stop too
+          .then(() => syncDiscovery()) // and broad mode's scripts
       return done
     }).then(() => reply?.({ ok: true }), () => reply?.({ error: 'failed' }))
     return true
@@ -640,6 +748,21 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     }
     const job = msg.type === 'agent.noteWitness' ? noteWitness(msg.total) : acceptRecord(msg.total)
     job.then((shorter) => reply?.({ shorter: shorter || null }), () => reply?.({ error: 'failed' }))
+    return true
+  } else if (msg?.type === 'agent.aiDiscovered') {
+    // Only our own content scripts in a tab; the site comes from that tab, never from the message.
+    // sender.url is the document that sent it; the tab may already have moved
+    // on, so both must name the same host or the sighting is dropped.
+    if (sender.id === chrome.runtime.id && sender.tab && sender.frameId === 0 &&
+        typeof sender.url === 'string' && sameHost(sender.url, sender.tab.url)) noteDiscovered(sender.url, msg)
+    return false
+  } else if (msg?.type === 'agent.discoveryStatus') {
+    // The Settings page: set up again (it may have just got the permission), then report.
+    if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
+    syncDiscovery().then(async () => {
+      const got = await chrome.storage.local.get([DISC.STATUS_KEY, DISC.STORE_KEY])
+      reply?.({ status: got[DISC.STATUS_KEY] || null, discovered: DISC.cleanMap(got[DISC.STORE_KEY]) })
+    }).catch(() => reply?.({ error: 'failed' }))
     return true
   } else if (msg?.type === 'agent.syncExtraSites') {
     if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
@@ -1168,7 +1291,7 @@ async function managedRekor() {
   try { return (await chrome.storage.managed.get(['rekor_anchor']))?.rekor_anchor } catch { return undefined }
 }
 async function rekorPermission() {
-  try { return !!(await chrome.permissions.contains({ origins: [globalThis.RekorAnchor.ORIGIN] })) } catch { return false }
+  try { return await grantedExactly(globalThis.RekorAnchor.ORIGIN) } catch { return false }
 }
 async function ensureRekorAlarm() {
   try {

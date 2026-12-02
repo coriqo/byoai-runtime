@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
+import { fakeIdb } from './fake-idb.mjs'
 import { fileURLToPath } from 'node:url'
 
 const EXT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'src', 'byoai', 'browser_extension')
@@ -28,11 +29,16 @@ const X = load().SHIELD_EXTRA_SITES
 const OPT = load().SHIELD_OPTIONAL_SITES
 const H = curated[0].host
 
-test('manifest list, generated script and optional_sites.json agree; no broad pattern', () => {
-  eq(manifest.optional_host_permissions, [...curated.map((c) => `https://${c.host}/*`), 'https://rekor.sigstore.dev/*'])
+test('manifest list, generated script and optional_sites.json agree; the one broad pattern is optional only', () => {
+  eq(manifest.optional_host_permissions, [...curated.map((c) => `https://${c.host}/*`), 'https://rekor.sigstore.dev/*', '<all_urls>'])
   eq(OPT.map((o) => o.host), curated.map((c) => c.host))
   assert.ok(manifest.permissions.includes('scripting'))
-  for (const p of manifest.optional_host_permissions) assert.match(p, /^https:\/\/[a-z0-9.-]+\/\*$/)
+  // "<all_urls>" is broad mode's (discovery.js): optional, asked from a click, never granted at install.
+  for (const p of manifest.optional_host_permissions.filter((x) => x !== '<all_urls>')) assert.match(p, /^https:\/\/[a-z0-9.-]+\/\*$/)
+  const broad = new Set(['<all_urls>', 'https://*/*', '*://*/*', 'http://*/*'])
+  for (const p of [...manifest.permissions, ...manifest.host_permissions, ...manifest.content_scripts.flatMap((c) => c.matches)]) {
+    assert.ok(!broad.has(p), p)
+  }
 })
 
 test('registered scripts are the same files and worlds as the static entries', () => {
@@ -85,6 +91,7 @@ test('popup wording names the site and says what to do', () => {
 
 // ---- the service worker, with a stubbed chrome ----
 function worker({ granted = [], scripting = true, stored = {} } = {}) {
+  const idb = fakeIdb()
   const calls = []
   const registered = []
   const local = { ...stored }
@@ -106,7 +113,10 @@ function worker({ granted = [], scripting = true, stored = {} } = {}) {
       onChanged: ev('changed'),
     },
     permissions: {
-      contains: async ({ origins }) => origins.every((o) => granted.includes(o)),
+      // As Chrome does: "<all_urls>" makes contains() true for every site.
+      contains: async ({ origins }) => origins.every((o) => granted.includes(o) || granted.includes('<all_urls>')),
+      getAll: async () => ({ origins: [...granted] }),
+      remove: async ({ origins }) => { for (const o of origins) { const i = granted.indexOf(o); if (i >= 0) granted.splice(i, 1) } return true },
       onAdded: ev('added'), onRemoved: ev('removed'),
     },
   }
@@ -122,14 +132,14 @@ function worker({ granted = [], scripting = true, stored = {} } = {}) {
     }
   }
   const ctx = {
-    chrome, console, setTimeout, clearTimeout, crypto: { randomUUID: () => 'u', subtle: globalThis.crypto.subtle }, atob, btoa,
+    chrome, indexedDB: idb, structuredClone, console, setTimeout, clearTimeout, crypto: { randomUUID: () => 'u', subtle: globalThis.crypto.subtle }, atob, btoa,
     TextEncoder, TextDecoder, URL, fetch: async () => ({ ok: false }),
     importScripts: (...fs) => { for (const f of fs) vm.runInContext(read(f), ctx) },
   }
   ctx.globalThis = ctx
   vm.createContext(ctx)
   vm.runInContext(read('background.js') + '\n;globalThis.__sync = (w) => syncExtraSites(w); globalThis.__consent = (v) => { consentOn = v }', ctx)
-  return { ctx, calls, local, registered, listeners }
+  return { ctx, calls, local, registered, listeners, granted }
 }
 const origin = (h) => `https://${h}/*`
 
@@ -168,4 +178,69 @@ test('worker: an API error is stored with its reason', async () => {
   w.ctx.chrome.scripting.registerContentScripts = async () => { throw new Error('boom') }
   await w.ctx.__sync([{ host: H, app: 'A' }])
   assert.match(w.local.extra_sites_status.off, /boom/)
+})
+
+test('worker: the all-sites permission (broad discovery) is not a click for an admin-added site', async () => {
+  const w = worker({ granted: ['<all_urls>'] })
+  w.ctx.__consent(true)
+  await w.ctx.__sync([{ host: H, app: 'A' }])
+  eq(w.calls, [])
+  assert.equal(w.local.extra_sites_status.errors[H], 'needs permission')
+})
+
+const G = () => `https://${H}/*`
+
+test('worker: a click noted while <all_urls> is held still counts for that site, across restarts', async () => {
+  const w = worker({ granted: ['<all_urls>'] })
+  await w.ctx.ShieldSiteGrants.note(G(), true)
+  w.ctx.__consent(true)
+  await w.ctx.__sync([{ host: H, app: 'A' }])
+  eq(w.calls, [['register', [`shield-extra-main-${H}`, `shield-extra-iso-${H}`]]])
+})
+
+test('worker: a click noted in local storage (where content scripts can write) counts for nothing', async () => {
+  const w = worker({ granted: ['<all_urls>'], stored: { site_grants: [G()] } })
+  w.ctx.__consent(true)
+  await w.ctx.__sync([{ host: H, app: 'A' }])
+  eq(w.calls, [])
+})
+
+test('worker: a noted click whose site was revoked is dropped, even with <all_urls> held later', async () => {
+  const w = worker({ granted: [] })
+  await w.ctx.ShieldSiteGrants.note(G(), true)
+  w.ctx.__consent(true)
+  await w.ctx.__sync([{ host: H, app: 'A' }])
+  eq([...(await w.ctx.ShieldSiteGrants.notes())], [])
+  w.granted.push('<all_urls>')
+  await w.ctx.__sync([{ host: H, app: 'A' }])
+  eq(w.calls, [])
+})
+
+test('site grants: concurrent note and forget never bring a revoked site back', async () => {
+  const w = worker({ granted: [] })
+  const SG = w.ctx.ShieldSiteGrants
+  await SG.note('https://x.example/*', true)
+  await Promise.all([SG.forget(['https://x.example/*']), SG.note('https://y.example/*', true)])
+  eq([...(await SG.notes())].sort(), ['https://y.example/*'])
+})
+
+test('site grants: an exact grant from before this version is noted, so it still counts once folded', async () => {
+  const w = worker({ granted: [G()] })
+  w.ctx.__consent(true)
+  await w.ctx.__sync([{ host: H, app: 'A' }])
+  eq([...(await w.ctx.ShieldSiteGrants.notes())], [G()])
+  w.granted.splice(0, 1, '<all_urls>') // Chrome folds the site into <all_urls>
+  assert.equal(await w.ctx.ShieldSiteGrants.granted(G()), true)
+})
+
+test('site grants: removing <all_urls> drops the notes it had folded in', async () => {
+  const w = worker({ granted: ['<all_urls>', 'https://kept.example/*'] })
+  const SG = w.ctx.ShieldSiteGrants
+  await SG.note(G(), true)
+  await SG.note('https://kept.example/*', true)
+  w.granted.splice(w.granted.indexOf('<all_urls>'), 1)
+  await SG.forgetFolded()
+  eq([...(await SG.notes())], ['https://kept.example/*'])
+  w.granted.push('<all_urls>')
+  assert.equal(await SG.granted(G()), false)
 })
