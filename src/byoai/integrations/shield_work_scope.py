@@ -1,5 +1,5 @@
 """Work-scope policy keys: ``work_domains``, ``work_tenant_ids``, ``discovery_mode``,
-``on_personal_account``.
+``on_personal_account``, ``nudge``.
 
 An admin names the domains and tenant ids that count as work, and whether
 discovery of unknown AI hosts is on. The same rules are applied by the
@@ -104,3 +104,41 @@ def clean_on_personal_account(raw: Any) -> dict[str, str]:
     if not isinstance(raw, dict):
         return {}
     return {a: v for a, v in raw.items() if a in PERSONAL_APPS and v in PERSONAL_ACTIONS}
+
+
+#: ``nudge``: the admin's notice on a site the extension's broad mode spotted. Exactly these three keys (the shared
+#: wire contract's policy key). The same rules as the extension's ``cleanNudge`` (work-scope.js).
+NUDGE_KEYS = ("message", "target_app", "url")
+_NUDGE_APP = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}")
+_NUDGE_URL = re.compile(r"https://[A-Za-z0-9.-]{1,253}(:[0-9]{1,5})?([/?#][\x21-\x7e]*)?")
+_NUDGE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+MAX_NUDGE_MESSAGE = 200
+MAX_NUDGE_URL = 300
+
+
+def _nudge_problem(raw: Any) -> str | None:
+    if not isinstance(raw, dict) or tuple(sorted(raw)) != NUDGE_KEYS:
+        return "nudge must be an object with exactly target_app, url and message"
+    app, url, message = raw["target_app"], raw["url"], raw["message"]
+    if not isinstance(app, str) or not _NUDGE_APP.fullmatch(app):
+        return "nudge target_app must be 1 to 64 characters of letters, digits, _ . : -"
+    if not isinstance(url, str) or len(url) > MAX_NUDGE_URL or not _NUDGE_URL.fullmatch(url):
+        return f"nudge url must be an https address of at most {MAX_NUDGE_URL} characters"
+    if (not isinstance(message, str) or not 1 <= len(message) <= MAX_NUDGE_MESSAGE
+            or _NUDGE_CONTROL.search(message)):
+        return f"nudge message must be 1 to {MAX_NUDGE_MESSAGE} characters with no control characters"
+    return None
+
+
+def validate_nudge(raw: Any) -> dict[str, str] | None:
+    """``None`` clears it; anything invalid is refused, never corrected."""
+    if raw is None:
+        return None
+    problem = _nudge_problem(raw)
+    if problem:
+        raise ValueError(problem)
+    return {k: raw[k] for k in NUDGE_KEYS}
+
+
+def clean_nudge(raw: Any) -> dict[str, str] | None:
+    return None if raw is None or _nudge_problem(raw) else {k: raw[k] for k in NUDGE_KEYS}

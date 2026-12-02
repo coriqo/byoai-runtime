@@ -294,11 +294,72 @@ describe('discovery.js (pure)', () => {
     const defs = D.definitions(['https://claude.ai/*'])
     expect(plain(defs.map((d) => [d.id, d.js, d.world, d.matches, d.excludeMatches, d.allFrames]))).toEqual([
       ['shield-discover-main', ['shield-ai-shapes.js', 'discover-main.js'], 'MAIN', ['<all_urls>'], ['https://claude.ai/*'], false],
-      ['shield-discover-iso', ['discovery.js', 'discover-relay.js'], null, ['<all_urls>'], ['https://claude.ai/*'], false],
+      ['shield-discover-iso', ['discovery.js', 'work-scope.js', 'shield-nudge.js', 'discover-relay.js'], null, ['<all_urls>'], ['https://claude.ai/*'], false],
     ])
     expect(plain(D.hostsOfMatches(['https://claude.ai/*', 'https://m365.cloud.microsoft/chat', '<all_urls>']))).toEqual(['claude.ai', 'm365.cloud.microsoft'])
     expect(D.hostOfTabUrl('https://GenSpark.ai/agents?id=1')).toBe('genspark.ai')
     expect(D.hostOfTabUrl('chrome-extension://x/options.html')).toBeNull()
     expect(D.hostOfTabUrl('file:///etc/passwd')).toBeNull()
+  })
+
+  const entry = (o = {}) => ({ domain: 'www.genspark.ai', signal: ['request_shape'], first_seen: 5, last_seen: 9, ...o })
+  const MAP = { 'www.genspark.ai': entry() }
+  const BROAD = { mode: 'broad', on: true }
+
+  it('wireRow is the contract row: v, domain, signal, confidence, first_seen, model? and nothing else', () => {
+    const contract = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', 'coriqo_contract', 'browser.ai.discovered.json'), 'utf8'))
+    for (const row of contract.valid) expect(plain(D.wireRow(row))).toEqual(row)
+    for (const bad of contract.invalid) {
+      const got = D.wireRow(bad.row)
+      // A sentence in model drops the model, never passes it on; every other invalid row is refused.
+      if (bad.why === 'model carries a sentence') expect(got.model).toBeUndefined()
+      else if (bad.why === 'no text field') expect(Object.keys(got)).not.toContain('prompt')
+      else expect(got).toBeNull()
+    }
+    expect(Object.keys(D.wireRow(D.cleanMap(MAP)['www.genspark.ai']))).not.toContain('last_seen')
+  })
+
+  it('reportRoute: Shield when paired, Coriqo when connected and sharing, never with broad mode off', () => {
+    const st = { discovery_status: BROAD }
+    expect(D.reportRoute({ discovery_status: { mode: 'proxy' }, pinned_shield: 'k' })).toBeNull()
+    expect(D.reportRoute({ ...st, pinned_shield: 'k' })).toBe('shield')
+    expect(D.reportRoute(st)).toBeNull()
+    const dev = { ...st, coriqo_browser_device: { device_id: 'd' } }
+    expect(D.reportRoute(dev)).toBe('coriqo')
+    expect(D.reportRoute({ ...dev, coriqo_browser_share: { on: false } })).toBeNull()
+    expect(D.reportRoute({ ...dev, coriqo_browser_share: { on: false } }, 'daily')).toBe('coriqo')
+    expect(D.reportRoute(dev, 'off')).toBeNull()
+    expect(D.reportRoute({ ...dev, coriqo_browser_state: { stopped: 'disconnected' } })).toBeNull()
+    // a paired Shield that said it skips these rows: not reported, until the day is up
+    expect(D.reportRoute({ ...st, pinned_shield: 'k', ai_discovered_shield_off: { until: 2000 } }, undefined, 1000)).toBeNull()
+    expect(D.reportRoute({ ...st, pinned_shield: 'k', ai_discovered_shield_off: { until: 2000 } }, undefined, 3000)).toBe('shield')
+  })
+
+  it('once per host per local day', () => {
+    expect(D.shouldReport(undefined, 'a.com', '2026-12-01')).toBe(true)
+    const m = D.markReported({ 'old.com': '2026-11-30', 'b.com': '2026-12-01' }, 'a.com', '2026-12-01')
+    expect(plain(m)).toEqual({ 'b.com': '2026-12-01', 'a.com': '2026-12-01' })
+    expect(D.shouldReport(m, 'a.com', '2026-12-01')).toBe(false)
+    expect(D.shouldReport(m, 'a.com', '2026-12-02')).toBe(true)
+    // a row spotted yesterday, confirmed today: yesterday is marked, today's entries stay, today is still to send
+    const y = D.markReported({ 'b.com': '2026-12-02' }, 'a.com', '2026-12-01', '2026-12-02')
+    expect(plain(y)).toEqual({ 'b.com': '2026-12-02', 'a.com': '2026-12-01' })
+    expect(D.shouldReport(y, 'a.com', '2026-12-02')).toBe(true)
+    // a host's day never moves back
+    expect(plain(D.markReported({ 'a.com': '2026-12-02' }, 'a.com', '2026-12-01', '2026-12-02'))).toEqual({ 'a.com': '2026-12-02' })
+  })
+
+  it('badgeFor: an amber dot on a spotted site with broad mode on; the warning wins', () => {
+    const b = D.badgeFor({ host: 'www.genspark.ai', map: MAP, status: BROAD })
+    expect(b.text).toBe(' ')
+    expect(b.color).toBe('#d97706')
+    expect(D.badgeFor({ host: 'www.genspark.ai', map: MAP, status: BROAD, warning: true })).toBeNull()
+    expect(D.badgeFor({ host: 'other.com', map: MAP, status: BROAD })).toBeNull()
+    expect(D.badgeFor({ host: 'www.genspark.ai', map: MAP, status: { mode: 'proxy' } })).toBeNull()
+  })
+
+  it('popupLine says it is reported only when it is', () => {
+    expect(D.popupLine('a.com', false)).not.toMatch(/Reported/)
+    expect(D.popupLine('a.com', true)).toMatch(/Reported to your organisation as an unregistered AI tool\.$/)
   })
 })

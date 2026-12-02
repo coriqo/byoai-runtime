@@ -315,6 +315,7 @@ async function currentApp() {
     let optional = null
     let enabledExtra = null
     let discovered = null
+    let discoveredReported = false
     if (!name && host) {
       const hostname = new URL(tab.url).hostname
       const D = globalThis.ShieldAiDomains
@@ -330,10 +331,16 @@ async function currentApp() {
         // Spotted by broad mode (discovery.js) from its own traffic; kept on this device only.
         const DISC = globalThis.SHIELD_DISCOVERY
         const h = DISC.hostOfTabUrl(tab.url)
-        if (!aiTool && h && DISC.cleanMap((await chrome.storage.local.get(DISC.STORE_KEY))[DISC.STORE_KEY])[h]) discovered = h
+        if (!aiTool && h && DISC.cleanMap((await chrome.storage.local.get(DISC.STORE_KEY))[DISC.STORE_KEY])[h]) {
+          discovered = h
+          // Reported (host-level facts only) while broad mode is on to a paired Shield or a Coriqo-connected browser that shares.
+          let managedSync
+          try { managedSync = (await chrome.storage.managed.get('coriqo_browser_sync'))?.coriqo_browser_sync } catch { /* none */ }
+          discoveredReported = !!DISC.reportRoute(await chrome.storage.local.get(DISC.REPORT_KEYS), managedSync)
+        }
       }
     }
-    return { host, name, lastSeen: seen[host] || null, outdated: stale, aiTool, optional, enabledExtra, discovered,
+    return { host, name, lastSeen: seen[host] || null, outdated: stale, aiTool, optional, enabledExtra, discovered, discoveredReported,
       seen, notedToday: today?.day === new Date().toDateString() ? today.n : 0 }
   } catch {
     return { host: '', name: null, lastSeen: null, seen: {}, notedToday: 0 }
@@ -527,7 +534,7 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
   } else if (app.aiTool) {
     tab.textContent = `${app.aiTool} is an AI tool Shield doesn't check yet.`
   } else if (app.discovered) {
-    tab.textContent = globalThis.SHIELD_DISCOVERY.popupLine(app.discovered)
+    tab.textContent = globalThis.SHIELD_DISCOVERY.popupLine(app.discovered, app.discoveredReported)
   } else if (app.host) {
     tab.textContent = `Shield doesn't watch this site (${app.host}).`
   }

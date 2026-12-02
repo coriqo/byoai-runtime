@@ -35,6 +35,7 @@ import contextlib as _contextlib
 import copy
 import hashlib
 import json
+import math
 import os as _os
 import re
 import sys as _sys
@@ -48,6 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from byoai.integrations.shield_ai_shapes import MODEL_RE as _AI_MODEL
 from byoai.integrations.shield_extra_sites import (
     clean_extra_sites,
     removed_hosts,
@@ -57,10 +59,12 @@ from byoai.integrations.shield_site_profiles import clean_site_profiles, validat
 from byoai.integrations.shield_sync import SYNC_LEVELS, level_words, sync_level
 from byoai.integrations.shield_work_scope import (
     clean_discovery_mode,
+    clean_nudge,
     clean_on_personal_account,
     clean_work_domains,
     clean_work_tenant_ids,
     validate_discovery_mode,
+    validate_nudge,
     validate_on_personal_account,
     validate_work_domains,
     validate_work_tenant_ids,
@@ -1424,6 +1428,9 @@ def default_policy() -> dict:
         # {app: log|warn|block}: what the extension does when the account in
         # use is a personal one. Today warn and block show a one-line note.
         "on_personal_account": {},
+        # {target_app, url, message}: the admin's notice the extension shows
+        # on a site its broad mode spotted. None: no notice.
+        "nudge": None,
     }
 
 
@@ -1438,6 +1445,7 @@ def merge_policy(disc: dict) -> dict:
     p["work_tenant_ids"] = clean_work_tenant_ids(disc.get("work_tenant_ids"))
     p["discovery_mode"] = clean_discovery_mode(disc.get("discovery_mode"))
     p["on_personal_account"] = clean_on_personal_account(disc.get("on_personal_account"))
+    p["nudge"] = clean_nudge(disc.get("nudge"))
     return p
 
 
@@ -1475,6 +1483,8 @@ def load_policy(cfg: ShieldConfig) -> dict:
             out[key] = clean_work_tenant_ids(policy.get(key))
         elif key == "on_personal_account":
             out[key] = clean_on_personal_account(policy.get(key))
+        elif key == "nudge":
+            out[key] = clean_nudge(policy.get(key))
         elif key == "discovery_mode" and "discovery_mode" in policy:
             # A lock that names no value leaves the device's own setting alone, so it cannot switch discovery on.
             out[key] = clean_discovery_mode(policy[key])
@@ -1501,7 +1511,7 @@ def load_policy(cfg: ShieldConfig) -> dict:
 # three work-scope keys. ``actions`` and ``files`` are not lockable yet.
 MANAGED_LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice",
                          "sync", "extra_sites", "site_profiles", "work_domains", "work_tenant_ids",
-                         "discovery_mode", "on_personal_account")
+                         "discovery_mode", "on_personal_account", "nudge")
 
 
 def load_managed_policy(path: Path | None = None) -> dict | None:
@@ -1564,6 +1574,8 @@ def _validate_managed_policy(policy: dict) -> None:
         validate_discovery_mode(policy["discovery_mode"])
     if "on_personal_account" in policy:
         validate_on_personal_account(policy["on_personal_account"])
+    if "nudge" in policy:
+        validate_nudge(policy["nudge"])
     if "sync" in policy and policy["sync"] not in SYNC_LEVELS:
         raise ValueError("sync must be " + ", ".join(SYNC_LEVELS[:-1])
                          + " or " + SYNC_LEVELS[-1])
@@ -1823,6 +1835,8 @@ def apply_policy_update(policy: dict, payload: dict) -> dict:
         out["discovery_mode"] = validate_discovery_mode(payload["discovery_mode"])
     if "on_personal_account" in payload:
         out["on_personal_account"] = validate_on_personal_account(payload["on_personal_account"])
+    if "nudge" in payload:
+        out["nudge"] = validate_nudge(payload["nudge"])
     for key in ("keep_text", "notice"):
         if key in payload:
             if not isinstance(payload[key], bool):
@@ -2344,6 +2358,24 @@ class Feed:
         while len(self.sightings) > self._SIGHTINGS_MAX:
             self.sightings.pop(next(iter(self.sightings)))
 
+    def _note_discovered(self, r: dict, date: str, ts: str) -> None:
+        """A site the extension's broad mode spotted (``browser.ai.discovered``): host-level facts only. Every row is
+        sealed (replaying the ledger seals nothing twice); one sighting per host per day goes to Shield Sync as
+        ``app_seen`` with source ``browser``."""
+        row = clean_discovered_row(r, wall_clock=r.get("wall_clock"))
+        if row is None:
+            return
+        payload = {"id": self._current_id, **{k: row[k] for k in _DISCOVERED_FIELDS if k in row}}
+        seal = self.seals.stamp(payload)
+        key = f"browser {row['domain']} {date}"  # one sighting per host per day
+        if key in self.sightings:
+            return
+        self.sightings[key] = {
+            "_sighting": True, "id": self._current_id, "host": row["domain"], "app": None,
+            "source": "browser", "seal": seal, "date": date, "ts": ts}
+        while len(self.sightings) > self._SIGHTINGS_MAX:
+            self.sightings.pop(next(iter(self.sightings)))
+
     def sync_items(self) -> list[dict]:
         """What Shield Sync reads: the feed rows and the unreadable-app sightings."""
         return [*self.items, *self.sightings.values()]
@@ -2358,6 +2390,9 @@ class Feed:
         keep_text = bool(self._policy.get("keep_text"))
         if kind == "desktop.meta":
             self._note_sighting(r, date, ts)
+            return
+        if kind == BROWSER_DISCOVERED_KIND:
+            self._note_discovered(r, date, ts)
             return
         if kind in ("desktop.chat.request", "desktop.verdict.denied"):
             app = r.get("app") or "claude"
@@ -3071,10 +3106,56 @@ def _tool_join_keys(row: dict) -> dict:
 
 _BROWSER_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}")
 
+#: A site the extension's broad mode spotted (tests/fixtures/coriqo_contract/browser.ai.discovered.json): host-level
+#: facts only. Validated strictly and whole: a row with any other field, or any field out of shape, is refused.
+BROWSER_DISCOVERED_KIND = "browser.ai.discovered"
+_DISCOVERED_FIELDS = ("kind", "domain", "signal", "confidence", "first_seen", "model")
+_DISCOVERED_ALLOWED = frozenset({"kind", "v", "domain", "signal", "confidence", "first_seen", "model",
+                                 "sent_at", "row_id", "wall_clock"})
+_DISCOVERED_HOST = re.compile(
+    r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+")
+_DISCOVERED_SIGNALS = ("request_shape", "stream_shape", "dom")
+_ROW_ID = re.compile(r"[A-Za-z0-9-]{8,64}")
+_SENT_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,15}Z")
+
+
+def clean_discovered_row(row: object, *, wall_clock: object = None) -> dict | None:
+    """A ``browser.ai.discovered`` row as the ledger keeps it, or ``None``. The host is a bare DNS name of two or more
+    labels (no path, port or URL), ``signal`` a non-empty list from a fixed set, ``confidence`` a number from 0 to 1,
+    ``first_seen`` epoch milliseconds, and ``model`` (optional) a model id as ``shield_ai_shapes`` reads one."""
+    if not isinstance(row, dict) or row.get("kind") != BROWSER_DISCOVERED_KIND or set(row) - _DISCOVERED_ALLOWED:
+        return None
+    if "v" in row and (type(row["v"]) is not int or row["v"] != 1):
+        return None
+    domain, signal, conf, first = row.get("domain"), row.get("signal"), row.get("confidence"), row.get("first_seen")
+    if not (isinstance(domain, str) and _DISCOVERED_HOST.fullmatch(domain)):
+        return None
+    if not (isinstance(signal, list) and signal and all(isinstance(x, str) and x in _DISCOVERED_SIGNALS for x in signal)):
+        return None
+    if not (isinstance(conf, (int, float)) and not isinstance(conf, bool) and math.isfinite(conf) and 0 <= conf <= 1):
+        return None
+    if not (type(first) is int and 0 <= first < 2**53):
+        return None
+    model = row.get("model")
+    if model is not None and not (isinstance(model, str) and _AI_MODEL.fullmatch(model)):
+        return None
+    out: dict = {"kind": BROWSER_DISCOVERED_KIND,
+                 "wall_clock": wall_clock if isinstance(wall_clock, str) else time.strftime("%Y-%m-%d %H:%M:%S"),
+                 "domain": domain, "signal": list(dict.fromkeys(signal)), "confidence": conf, "first_seen": first}
+    if model is not None:
+        out["model"] = model
+    if isinstance(row.get("sent_at"), str) and _SENT_AT.fullmatch(row["sent_at"]):
+        out["sent_at"] = row["sent_at"]
+    if isinstance(row.get("row_id"), str) and _ROW_ID.fullmatch(row["row_id"]):
+        out["row_id"] = row["row_id"]
+    return out
+
 
 def clean_browser_row(row: object) -> dict | None:
     """Keep only the fields a browser row is allowed to carry. Anything else,
     message text included, is dropped before it can reach the ledger."""
+    if isinstance(row, dict) and row.get("kind") == BROWSER_DISCOVERED_KIND:
+        return clean_discovered_row({k: v for k, v in row.items() if k != "wall_clock"})
     if not isinstance(row, dict) or row.get("kind") not in BROWSER_KINDS:
         return None
     out: dict = {"kind": row["kind"],
@@ -3247,6 +3328,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
 
     # Dedupe across the extension's batch retries; shared by all requests.
     browser_dedupe = {"ids": set(), "order": []}
+    # Each request runs on its own thread: the row_id check, the ledger write and the dedupe add happen under this
+    # lock, so two overlapping sends of one batch cannot both write a row (no network I/O is done while it is held).
+    browser_write_lock = threading.Lock()
     # Call times in the last minute. The paired extension's budgets are spent only
     # by authenticated calls; rejects have their own cap, so a page or another
     # extension hammering the endpoints can't use up the real extension's budget.
@@ -3528,36 +3612,67 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             policy = load_policy(cfg)
             accepted = 0
-            for row in rows[:200]:
-                clean = clean_browser_row(row)
-                if clean is None:
-                    continue
-                # The extension retries its batch after network trouble; a
-                # row sealed twice reads as two chats. row_id (a uuid from
-                # the extension) is the dedupe key, kept for the last 1000 —
-                # far beyond any retry window the extension has.
-                rid = clean.get("row_id")
-                if rid:
-                    if rid in browser_dedupe["ids"]:
+            skipped: dict[str, int] = {}
+            # The row_id of every spotted-site row in this request that is in the record (written and sealed now, or
+            # a retried row_id written earlier): the extension marks a sighting reported only when it is named here.
+            discovered_kept: list[str] = []
+            write_failed = False
+            with browser_write_lock:
+                for row in rows[:200]:
+                    clean = clean_browser_row(row)
+                    if clean is None:
                         continue
-                    browser_dedupe["ids"].add(rid)
-                    browser_dedupe["order"].append(rid)
-                    if len(browser_dedupe["order"]) > 1000:
-                        for old in browser_dedupe["order"][:-500]:
-                            browser_dedupe["ids"].discard(old)
-                        del browser_dedupe["order"][:-500]
-                if not policy["apps"].get(clean.get("app") or "claude"):
-                    continue
-                append_row(cfg.ledger, clean)
-                accepted += 1
+                    discovered = clean["kind"] == BROWSER_DISCOVERED_KIND
+                    # Not a chat app's row. Broad mode is admin-only: Shield keeps these only when its own policy says
+                    # discovery_mode "broad", whatever the extension was told. Checked before the row_id dedupe, so a
+                    # skipped row never enters it (a retry of it is skipped again, not taken for kept).
+                    if discovered and policy.get("discovery_mode") != "broad":
+                        skipped[BROWSER_DISCOVERED_KIND] = skipped.get(BROWSER_DISCOVERED_KIND, 0) + 1
+                        continue
+                    # The extension retries its batch after network trouble; a
+                    # row sealed twice reads as two chats. row_id (a uuid from
+                    # the extension) is the dedupe key, kept for the last 1000 —
+                    # far beyond any retry window the extension has.
+                    rid = clean.get("row_id")
+                    if rid and rid in browser_dedupe["ids"]:
+                        if discovered and rid not in discovered_kept:
+                            discovered_kept.append(rid)  # written when it first came
+                        continue
+                    if not discovered and not policy["apps"].get(clean.get("app") or "claude"):
+                        continue
+                    try:
+                        append_row(cfg.ledger, clean)
+                    except OSError:
+                        # Not written: its row_id stays out of the dedupe set, so the extension's retry writes it then.
+                        write_failed = True
+                        break
+                    # Only a row that is on disk counts as seen: a retry of it is a duplicate from here on.
+                    if rid:
+                        browser_dedupe["ids"].add(rid)
+                        browser_dedupe["order"].append(rid)
+                        if len(browser_dedupe["order"]) > 1000:
+                            for old in browser_dedupe["order"][:-500]:
+                                browser_dedupe["ids"].discard(old)
+                            del browser_dedupe["order"][:-500]
+                    accepted += 1
+                    if discovered and rid and rid not in discovered_kept:
+                        discovered_kept.append(rid)
             # Seal now, not on the watcher's next tick: the gap between "a row
             # is on disk" and "a row is sealed" is where an edit costs nothing.
             # poll() is locked, so this can't race the watcher into sealing a
             # row twice.
             if accepted:
                 feed.poll()
-            self._send(200, json.dumps(
-                {"accepted": accepted, "sealed_total": feed.seals.total}).encode())
+            if write_failed:
+                # The whole batch is retried; the rows already written are duplicates then, the rest are written.
+                self._send(503, b'{"error":"could not write the record"}')
+                return
+            # New keys only: an older extension reads the same accepted / sealed_total as before.
+            reply: dict = {"accepted": accepted, "sealed_total": feed.seals.total,
+                           "discovered_kept": discovered_kept}
+            if skipped:
+                reply["skipped"] = skipped
+            self._send(200, json.dumps(reply).encode())
 
         def _read_json(self, cap: int):
             """The JSON body, or None after answering 400. Content-Length must be a plain

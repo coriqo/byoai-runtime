@@ -58,3 +58,14 @@ def test_events_body_carries_only_batchin_fields():
         for key in row["flags"]:
             tier, _, rule = key.partition(":")
             assert tier in ("high", "pii", "agent", "conduct") and rule
+
+
+def test_ai_discovered_field_canonical_bytes_and_contract_rows():
+    """The optional ai_discovered field: the same bytes as the extension's canonicalJson (confidence is a fraction,
+    written as RFC 8785 numbers), and every row is a valid browser.ai.discovered contract row."""
+    from tests.test_coriqo_contract_fixtures import ok
+
+    doc = json.loads((ROOT / "tests" / "fixtures" / "browser_sync_ai_discovered.json").read_text())
+    assert canonicalize(doc["body"]).decode() == doc["canonical"]
+    rows = doc["body"]["ai_discovered"]
+    assert rows and all(ok("browser.ai.discovered", r) for r in rows)

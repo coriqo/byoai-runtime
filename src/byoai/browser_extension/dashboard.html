@@ -143,6 +143,15 @@
     </section>
   </div>
 
+  <section id="spotted">
+    <h2>Unknown AI tools spotted <span class="muted" id="spotted-count"></span></h2>
+    <table id="spotted-table" hidden>
+      <thead><tr><th>Site</th><th>First seen</th><th>Last seen</th><th>How</th><th>Model</th></tr></thead>
+      <tbody id="spotted-rows"></tbody>
+    </table>
+    <p class="muted" id="spotted-note"></p>
+  </section>
+
   </div>
 
   <div id="view-timeline" role="tabpanel" aria-labelledby="tab-timeline" hidden>
@@ -181,6 +190,7 @@
 <script src="coriqo-link.js"></script>
 <script src="consent.js"></script>
 <script src="shield-stats.js"></script>
+<script src="discovery.js"></script>
 <script src="dashboard.js"></script>
 </body>
 </html>

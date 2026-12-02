@@ -10,6 +10,13 @@
  * is Coriqo's closed `DailyIn` row and nothing else: never message text, never
  * a replaced value, never a URL, never the warned count.
  *
+ * Separately, only while broad mode is on (discovery.js) and sharing is on,
+ * the sites broad mode spotted go in their own signed upload (discoveredOnce):
+ * one contract row per host ({v, domain, signal, confidence, first_seen,
+ * model?}: host-level facts, never text, a URL or a path), each host at most
+ * once per local day. It never shares a request, a batch id or an outcome with
+ * the counts, receipts, accounts or anchors.
+ *
  * Coriqo adds every daily row it accepts to its total, so what is sent is the
  * increase since the last acknowledged batch (`sent`), and a batch that may
  * have landed is resent unchanged (same rows, same `batch_id`) until Coriqo
@@ -35,16 +42,22 @@
 
   /*
    * RFC 8785 canonical JSON for the values these bodies hold (objects, arrays,
-   * strings, integers, booleans, null): keys sorted by UTF-16 code units, no
+   * strings, numbers, booleans, null): keys sorted by UTF-16 code units, no
    * whitespace, strings escaped as JSON.stringify does. Byte-identical to
-   * byoai.recorder.canonical.canonicalize for the same input; anything it
-   * cannot promise that for (a fraction, NaN, undefined) is refused.
+   * byoai.recorder.canonical.canonicalize for the same input. Integers must be
+   * safe integers (as before); a fraction (only `confidence` in ai_discovered
+   * has one) is written as ECMAScript's Number-to-string, which is what RFC 8785
+   * specifies. NaN, infinities and undefined are refused.
    */
   function canonicalJson(value) {
     if (value === null || typeof value === 'boolean') return JSON.stringify(value)
     if (typeof value === 'string') return JSON.stringify(value)
     if (typeof value === 'number') {
-      if (!Number.isSafeInteger(value)) throw new Error('canonical: integers only')
+      if (!Number.isFinite(value)) throw new Error('canonical: finite numbers only')
+      if (Number.isInteger(value)) {
+        if (!Number.isSafeInteger(value)) throw new Error('canonical: integers must be safe')
+        return String(value === 0 ? 0 : value) // -0 is written 0
+      }
       return String(value)
     }
     if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
@@ -392,6 +405,76 @@
     return settle(c)
   }
 
+  const MAX_DISCOVERED_PER_BATCH = 50
+
+  /* Contract rows (discovery.js wireRows) for hosts not yet sent on local day `day`, at most 50. */
+  function discoveredBatch({ all, sentDays, day }) {
+    const sent = sentDays && typeof sentDays === 'object' ? sentDays : {}
+    return (Array.isArray(all) ? all : []).filter((r) => r && typeof r.domain === 'string' && sent[r.domain] !== day)
+      .slice(0, MAX_DISCOVERED_PER_BATCH)
+  }
+
+  /* `discovered_sent` after Coriqo took `rows` on `day`: only today's hosts are kept. */
+  function markDiscoveredSent(sentDays, rows, day) {
+    const out = {}
+    for (const [h, d] of Object.entries(sentDays && typeof sentDays === 'object' ? sentDays : {})) if (d === day) out[h] = d
+    for (const r of rows) out[r.domain] = day
+    return out
+  }
+
+  /* The spotted-sites upload's body: the BatchIn envelope with no daily rows, and ai_discovered. */
+  async function discoveredBody({ deviceId, rows, day, now, subtle }) {
+    const basis = `${deviceId}|ai_discovered|${day}|${canonicalJson(rows.map((d) => [d.domain, d.first_seen]))}`
+    const id = toHex(await subtle.digest('SHA-256', new TextEncoder().encode(basis)))
+    return { device_id: deviceId, sent_at: isoNow(now), level: 'daily', batch_id: id, daily: [], ai_discovered: rows }
+  }
+
+  /*
+   * The spotted sites (discovery.js wireRows, passed only while broad mode is on), in their own signed upload to the
+   * same route, after the counts' round and only once Coriqo gave this device its policy. Hosts already sent this
+   * local day are left out; nothing new means no request. Like the counts batch, a batch sent without a definite
+   * answer (`discovered_inflight`) is resent with the same rows and batch_id until it gets one (only sent_at is
+   * fresh, as Coriqo refuses a stale one); hosts spotted meanwhile wait for the next batch. Its outcome touches only
+   * its own state:
+   *   accepted (and not refused in the reply)    the hosts are marked sent for the day (`discovered_sent`)
+   *   any 4xx, or a 2xx whose ai_discovered is refused   held for a day (`discovered_hold_until`)
+   *   offline or 5xx                              nothing changes; tried again on the next tick
+   */
+  async function discoveredOnce({ fetchImpl, sign, subtle, device, state: was, discovered, localDay, now }) {
+    const state = { ...(was || {}) }
+    if (state.stopped || !state.policy_at) return { state, outcome: 'nothing' }
+    if (Number.isFinite(state.discovered_hold_until) && state.discovered_hold_until > now) return { state, outcome: 'held' }
+    let pending = state.discovered_inflight
+    if (!(pending && Array.isArray(pending.rows) && pending.rows.length && typeof pending.batch_id === 'string' && typeof pending.day === 'string')) {
+      if (!Array.isArray(discovered) || typeof localDay !== 'function') return { state, outcome: 'nothing' }
+      const day = localDay(now)
+      const rows = discoveredBatch({ all: discovered, sentDays: state.discovered_sent, day })
+      if (!rows.length) return { state, outcome: 'nothing' }
+      const fresh = await discoveredBody({ deviceId: device.device_id, rows, day, now, subtle })
+      pending = { day, rows, batch_id: fresh.batch_id }
+      state.discovered_inflight = pending
+    }
+    const { day, rows } = pending
+    const body = { device_id: device.device_id, sent_at: isoNow(now), level: 'daily', batch_id: pending.batch_id, daily: [], ai_discovered: rows }
+    const r = await postSigned({ fetchImpl, base: device.base, path: EVENTS_PATH, deviceId: device.device_id, body, sign })
+    const day24 = 24 * 60 * 60 * 1000
+    if (r.status >= 200 && r.status < 500) state.discovered_inflight = null // a definite answer
+    if (r.status >= 200 && r.status < 300) {
+      if (r.body && r.body.ai_discovered && r.body.ai_discovered.status === 'rejected') {
+        state.discovered_hold_until = now + day24
+        return { state, outcome: 'held' }
+      }
+      state.discovered_sent = markDiscoveredSent(state.discovered_sent, rows, day)
+      state.discovered_hold_until = null
+      return { state, outcome: 'ok' }
+    }
+    if (r.status >= 400 && r.status < 500) {
+      state.discovered_hold_until = now + day24
+      return { state, outcome: 'held' }
+    }
+    return { state, outcome: 'retry' }
+  }
+
   /* Redeem the one-time token for this browser's key on Coriqo's unchanged POST /v1/enroll. */
   async function redeem({ fetchImpl, base, token, publicKeyHex }) {
     if (typeof token !== 'string' || !token || token.length > 512) throw new Error('bad_token')
@@ -410,7 +493,8 @@
   }
 
   const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
-    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, anchorBatch, accountRows, POLICY_PATH, EVENTS_PATH }
+    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, anchorBatch, accountRows,
+    discoveredBatch, markDiscoveredSent, discoveredBody, discoveredOnce, POLICY_PATH, EVENTS_PATH }
   root.BrowserSync = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

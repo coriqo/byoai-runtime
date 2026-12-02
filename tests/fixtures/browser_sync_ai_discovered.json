@@ -1,0 +1,42 @@
+{
+  "_comment": "The spotted-sites upload of a browser connected on its own (browser-sync.js discoveredOnce): the BatchIn envelope with no daily rows and the ai_discovered field, one contract row per spotted host (tests/fixtures/coriqo_contract/browser.ai.discovered.json). Shared by tests/integrations/test_browser_sync_vector.py (Python canonical JSON) and web/tests/extension/browser-sync.test.mjs (extension canonicalJson): confidence is the only fraction, written as RFC 8785 numbers. Coriqo must accept this upload (the private half).",
+  "body": {
+    "device_id": "3f1c2a9e-7b4d-4e2a-9c1f-0a1b2c3d4e5f",
+    "sent_at": "2026-12-01T12:00:00Z",
+    "level": "daily",
+    "batch_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "daily": [],
+    "ai_discovered": [
+      {
+        "v": 1,
+        "domain": "www.genspark.ai",
+        "signal": [
+          "request_shape",
+          "stream_shape"
+        ],
+        "confidence": 0.95,
+        "first_seen": 1764590000000,
+        "model": "gpt-4o"
+      },
+      {
+        "v": 1,
+        "domain": "chat.example-ai.com",
+        "signal": [
+          "stream_shape"
+        ],
+        "confidence": 0.8,
+        "first_seen": 1764400000000
+      },
+      {
+        "v": 1,
+        "domain": "ai.example.org",
+        "signal": [
+          "request_shape"
+        ],
+        "confidence": 0.9,
+        "first_seen": 1764500000000
+      }
+    ]
+  },
+  "canonical": "{\"ai_discovered\":[{\"confidence\":0.95,\"domain\":\"www.genspark.ai\",\"first_seen\":1764590000000,\"model\":\"gpt-4o\",\"signal\":[\"request_shape\",\"stream_shape\"],\"v\":1},{\"confidence\":0.8,\"domain\":\"chat.example-ai.com\",\"first_seen\":1764400000000,\"signal\":[\"stream_shape\"],\"v\":1},{\"confidence\":0.9,\"domain\":\"ai.example.org\",\"first_seen\":1764500000000,\"signal\":[\"request_shape\"],\"v\":1}],\"batch_id\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"daily\":[],\"device_id\":\"3f1c2a9e-7b4d-4e2a-9c1f-0a1b2c3d4e5f\",\"level\":\"daily\",\"sent_at\":\"2026-12-01T12:00:00Z\"}"
+}

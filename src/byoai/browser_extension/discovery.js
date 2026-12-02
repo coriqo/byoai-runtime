@@ -13,7 +13,11 @@
  * What is kept, per host, in chrome.storage.local `ai_discovered`: the host
  * name, which signals were seen, a confidence, first and last seen times and a
  * short model id if the request named one. Never text, a URL path or a body.
- * It stays on this device: nothing here is sent anywhere.
+ *
+ * Reported (host-level facts only, see wireRow) in exactly two cases, both
+ * while broad mode is on: to a paired Shield as a `browser.ai.discovered` row,
+ * at most once per host per local day; or, for a browser connected to Coriqo
+ * on its own with daily counts shared, in that upload's `ai_discovered` field.
  */
 (function (root) {
   'use strict'
@@ -27,9 +31,22 @@
   const SIGNALS = ['request_shape', 'stream_shape']
   const SHAPES = ['chat_messages', 'generate_content', 'prompt_completion', 'sse_delta']
   const MODEL = /^[A-Za-z0-9._:/-]{1,64}$/
+  // The shared wire contract (tests/fixtures/coriqo_contract/browser.ai.discovered.json): a bare DNS name of two or
+  // more labels, signals from a fixed set, and a model id from a closed charset (no "/").
+  const WIRE_HOST = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/
+  const WIRE_SIGNALS = ['request_shape', 'stream_shape', 'dom']
+  const WIRE_MODEL = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/
+  const REPORTED_KEY = 'ai_discovered_reported' // { host: 'YYYY-MM-DD' }: the local day Shield accepted a row for it
+  // { until }: the paired Shield answered that it skips these rows (its own policy is not broad); none sent to it till then.
+  const SHIELD_OFF_KEY = 'ai_discovered_shield_off'
+  // What the popup and the activity page read to say whether spotted sites are reported, and where to.
+  const REPORT_KEYS = [STATUS_KEY, 'pinned_shield', SHIELD_OFF_KEY, 'coriqo_browser_device', 'coriqo_browser_share', 'coriqo_browser_state']
+  const BADGE_TEXT = ' ' // a blank badge: Chrome draws it as a small dot in the badge colour
+  const BADGE_COLOR = '#d97706'
 
   const MAIN_JS = ['shield-ai-shapes.js', 'discover-main.js']
-  const ISO_JS = ['discovery.js', 'discover-relay.js']
+  // work-scope.js and shield-nudge.js: the admin's optional notice on a spotted site (see discover-relay.js).
+  const ISO_JS = ['discovery.js', 'work-scope.js', 'shield-nudge.js', 'discover-relay.js']
 
   /**
    * The mode in force. A managed value (the browser's admin policy) wins over
@@ -144,11 +161,109 @@
     return cur
   }
 
-  /** The popup's line for a discovered host. */
-  const popupLine = (host) => `${host} looks like an AI tool (seen by its network traffic). Shield doesn't check it yet.`
+  /** The popup's line for a discovered host; `reported` adds that the organisation is told about it. */
+  const popupLine = (host, reported) => `${host} looks like an AI tool (seen by its network traffic). Shield doesn't check it yet.` +
+    (reported ? ' Reported to your organisation as an unregistered AI tool.' : '')
 
-  const api = { ALL_URLS, STORE_KEY, STATUS_KEY, MAX_HOSTS, ID_PREFIX, MAIN_JS, ISO_JS, effectiveMode, hostsOfMatches, definitions,
-    planDiscovery, validMessage, confidenceFor, hostOfTabUrl, cleanMap, mergeSighting, popupLine }
+  /** The local calendar day of a time, "YYYY-MM-DD". */
+  function localDay(ms) {
+    const d = new Date(ms)
+    const p = (n) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+  }
+
+  /**
+   * The contract row for one stored entry, {v, domain, signal, confidence, first_seen, model?}, or null when it does
+   * not fit the contract. A model id the contract cannot carry (one with a "/") is left out, not the row.
+   * Never last_seen, text, a path or a URL.
+   */
+  function wireRow(e) {
+    if (!e || typeof e !== 'object' || typeof e.domain !== 'string' || !WIRE_HOST.test(e.domain)) return null
+    if (!Array.isArray(e.signal) || !e.signal.length || !e.signal.every((s) => WIRE_SIGNALS.includes(s))) return null
+    const c = e.confidence
+    if (typeof c !== 'number' || !Number.isFinite(c) || c < 0 || c > 1) return null
+    if (!Number.isSafeInteger(e.first_seen) || e.first_seen < 0) return null
+    const row = { v: 1, domain: e.domain, signal: [...new Set(e.signal)], confidence: c, first_seen: e.first_seen }
+    if (typeof e.model === 'string' && WIRE_MODEL.test(e.model)) row.model = e.model
+    return row
+  }
+
+  /** Every stored entry as a contract row, most recently seen first, at most `max`. */
+  function wireRows(map, max = MAX_HOSTS) {
+    const clean = cleanMap(map)
+    return Object.values(clean).sort((a, b) => b.last_seen - a.last_seen).map(wireRow).filter(Boolean).slice(0, max)
+  }
+
+  /**
+   * Where spotted sites go, from the stored keys in REPORT_KEYS and the managed `coriqo_browser_sync`:
+   * 'shield' with a paired Shield (null while that Shield said it skips them: a browser with a Shield never uploads to
+   * Coriqo itself), 'coriqo' for a browser connected to Coriqo on its own with daily counts shared (the same rule as
+   * browser-sync.js sharePolicy), else null. Always null unless broad mode is on.
+   */
+  function reportRoute(store, managedSync, now = Date.now()) {
+    const s = store && typeof store === 'object' ? store : {}
+    if (!s[STATUS_KEY] || s[STATUS_KEY].mode !== 'broad') return null
+    if (s.pinned_shield) {
+      const off = s[SHIELD_OFF_KEY]
+      return off && Number.isFinite(off.until) && off.until > now ? null : 'shield'
+    }
+    const dev = s.coriqo_browser_device
+    if (!dev || typeof dev !== 'object' || !dev.device_id) return null
+    if (s.coriqo_browser_state && s.coriqo_browser_state.stopped) return null
+    if (managedSync === 'off') return null
+    if (managedSync !== 'daily' && s.coriqo_browser_share && s.coriqo_browser_share.on === false) return null
+    return 'coriqo'
+  }
+
+  /** Should a row for `host` be queued to Shield now? Once per host per local day. */
+  const shouldReport = (reported, host, day) => !(reported && typeof reported === 'object' && reported[host] === day)
+
+  /**
+   * The reported-day map after Shield kept a row of `host` spotted on local day `day`, as seen on `today` (default:
+   * the same day). Only entries for `today` and the newly marked one are kept, and a host's day never moves back, so a
+   * row from yesterday delivered after midnight marks yesterday and leaves today's sighting still to send.
+   */
+  function markReported(reported, host, day, today = day) {
+    const out = {}
+    if (reported && typeof reported === 'object') for (const [h, d] of Object.entries(reported)) if (d === today) out[h] = d
+    if (!(typeof out[host] === 'string' && out[host] >= day)) out[host] = day
+    return out
+  }
+
+  /**
+   * The toolbar badge for a tab: a small amber dot on a spotted site while broad mode is on, else null.
+   * `warning` (the record warning, "!") always wins, so it is null then too.
+   */
+  function badgeFor({ host, map, status, warning }) {
+    if (warning || !host || !status || status.mode !== 'broad') return null
+    if (!cleanMap(map)[host]) return null
+    return { text: BADGE_TEXT, color: BADGE_COLOR, title: `Shield spotted ${host} as an AI tool by its traffic. Shield doesn't check it yet; nothing is blocked.` }
+  }
+
+  const SIGNAL_WORDS = { request_shape: 'its requests', stream_shape: 'its reply stream', dom: 'the page' }
+
+  /**
+   * What the activity page shows: the spotted sites, most recently seen first, with the signals in plain words, and
+   * the line under them. `route` is reportRoute's answer. Pure, so the page and the tests share it.
+   */
+  function spottedView({ map, status, route }) {
+    const rows = Object.values(cleanMap(map)).sort((a, b) => b.last_seen - a.last_seen).map((d) => ({
+      host: d.domain, first_seen: d.first_seen, last_seen: d.last_seen, model: d.model || null,
+      signals: `Seen by ${d.signal.map((s) => SIGNAL_WORDS[s] || s).join(' and ')}`,
+    }))
+    const broad = !!(status && status.mode === 'broad')
+    let note
+    if (!broad) note = 'Spotting unknown AI tools is off. Your administrator can turn it on (broad mode); there is no switch for it here.'
+    else if (!status.on) note = status.error || 'Spotting is on but waiting: allow it with the switch on the Settings page, and keep capture on.'
+    else if (!rows.length) note = 'No unknown AI tools spotted yet. Sites appear here when their traffic looks like a chat with an AI model.'
+    else note = route ? 'These sites are reported to your organisation as unregistered AI tools: the site name, how it was spotted, when, and a model name. Never text or page addresses.'
+      : 'Kept on this computer only. Nothing is blocked on these sites.'
+    return { count: broad ? rows.length : 0, rows: broad ? rows : [], reported: broad && !!route && rows.length > 0, note }
+  }
+
+  const api = { ALL_URLS, STORE_KEY, STATUS_KEY, REPORTED_KEY, SHIELD_OFF_KEY, REPORT_KEYS, MAX_HOSTS, ID_PREFIX, MAIN_JS, ISO_JS, BADGE_TEXT, BADGE_COLOR,
+    effectiveMode, hostsOfMatches, definitions, planDiscovery, validMessage, confidenceFor, hostOfTabUrl, cleanMap, mergeSighting,
+    popupLine, localDay, wireRow, wireRows, reportRoute, shouldReport, markReported, badgeFor, spottedView }
   root.SHIELD_DISCOVERY = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

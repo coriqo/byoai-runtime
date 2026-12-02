@@ -103,6 +103,17 @@ with `x-coriqo-device` and `x-coriqo-signature`.
   and nothing else: `seal`, `chars`, `tool`, `provider` and `model` are `null`,
   `flags` is empty, `verdict` is `observed`. It has no seal because nothing
   about the traffic was recorded. At `daily` level it is not counted.
+  With `source: "browser"` it is an AI site the browser extension's broad
+  mode spotted (a sealed `browser.ai.discovered` row on the device, kept only
+  when Shield's own policy says `discovery_mode: "broad"`; otherwise Shield
+  drops them and its reply to the extension says `"skipped":
+  {"browser.ai.discovered": n}`; the extension counts a sighting as reported
+  only when the reply's `discovered_kept` names its `row_id`, which also covers
+  a retried row written earlier, and marks it for the local day it was
+  spotted), with the
+  same fields: `app` is the host, `seal` is `null` here too, and the signals
+  and confidence stay on the device, since the event schema has no field for
+  them.
 
 - `flags` are rule ids from Shield's fixed rule set; the text a rule matched
   is never included.
@@ -135,3 +146,30 @@ Activity sync has its own retry state, separate from the checkpoint's: a
 failing events route never slows or blocks the seal. A backlog is sent in up to ten batches per window. Failures back off from one
 minute, doubling, capped at six hours, honouring `Retry-After`. Events are kept
 in a persisted outbox and dropped only after a `200`.
+
+## Spotted AI sites from a browser connected on its own
+
+A browser linked to Coriqo without the Shield app (`device_kind: "browser"`)
+sends the AI sites its broad mode spotted in a separate signed upload to the
+same route, never inside its daily-counts batch:
+
+```json
+{"device_id": "…", "sent_at": "2026-12-01T12:00:00Z", "level": "daily",
+ "batch_id": "<64 hex>", "daily": [],
+ "ai_discovered": [{"v": 1, "domain": "chat.example-ai.com",
+                    "signal": ["request_shape"], "confidence": 0.9,
+                    "first_seen": 1764400000000, "model": "example-1"}]}
+```
+
+Each row is a `browser.ai.discovered` contract row
+(`tests/fixtures/coriqo_contract/browser.ai.discovered.json`); at most 50, each
+host at most once per local day, only while broad mode and sharing are on.
+`batch_id` is sha256 over the device id, the day and the hosts with their first
+sighting. A batch sent without a definite answer is resent with the same rows
+and `batch_id` (only `sent_at` is fresh) until it gets a 2xx or 4xx; hosts
+spotted meanwhile wait for the next batch. Coriqo must accept this body (the
+private half), drop a repeated `batch_id`, and should also de-duplicate rows
+by (device, domain, day), since a host can come again in a later batch. A 2xx marks the
+hosts sent; any 4xx (or a 2xx whose `ai_discovered.status` is `rejected`) holds
+spotted sites for a day; offline or 5xx is retried on the next hourly tick. Its
+outcome never affects the counts upload, and theirs never affects it.
