@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Extension: *Open dashboard* on the Connect screen opens this computer's own page in Coriqo (`/login?tenant=<slug>&next=/agents/devices/<device_id>`, the id from the link), or the person's device list in that workspace (`next=/my-devices`) before it is connected, instead of Coriqo's home page for whichever workspace the browser used last. The link follows the workspace picked in the list, and the link record now keeps `device_id`.
+
 ### Security
 - Shield pairs the official browser extension on its own only when it presents a one-time ticket from a new native messaging host, `com.coriqo.shield` (`byoai.integrations.shield_native`), which Chrome lets only the listed extension IDs reach. An extension's Origin header alone no longer pairs. `/api/coriqo/link` and `/api/coriqo/proof` now also require the pairing secret (`X-Shield-Pair`). Shield registers the host for this user's Chromium browsers when it starts; `byoai-shield install-native-host [--uninstall]` does it by hand. The extension (0.12.0) adds the `nativeMessaging` permission. Extensions already paired keep their secret. An `approve-browser` approval now allows one pairing within 15 minutes; older approvals are not honoured. Without the helper (a browser it does not register, or Windows for now) the official extension cannot pair; it is never offered to `approve-browser`, and Coriqo linking waits for the pairing.
 
