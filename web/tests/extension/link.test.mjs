@@ -111,8 +111,9 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     expect(seen.filter((s) => s === 'POST /v1/enroll').length).toBe(1)
 
     // The sign-in stays after the link, with its refresh token and the Coriqo it came from, to be renewed.
+    // The access token is not kept once linked: a later use renews for one.
     const kept = await worker.evaluate(() => chrome.storage.local.get('coriqo_session').then((v) => v.coriqo_session))
-    expect(kept.access_token).toBe('at_1')
+    expect(kept.access_token).toBeUndefined()
     expect(kept.refresh_token).toMatch(/^rt_/)
     expect(kept.base).toBe(base)
     expect(kept.email).toBe('a@b.test')

@@ -34,6 +34,10 @@ const ROLLBACK_KEY = 'rollback'
 // queued, sent or counted until it exists; withdrawing it removes it again.
 const CONSENT_KEY = 'consent'
 importScripts('consent.js', 'managed-settings.js', 'coriqo-link.js')
+importScripts('storage-gate.js')
+// Content scripts run inside AI sites: they get no direct access to chrome.storage.local, which holds the
+// Coriqo sign-in. What they need comes through 'cs.storage.*' messages, allowlisted in storage-gate.js.
+globalThis.CoriqoLink.closeStorageToContentScripts(chrome)
 const CONSENT_VERSION = globalThis.SHIELD_CONSENT_VERSION
 const isGranted = (value) => value?.version === CONSENT_VERSION
 // A synchronous copy of the stored choice. Every gate reads this right before it
@@ -766,6 +770,12 @@ let accountEpoch = 0
 let rekorEpoch = 0
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.type === 'cs.storage.get' || msg?.type === 'cs.storage.set') {
+    // Only our own scripts; the answer carries only that script's allowlisted keys (storage-gate.js).
+    if (sender.id !== chrome.runtime.id) { reply?.({ error: 'not allowed' }); return false }
+    globalThis.ShieldStorageGate.handle(msg, chrome.storage.local).then((r) => reply?.(r), () => reply?.({ error: 'failed' }))
+    return true
+  }
   if (msg?.type === 'account.row') {
     // Only our own content scripts, only while capture is on; the row is re-validated and tied to the tab's site.
     if (sender.id !== chrome.runtime.id || !sender.tab) { reply?.({ error: 'not allowed' }); return false }
@@ -1594,3 +1604,17 @@ async function handleRekor(msg) {
     lastAt: Number.isFinite(state.last_at) ? state.last_at : null, lastError: state.last_error || null,
   }
 }
+
+// Content scripts can't watch chrome.storage.local themselves (TRUSTED_CONTEXTS): changes to the keys they
+// may read are passed to every tab, filtered the same way as a read.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local') return
+  const mine = globalThis.ShieldStorageGate.filterChanges(changes)
+  if (!mine) return
+  chrome.tabs.query({}).then((tabs) => {
+    for (const t of tabs) {
+      if (t.id == null) continue
+      chrome.tabs.sendMessage(t.id, { type: 'cs.storage.changed', changes: mine }).catch(() => { /* no content script there */ })
+    }
+  }, () => {})
+})

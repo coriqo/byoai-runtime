@@ -115,3 +115,48 @@ describe('usableSession', () => {
     expect(L.renewAt({ expires_at: 1_000_000 })).toBeNull()
   })
 })
+
+const withoutAccess = (s) => { const rest = { ...s }; delete rest.access_token; return rest }
+
+describe('a session kept with only its refresh token (after a link)', () => {
+  it('dropAccessToken keeps the refresh token, email and workspace, and drops the access token', async () => {
+    const st = store({ coriqo_session: session() })
+    expect(await L.dropAccessToken(st, noLocks)).toBe(true)
+    expect(st.data.coriqo_session.access_token).toBeUndefined()
+    expect(st.data.coriqo_session).toMatchObject({ refresh_token: 'rt_0', email: 'a@b.test', tenant_slug: 'acme_usa' })
+    const none = store({ coriqo_session: session({ refresh_token: undefined }) })
+    expect(await L.dropAccessToken(none, noLocks)).toBe(false) // nothing to renew with: left as it is
+    expect(none.data.coriqo_session.access_token).toBe('at_0')
+  })
+
+  it('reads as signed in without calling Coriqo when no token is needed', async () => {
+    const kept = withoutAccess(session())
+    const st = store({ coriqo_session: kept })
+    const f = counted(reply(500, {}))
+    const got = await L.usableSession({ storage: st, fetchImpl: f, base: BASE, locks: noLocks })
+    expect(got.reason).toBe('ok')
+    expect(got.session.email).toBe('a@b.test')
+    expect(f.calls.length).toBe(0)
+  })
+
+  it('renews on demand when a token is needed, and stores the result still without the access token', async () => {
+    const kept = withoutAccess(session())
+    const st = store({ coriqo_session: kept })
+    const f = counted(reply(200, { access_token: 'at_1', refresh_token: 'rt_1', expires_in: 600 }))
+    const got = await L.usableSession({ storage: st, fetchImpl: f, base: BASE, locks: noLocks, needToken: true })
+    expect(got.reason).toBe('refreshed')
+    expect(got.session.access_token).toBe('at_1')
+    expect(f.calls[0].body.get('refresh_token')).toBe('rt_0')
+    expect(st.data.coriqo_session.access_token).toBeUndefined()
+    expect(st.data.coriqo_session.refresh_token).toBe('rt_1')
+  })
+
+  it('the worker\'s timed renewal keeps it without the access token', async () => {
+    const kept = withoutAccess(session({ expires_at: Date.now() + 60_000 }))
+    const st = store({ coriqo_session: kept })
+    const f = counted(reply(200, { access_token: 'at_1', refresh_token: 'rt_1', expires_in: 600 }))
+    expect((await L.usableSession({ storage: st, fetchImpl: f, base: BASE, locks: noLocks })).reason).toBe('refreshed')
+    expect(st.data.coriqo_session.access_token).toBeUndefined()
+    expect(L.renewAt(st.data.coriqo_session)).toBeGreaterThan(Date.now())
+  })
+})

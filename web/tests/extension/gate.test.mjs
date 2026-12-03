@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { JSDOM, VirtualConsole } from 'jsdom'
-import { fakeChannel, CONSENT_VERSION } from './port.mjs'
+import { fakeChannel, CONSENT_VERSION, viaWorker } from './port.mjs'
 import { REPO } from './env.mjs'
 
 const EXT = path.join(REPO, 'src', 'byoai', 'browser_extension')
@@ -72,8 +72,8 @@ function gate({ host = 'claude.ai', config = {}, html, consent = { version: CONS
     JSON, crypto, TextDecoder, TextEncoder, Uint8Array, ArrayBuffer,
     MessageChannel: function () { return fakeChannel() },
     setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), Date: { now: () => Date.now() },
-    chrome: { runtime: { lastError: undefined, sendMessage: (m, cb) => { if (m.type === 'agent.capture') w.rows.push(m.row); cb?.() } },
-      storage: { local: { get: (_k, cb) => cb({ consent, shield_policy: policy }) }, onChanged: { addListener() {} } } } })
+    chrome: viaWorker({ runtime: { lastError: undefined, sendMessage: (m, cb) => { if (m.type === 'agent.capture') w.rows.push(m.row); cb?.() } },
+      storage: { local: { get: (_k, cb) => cb({ consent, shield_policy: policy }) }, onChanged: { addListener() {} } } }) })
   win.postMessage = (_d, _o, transfer) => { w.port = transfer[0]; w.port.onmessage = (ev) => w.toPage.push(ev.data) }
   // The tests use a small rule set (as files.test.mjs does), so shield-rules.js is not loaded.
   for (const f of ['shield-sites.js', 'shield-core.js', 'consent.js', 'content-relay.js']) vm.runInContext(read(f), ctx)

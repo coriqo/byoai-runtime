@@ -5,6 +5,7 @@
  * must never be able to hang on "Checking Shield".
  */
 const el = (id) => document.getElementById(id)
+globalThis.CoriqoLink?.closeStorageToContentScripts() // before anything here writes the sign-in (see coriqo-link.js)
 
 const { FALLBACK_ENDPOINT, baseOf, withTimeout, send } = globalThis.ShieldCommon
 const LEGACY_ENDPOINT = 'http://127.0.0.1:8300/api/browser' // an old default, not a choice

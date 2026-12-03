@@ -62,12 +62,15 @@ function getClientId() {
 
 // The session, renewed first when its access token is about to run out (CoriqoLink.extensionSession).
 // `lastRenewal` says how that went: 'ended' when Coriqo refused, 'offline' (with `stale`) when it was unreachable.
+// `needToken`: the caller sends the access token now; a session kept with only its refresh token is renewed for it.
 let lastRenewal = { reason: 'none' }
-async function getSession() {
-  lastRenewal = await globalThis.CoriqoLink.extensionSession()
+async function getSession({ needToken = false } = {}) {
+  lastRenewal = await globalThis.CoriqoLink.extensionSession(globalThis.chrome, { needToken })
   return lastRenewal.session || null
 }
 const OFFLINE_TEXT = "Couldn't reach Coriqo to renew your sign-in. Check your connection and try again."
+
+globalThis.CoriqoLink?.closeStorageToContentScripts() // before anything here writes the sign-in (see coriqo-link.js)
 
 function setSession(session) {
   return new Promise((resolve) => chrome.storage.local.set({ [SESSION_KEY]: session },
@@ -321,6 +324,7 @@ function shieldFound(check, pinnedAny) {
 // Shield on this computer is enrolled already: keep that as the link record and show the connected card.
 async function showAlreadyLinked(link) {
   await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: link }, r))
+  await globalThis.CoriqoLink.dropAccessToken(chrome.storage.local) // linked: only the refresh token is kept
   setMsg('connect-msg', '')
   el('connect').disabled = false
   showLinked(link)
@@ -419,7 +423,7 @@ async function onConnect(forcedTenant) {
       return fail("Couldn't confirm this computer's Shield key. Reopen the popup and pair again.")
     }
 
-    const session = await getSession()
+    const session = await getSession({ needToken: true })
     if (lastRenewal.stale) return fail(OFFLINE_TEXT)
     if (!session?.access_token) {
       // No token (an older link dropped it, or renewal ended): linking again needs a fresh sign-in.
@@ -478,6 +482,7 @@ async function onConnect(forcedTenant) {
     const deviceId = typeof enrolled?.device_id === 'string' ? enrolled.device_id : undefined
     await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: {
       tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, at: Date.now() } }, r))
+    await L.dropAccessToken(chrome.storage.local) // linked: only the refresh token is kept from here on
     setMsg('connect-msg', '')
     showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId })
     btn.disabled = false
@@ -506,7 +511,7 @@ async function onConnect(forcedTenant) {
 async function connectBrowser(forcedTenant, fail) {
   const L = globalThis.CoriqoLink
   const btn = el('connect')
-  const session = await getSession()
+  const session = await getSession({ needToken: true })
   if (lastRenewal.stale) return fail(OFFLINE_TEXT)
   if (!session?.access_token) {
     await clearSession()
@@ -558,6 +563,7 @@ async function connectBrowser(forcedTenant, fail) {
   const deviceId = typeof browserDevice?.device_id === 'string' ? browserDevice.device_id : undefined
   await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: {
     tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, kind: 'browser', at: Date.now() } }, r))
+  await L.dropAccessToken(chrome.storage.local) // linked: only the refresh token is kept from here on
   setMsg('connect-msg', '')
   showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId })
   btn.disabled = false

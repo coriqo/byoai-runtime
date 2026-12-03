@@ -7,6 +7,7 @@
  * and the Coriqo sign-in state, and redraws when they change, so an open tab
  * stays current.
  */
+globalThis.CoriqoLink?.closeStorageToContentScripts() // before anything here writes the sign-in (see coriqo-link.js)
 ;(function () {
   'use strict'
   const S = globalThis.ShieldStats

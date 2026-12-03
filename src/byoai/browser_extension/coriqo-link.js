@@ -182,13 +182,17 @@
   }
 
   const needsRenewal = (s, now) => Number.isFinite(s?.expires_at) && s.expires_at - RENEW_MARGIN_MS <= now
+  // After a link only the refresh token is kept (dropAccessToken): a caller that needs an access token
+  // (needToken) then gets one by renewing, and it is used from memory, never stored again.
+  const lacksToken = (s, needToken) => !!needToken && !s?.access_token && !!s?.refresh_token
+  const withoutAccess = (s) => { const rest = { ...s }; delete rest.access_token; return rest }
 
-  async function renewLocked({ storage, fetchImpl, base, now, timeoutMs }) {
+  async function renewLocked({ storage, fetchImpl, base, now, timeoutMs, needToken }) {
     const read = async () => (await storage.get(SESSION_KEY))?.[SESSION_KEY] || null
     const s = await read()
     if (!s) return { session: null, reason: 'none' }
     const t = now()
-    if (!needsRenewal(s, t)) return { session: s, reason: 'ok' } // another page renewed it while we waited
+    if (!needsRenewal(s, t) && !lacksToken(s, needToken)) return { session: s, reason: 'ok' } // another page renewed it while we waited
     const expired = sessionExpired(s, t)
     const end = async (why) => {
       await storage.remove(SESSION_KEY)
@@ -219,7 +223,8 @@
     // Coriqo rotates the refresh token on every use; with no new one the session lasts until this access token ends.
     const next = { ...s, access_token: fresh.access_token, expires_at: fresh.expires_at, refresh_token: fresh.refresh_token }
     if (!next.refresh_token) delete next.refresh_token
-    await storage.set({ [SESSION_KEY]: next }) // one write: tokens and expiry change together
+    // One write: tokens and expiry change together. A session kept without its access token stays that way.
+    await storage.set({ [SESSION_KEY]: s.access_token ? next : withoutAccess(next) })
     return { session: next, reason: 'refreshed' }
   }
 
@@ -228,20 +233,49 @@
   // or 'offline' (Coriqo could not be reached: session kept, `stale` when its access token has run out).
   // Single-flight: one renewal per page, and across pages and the worker through navigator.locks, because
   // a second use of the same rotating refresh token is refused and ends the grant.
-  async function usableSession({ storage, fetchImpl, base = null, locks = globalThis.navigator?.locks, now = Date.now, timeoutMs } = {}) {
+  // needToken: the caller sends the access token now, so a session kept with only its refresh token is renewed.
+  async function usableSession({ storage, fetchImpl, base = null, locks = globalThis.navigator?.locks, now = Date.now, timeoutMs, needToken = false } = {}) {
     const s = (await storage.get(SESSION_KEY))?.[SESSION_KEY] || null
     if (!s) return { session: null, reason: 'none' }
-    if (!needsRenewal(s, now())) return { session: s, reason: 'ok' }
-    if (!renewing) {
-      const run = () => renewLocked({ storage, fetchImpl, base, now, timeoutMs })
-      renewing = (locks?.request ? locks.request(RENEW_LOCK, run) : run()).finally(() => { renewing = null })
+    if (!needsRenewal(s, now()) && !lacksToken(s, needToken)) return { session: s, reason: 'ok' }
+    const once = () => {
+      if (!renewing) {
+        const run = () => renewLocked({ storage, fetchImpl, base, now, timeoutMs, needToken })
+        renewing = (locks?.request ? locks.request(RENEW_LOCK, run) : run()).finally(() => { renewing = null })
+      }
+      return renewing
     }
-    return renewing
+    const got = await once()
+    // Joined a renewal that did not need a token and found none to renew: renew again, with one.
+    if (got.reason === 'ok' && lacksToken(got.session, needToken)) return once()
+    return got
+  }
+
+  // After a successful link the access token is no longer needed: keep only the refresh token (renewal
+  // uses it) and the email and workspace summary. A session with no refresh token is left as it is.
+  // Under the renewal lock, so a renewal in flight cannot write the access token back after this.
+  async function dropAccessToken(storage, locks = globalThis.navigator?.locks) {
+    const run = async () => {
+      const s = (await storage.get(SESSION_KEY))?.[SESSION_KEY] || null
+      if (!s?.access_token || !s.refresh_token) return false
+      await storage.set({ [SESSION_KEY]: withoutAccess(s) })
+      return true
+    }
+    return locks?.request ? locks.request(RENEW_LOCK, run) : run()
+  }
+
+  // chrome.storage.local holds the sign-in: closed to content scripts. The worker does this on start; the
+  // pages that write the session do it too, so nothing is readable before the worker runs.
+  function closeStorageToContentScripts(chromeApi = globalThis.chrome) {
+    try {
+      const p = chromeApi?.storage?.local?.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })
+      if (p && typeof p.catch === 'function') p.catch(() => {})
+    } catch { /* older Chrome, or not an extension context */ }
   }
 
   // usableSession inside the extension: chrome.storage.local, and the Coriqo address in force now
   // (managed, stored or default). With linking turned off by the administrator nothing is renewed.
-  async function extensionSession(chromeApi = globalThis.chrome) {
+  async function extensionSession(chromeApi = globalThis.chrome, { needToken = false } = {}) {
     let raw = {}
     try { raw = (await chromeApi.storage.managed?.get(['coriqo_link', 'coriqo_api_base'])) || {} } catch { /* none */ }
     const policy = linkPolicy(raw)
@@ -252,7 +286,7 @@
       const stored = (await local.get('coriqo_api_base'))?.coriqo_api_base
       base = resolveBase({ policy, stored, devBuild: !chromeApi.runtime.getManifest().update_url })
     } catch { /* a bad saved address: renewal refuses any base but the session's own */ }
-    return usableSession({ storage: local, fetchImpl: fetch.bind(globalThis), base })
+    return usableSession({ storage: local, fetchImpl: fetch.bind(globalThis), base, needToken })
   }
 
   // When the worker should next renew (ms since epoch), or null when there is nothing to renew.
@@ -695,7 +729,7 @@
     } catch { return null } finally { clearTimeout(timer) }
   }
 
-  const api = { dashboardUrl, linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, refreshTokens, usableSession, extensionSession, renewAt, SESSION_KEY, ENDED_KEY, SIGN_IN_ENDED_TEXT, RENEW_MARGIN_MS, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
+  const api = { dashboardUrl, linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, refreshTokens, usableSession, extensionSession, renewAt, dropAccessToken, closeStorageToContentScripts, SESSION_KEY, ENDED_KEY, SIGN_IN_ENDED_TEXT, RENEW_MARGIN_MS, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
     requestEnrolGrant, requestProofNonce, shieldEnrolment, adoptShieldLink, enrolledLink, isLinked, linkHostState, hostStateText, hostStateItText, awaitingText, AWAITING, PENDING_LINK_KEY, requestDeviceProof, linkLocalShield, verifiedShieldKey }
   root.CoriqoLink = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
