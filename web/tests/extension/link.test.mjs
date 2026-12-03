@@ -144,7 +144,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     await welcome.goto(`chrome-extension://${EXT_ID}/welcome.html`)
     await opensLogin(welcome, '#connect-coriqo')
     await welcome.close()
-    await popup.waitForFunction(() => /Optional: link this computer/.test(document.getElementById('coriqo-line').textContent), { timeout: 10_000, polling: 100 }) // a background tab: no rAF
+    await popup.waitForFunction(() => /Link this computer to your team/.test(document.getElementById('coriqo-line').textContent), { timeout: 10_000, polling: 100 }) // a background tab: no rAF
     await opensLogin(popup, '#connect-coriqo')
 
     // A saved client id that is not valid must say so, not hang the sign-in.
