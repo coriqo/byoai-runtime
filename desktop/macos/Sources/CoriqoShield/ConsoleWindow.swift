@@ -59,7 +59,7 @@ struct ConsoleView: View {
 struct WebView: NSViewRepresentable {
     let url: URL
 
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator(url: url) }
 
     func makeNSView(context: Context) -> WKWebView {
         let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
@@ -73,6 +73,10 @@ struct WebView: NSViewRepresentable {
 
     /// Keep only Shield's own pages in the window; links elsewhere open in the browser.
     final class Coordinator: NSObject, WKNavigationDelegate {
+        private let url: URL
+        private var failures = 0
+        init(url: URL) { self.url = url }
+
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard let url = action.request.url, let scheme = url.scheme?.lowercased() else {
@@ -92,12 +96,31 @@ struct WebView: NSViewRepresentable {
             decisionHandler(.cancel)
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError _: Error) {
+        func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
+            if webView.url?.host == "127.0.0.1" { failures = 0 }
+        }
+
+        /// Shield not answering yet (it was just started, at login or by the installer):
+        /// say so, and try again every 2 seconds until it does. Never a dead end.
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: Error) {
+            // Only "nothing answered": a link sent to the browser or a cancelled load also ends here.
+            let unreachable: Set<URLError.Code> = [.cannotConnectToHost, .cannotFindHost, .timedOut,
+                                                   .networkConnectionLost, .notConnectedToInternet]
+            guard let code = (error as? URLError)?.code, unreachable.contains(code) else { return }
+            failures += 1
+            // About 20 seconds of "starting" before saying it isn't running; it keeps trying either way.
+            let (title, hint) = failures < 10
+                ? ("Starting Shield…", "This takes a few seconds.")
+                : ("Shield isn't running", "Start it from the menu bar. This window opens Shield as soon as it answers.")
             webView.loadHTMLString("""
             <body style="font:14px -apple-system;background:#F9F8F4;color:#1D1D1F;padding:48px">
-            <h2 style="font-family:Newsreader,Georgia,serif;font-weight:500">Shield isn't running</h2>
-            <p>Start it from the menu bar, or run <code>byoai-shield</code>.</p></body>
+            <h2 style="font-family:Newsreader,Georgia,serif;font-weight:500">\(title)</h2>
+            <p>\(hint)</p></body>
             """, baseURL: nil)
+            let target = url
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak webView] in
+                webView?.load(URLRequest(url: target))
+            }
         }
     }
 }
