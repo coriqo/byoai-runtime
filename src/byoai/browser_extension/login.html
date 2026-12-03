@@ -208,13 +208,10 @@
     </div>
     <p class="eyebrow">Coriqo Shield</p>
     <h1>Connect Shield to Coriqo</h1>
-    <p class="lead" id="lead">
-      Let your team see this computer is protected. Optional: Shield keeps working either way, and
-      pairing it with a Shield on this Mac needs no account and no payment.
-    </p>
+    <p class="lead" id="lead">Your team sees in Coriqo that this computer is protected. This is optional: Shield needs no account and no payment to work.</p>
     <p class="promise">
       <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="4.5" y="9" width="11" height="8" rx="2" stroke="currentColor" stroke-width="1.7" fill="none"/><path d="M7 9V6.5a3 3 0 016 0V9" stroke="currentColor" stroke-width="1.7" fill="none" stroke-linecap="round"/></svg>
-      Coriqo never receives what you type or what an AI replies.
+      Coriqo never gets what you type or what an AI replies.
     </p>
   </header>
 
@@ -323,34 +320,28 @@
     <div class="card">
       <div class="signed-in">
         <span class="dot" aria-hidden="true"></span>
-        <span>Signed in as <b id="done-email"></b> (<span id="done-workspace"></span>)</span>
+        <span>Signed in as <b id="done-email"></b> (<span id="done-workspace"></span>).
+          <a id="dashboard" href="#" target="_blank" rel="noopener">Open dashboard</a></span>
       </div>
     </div>
-    <details class="card" id="upsell-card" open>
-      <summary><b>Browser-only has real limits</b></summary>
-      <p> No redact or block here — only
-        an in-page warning. The chain that proves nothing was tampered with
-        is weaker than desktop Shield's, and it only covers the browser:
-        Claude Desktop, MCP and agents need desktop Shield.</p>
-      <p>Installing desktop Shield later is a strict upgrade, not a restart —
-        the same account carries over, and nothing you've set up here is
-        lost.</p>
-      <p><a id="install-desktop" href="https://github.com/coriqo/byoai-runtime#readme"
-            target="_blank" rel="noopener">Install the desktop app &rarr;</a></p>
-    </details>
+    <p class="fine" id="upsell-card" hidden>This browser only shows warnings; it can't hide or block details.
+      <a id="install-desktop" href="https://github.com/coriqo/byoai-runtime#readme" target="_blank" rel="noopener">Get the desktop app</a></p>
+    <div class="card" id="linked-card" hidden>
+      <p><b id="linked-text"></b> <span id="linked-device" hidden></span></p>
+      <p><a id="dashboard-2" href="#" target="_blank" rel="noopener">Open your Coriqo dashboard</a></p>
+      <p><button class="link" id="connect-again" type="button">Connect again or change workspace</button></p>
+    </div>
     <div class="card" id="connect-card">
-      <p><b>Track this computer.</b> Links the Shield running on this Mac to your
-        Coriqo account. More than one computer may be billed.</p>
-      <details class="sees">
-        <summary>What Coriqo will see</summary>
-        <p><b>Sent when you connect:</b> your sign-in, the workspace you chose, this computer's public Shield key, a
-          label such as the platform name, and the extension version.</p>
-        <p><b>Never sent:</b> what you type or what an AI replies, file contents, or your browsing. Protection in the
-          page works the same with or without Coriqo.</p>
-        <p><b>Afterwards:</b> only what your Shield is set to share, never message text. Signing out removes the sign-in from
-          this browser; it does not remove this computer from your Coriqo workspace, which your Coriqo admin does.
-          <a id="open-privacy-2" href="#">Read exactly what is recorded</a></p>
+      <button class="primary" id="connect">Connect this computer</button>
+      <p class="fine" id="billing-note">Your plan may charge for each extra computer.</p>
+      <p class="msg" id="auto-status" hidden>Connecting this computer to <b id="auto-ws"></b>&hellip;
+        <button id="auto-cancel" type="button">Cancel</button></p>
+      <p class="msg" id="connect-msg"></p>
+      <details class="sees" id="it-help" hidden>
+        <summary>For IT</summary>
+        <p id="it-help-text"></p>
       </details>
+      <p class="fine" id="limit-help" hidden><a id="upgrade" href="#" target="_blank" rel="noopener">Add another device</a></p>
       <p class="nearest" id="nearest" hidden>Workspace: <b id="nearest-name"></b>
         <span class="tag" id="nearest-tag">Nearest to you</span></p>
       <details class="sees" id="tenant-field" hidden>
@@ -364,19 +355,22 @@
         <input type="checkbox" id="share-counts" checked />
         <span>Share daily counts with <b id="share-ws"></b>: how many messages were checked, blocked or masked, per app. Never your messages.</span>
       </label>
-      <p class="fine" id="share-note" hidden>Shown because no Shield app answers on this computer: this browser links on its own. Change it later in the extension's popup.</p>
-      <button class="primary" id="connect">Connect this computer</button>
-      <p class="msg" id="auto-status" hidden>Connecting this computer to <b id="auto-ws"></b>&hellip;
-        <button id="auto-cancel" type="button">Cancel</button></p>
-      <p class="msg" id="connect-msg"></p>
-      <p class="fine" id="limit-help" hidden><a id="upgrade" href="#" target="_blank" rel="noopener">Add another device</a></p>
+      <p class="fine" id="share-note" hidden>Change this later in the extension's popup.</p>
+      <details class="sees">
+        <summary>What Coriqo will see</summary>
+        <p><b>Sent when you connect:</b> your sign-in, the workspace you chose, this computer's public Shield key, a
+          label such as the platform name, and the extension version.</p>
+        <p><b>Never sent:</b> what you type or what an AI replies, file contents, or your browsing.</p>
+        <p><b>Afterwards:</b> only what your Shield is set to share, never message text. Signing out of this page does not
+          remove this computer from your workspace; your Coriqo admin does that.
+          <a id="open-privacy-2" href="#">Read exactly what is recorded</a></p>
+      </details>
     </div>
     <p class="fine"><button class="link" id="sign-out">Sign out</button></p>
   </section>
 
   <p class="fine closing">
-    This does not turn on capture by itself — the extension's own consent
-    screen still decides that. <a id="open-privacy" href="#">What Coriqo sees</a>
+    Connecting does not turn on capture. The extension's consent screen decides that. <a id="open-privacy" href="#">What Coriqo sees</a>
   </p>
 </main>
 <script src="coriqo-link.js"></script>

@@ -326,8 +326,35 @@ describe('review fixes: a failed sign-in keeps the join, a used one cannot run t
     expect(src).toMatch(/If you just paid, give it a minute and sign in again/)
     expect(read('login.html')).toMatch(/id="join-retry"/)
   })
-  it('keeps the browser-only limits card open by default', () => {
-    expect(read('login.html')).toMatch(/<details class="card" id="upsell-card" open>/)
+  it('hides the browser-only note only when a Shield app is positively found (fails safe)', () => {
+    const src = read('login.js')
+    expect(read('login.html')).toMatch(/<p class="fine" id="upsell-card" hidden>/)
+    const body = src.slice(src.indexOf('function shieldFound'), src.indexOf('function shieldFound') + 200)
+    const shieldFound = new Function(`${body.slice(0, body.indexOf('\n}') + 2)}; return shieldFound`)()
+    expect(shieldFound({ state: 'ok' }, null)).toBe(true)
+    expect(shieldFound({ state: 'paired' }, null)).toBe(true)
+    expect(shieldFound({ state: 'unreachable' }, 'abc')).toBe(true) // paired before
+    for (const c of [null, undefined, { state: 'unreachable' }, { state: 'mismatch' }, { error: 'x' }, { state: 'weird' }]) {
+      expect(shieldFound(c, null)).toBe(false)
+    }
+    expect(src).toMatch(/try \{ check = await sendBg\(\{ type: 'agent\.checkServer' \}\) \} catch/)
+    expect(src).toMatch(/el\('upsell-card'\)\.hidden = shieldFound\(check, pinnedAny\)/)
+  })
+  it('names the host Shield refused, from the failed link request', () => {
+    const src = read('login.js')
+    expect(src).toMatch(/sentBase = base\n\s+await L\.linkLocalShield/)
+    expect(src).toMatch(/showHostHelp\(sentBase\)/)
+    expect(src).not.toMatch(/showHostHelp[^\n]*getApiBase/)
+    expect(read('login.html')).toMatch(/<summary>For IT<\/summary>/)
+  })
+  it('the connected view can link again, and shows the device count the popup shows', () => {
+    expect(read('login.html')).toMatch(/id="connect-again"/)
+    expect(read('login.js')).toMatch(/el\('connect-again'\)\.addEventListener\('click', \(\) => \{\n\s+el\('linked-card'\)\.hidden = true\n\s+el\('connect-card'\)\.hidden = false/)
+    expect(L.linkDevice({ device_index: 2, device_limit: 5 })).toBe('Device 2 of 5.')
+    expect(L.linkDevice({ device_index: 2 })).toBe('Device 2.')
+    expect(L.linkDevice({})).toBe('')
+    expect(L.linkSummary({ tenant: 'acme_usa', device_index: 1, device_limit: 1 })).toBe('Connected to Coriqo: Acme, United States. Device 1 of 1.')
+    expect(L.workspaceName('acme_usa')).toBe('Acme, United States')
   })
 })
 
