@@ -374,7 +374,11 @@ def main() -> None:
     args = parser().parse_args()
     args.out = args.out or str(HERE.parent / "results" /
                                f"{time.strftime('%Y-%m-%d')}-{args.label}")
-    args.work_dir = args.work_dir or os.path.join(tempfile.gettempdir(), f"byoai-bench-{os.getpid()}")
+    # Always a fresh directory of our own inside --work-dir (or the temp dir), and only that
+    # one is deleted at the end: a --work-dir the user named is never removed.
+    base = args.work_dir or tempfile.gettempdir()
+    Path(base).mkdir(parents=True, exist_ok=True)
+    args.work_dir = tempfile.mkdtemp(prefix="byoai-bench-", dir=base)
     ctx = Ctx(args)
     Path(args.out).mkdir(parents=True, exist_ok=True)
     steps = {"env": cmd_env, "micro": cmd_micro, "matrix": cmd_matrix, "soak": cmd_soak,
