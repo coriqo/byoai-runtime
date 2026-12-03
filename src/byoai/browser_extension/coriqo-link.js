@@ -103,7 +103,10 @@
     const mine = who.tenant_slug || who.tenants.length ? who : parseIdentity(body)
     const ttl = Number(body.expires_in)
     const expiresAt = Number.isFinite(ttl) && ttl > 0 ? Date.now() + ttl * 1000 : null
-    return { access_token: body.access_token, expires_at: expiresAt, ...mine, email: mine.email || who.email }
+    // The refresh token (Coriqo rotates it on every use) is kept with the session to renew it; it is sent
+    // only to this same token endpoint, never logged and never put in an address.
+    const refresh = typeof body.refresh_token === 'string' && body.refresh_token ? { refresh_token: body.refresh_token } : {}
+    return { access_token: body.access_token, expires_at: expiresAt, ...refresh, ...mine, email: mine.email || who.email }
   }
 
   // Exact https origin, or null: the only form an administrator's base may take.
@@ -140,6 +143,122 @@
   // A session with an expiry in the past is no session.
   function sessionExpired(session, now = Date.now()) {
     return !!session && Number.isFinite(session.expires_at) && session.expires_at <= now
+  }
+
+  // ---- staying signed in: one renewal at a time, with the rotating refresh token ------------------
+  const SESSION_KEY = 'coriqo_session'
+  const ENDED_KEY = 'coriqo_session_ended' // why renewal stopped, for one plain line on the next page shown
+  const RENEW_MARGIN_MS = 2 * 60 * 1000 // renew this long before the access token runs out
+  const RENEW_LOCK = 'coriqo-session-renew'
+  const SIGN_IN_ENDED_TEXT = 'Your Coriqo sign-in ended. Sign in again.'
+  let renewing = null // this page's renewal in flight (across pages and the worker: navigator.locks)
+
+  // Swap a refresh token for new tokens at the token endpoint of `base`. A refusal (invalid_grant and
+  // the like) is 'ended'; anything else (timeout, network, a 5xx) is 'network', never a sign-out.
+  async function refreshTokens({ fetchImpl, base, clientId, refreshToken, timeoutMs = 10_000 }) {
+    const ctl = new AbortController()
+    const timer = setTimeout(() => ctl.abort(), timeoutMs)
+    let res
+    try {
+      res = await fetchImpl(new URL('/oauth/token', checkBase(base)).toString(), {
+        method: 'POST', credentials: 'omit', redirect: 'error', signal: ctl.signal,
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ grant_type: 'refresh_token', client_id: checkClientId(clientId), refresh_token: refreshToken }).toString(),
+      })
+    } catch { throw new Error('network') } finally { clearTimeout(timer) }
+    let body = {}
+    try { body = await res.json() } catch { /* judged by status below */ }
+    if (res.status === 400 || res.status === 401) {
+      if (['invalid_grant', 'invalid_client', 'unauthorized_client'].includes(body?.error)) throw new Error('ended')
+      throw new Error('network')
+    }
+    if (!res.ok || typeof body?.access_token !== 'string' || !body.access_token) throw new Error('network')
+    const ttl = Number(body.expires_in)
+    return {
+      access_token: body.access_token,
+      expires_at: Number.isFinite(ttl) && ttl > 0 ? Date.now() + ttl * 1000 : null,
+      refresh_token: typeof body.refresh_token === 'string' && body.refresh_token ? body.refresh_token : null,
+    }
+  }
+
+  const needsRenewal = (s, now) => Number.isFinite(s?.expires_at) && s.expires_at - RENEW_MARGIN_MS <= now
+
+  async function renewLocked({ storage, fetchImpl, base, now, timeoutMs }) {
+    const read = async () => (await storage.get(SESSION_KEY))?.[SESSION_KEY] || null
+    const s = await read()
+    if (!s) return { session: null, reason: 'none' }
+    const t = now()
+    if (!needsRenewal(s, t)) return { session: s, reason: 'ok' } // another page renewed it while we waited
+    const expired = sessionExpired(s, t)
+    const end = async (why) => {
+      await storage.remove(SESSION_KEY)
+      await storage.set({ [ENDED_KEY]: { reason: why, at: t } })
+      return { session: null, reason: 'ended' }
+    }
+    if (!s.refresh_token) {
+      if (!expired) return { session: s, reason: 'ok' }
+      // A session with no way to renew runs out, as before; only a refused renewal earns the line.
+      await storage.remove(SESSION_KEY)
+      return { session: null, reason: 'expired' }
+    }
+    // The refresh token goes only to the Coriqo it came from. A different address now in force ends it.
+    let issuer
+    try { issuer = checkBase(s.base) } catch { return end('base_changed') }
+    if (base && issuer !== base) return end('base_changed')
+    let fresh
+    try {
+      fresh = await refreshTokens({ fetchImpl, base: issuer, clientId: s.client_id || CLIENT_ID, refreshToken: s.refresh_token, timeoutMs })
+    } catch (err) {
+      if (err?.message !== 'ended') return { session: s, reason: 'offline', stale: expired } // kept; tried again on the next use
+      const cur = await read()
+      if (cur?.refresh_token === s.refresh_token) return end('refused')
+      return { session: cur, reason: cur ? 'ok' : 'none' } // a new sign-in meanwhile is left alone
+    }
+    const cur = await read()
+    if (cur?.refresh_token !== s.refresh_token) return { session: cur, reason: cur ? 'ok' : 'none' } // signed out meanwhile
+    // Coriqo rotates the refresh token on every use; with no new one the session lasts until this access token ends.
+    const next = { ...s, access_token: fresh.access_token, expires_at: fresh.expires_at, refresh_token: fresh.refresh_token }
+    if (!next.refresh_token) delete next.refresh_token
+    await storage.set({ [SESSION_KEY]: next }) // one write: tokens and expiry change together
+    return { session: next, reason: 'refreshed' }
+  }
+
+  // A session the caller can use now: { session, reason }. reason is 'ok', 'refreshed', 'none', 'expired'
+  // (ran out, nothing to renew it with), 'ended' (Coriqo refused renewal: session cleared, ENDED_KEY set)
+  // or 'offline' (Coriqo could not be reached: session kept, `stale` when its access token has run out).
+  // Single-flight: one renewal per page, and across pages and the worker through navigator.locks, because
+  // a second use of the same rotating refresh token is refused and ends the grant.
+  async function usableSession({ storage, fetchImpl, base = null, locks = globalThis.navigator?.locks, now = Date.now, timeoutMs } = {}) {
+    const s = (await storage.get(SESSION_KEY))?.[SESSION_KEY] || null
+    if (!s) return { session: null, reason: 'none' }
+    if (!needsRenewal(s, now())) return { session: s, reason: 'ok' }
+    if (!renewing) {
+      const run = () => renewLocked({ storage, fetchImpl, base, now, timeoutMs })
+      renewing = (locks?.request ? locks.request(RENEW_LOCK, run) : run()).finally(() => { renewing = null })
+    }
+    return renewing
+  }
+
+  // usableSession inside the extension: chrome.storage.local, and the Coriqo address in force now
+  // (managed, stored or default). With linking turned off by the administrator nothing is renewed.
+  async function extensionSession(chromeApi = globalThis.chrome) {
+    let raw = {}
+    try { raw = (await chromeApi.storage.managed?.get(['coriqo_link', 'coriqo_api_base'])) || {} } catch { /* none */ }
+    const policy = linkPolicy(raw)
+    const local = chromeApi.storage.local
+    if (!policy.enabled) return { session: ((await local.get(SESSION_KEY)) || {})[SESSION_KEY] || null, reason: 'off' }
+    let base = null
+    try {
+      const stored = (await local.get('coriqo_api_base'))?.coriqo_api_base
+      base = resolveBase({ policy, stored, devBuild: !chromeApi.runtime.getManifest().update_url })
+    } catch { /* a bad saved address: renewal refuses any base but the session's own */ }
+    return usableSession({ storage: local, fetchImpl: fetch.bind(globalThis), base })
+  }
+
+  // When the worker should next renew (ms since epoch), or null when there is nothing to renew.
+  function renewAt(session) {
+    if (!session?.refresh_token || !Number.isFinite(session.expires_at)) return null
+    return session.expires_at - RENEW_MARGIN_MS
   }
 
   function parseIdentity(b) {
@@ -245,6 +364,7 @@
     })
     let b = {}
     try { b = await res.json() } catch { /* generic below */ }
+    hostStateError(res, b)
     if (!res.ok) throw new Error(`shield:${typeof b.error === 'string' ? b.error : res.status}`)
     const hex = String(b.public_key_hex || '')
     const want = Array.from(b64bytes(pinned), (x) => x.toString(16).padStart(2, '0')).join('')
@@ -286,8 +406,106 @@
     })
     let body = {}
     try { body = await res.json() } catch { /* generic below */ }
+    hostStateError(res, body)
+    if (res.status === 409 && body?.state === 'enrolled') { // already connected: the page shows it as connected
+      const err = new Error('enrolled')
+      err.enrolled = enrolledLink(body.enrolled || {})
+      throw err
+    }
     if (!res.ok) throw new Error(`shield:${typeof body.error === 'string' ? body.error : res.status}`)
     return body
+  }
+
+  // ---- a computer Shield already enrolled ----------------------------------------------------------
+  // The extension's storage can be empty (reloaded, reinstalled) while Shield on this computer is still
+  // enrolled with Coriqo. Shield says so (workspace and device id, nothing secret) and the page rebuilds
+  // the link record from that, so it never offers to connect a computer that is connected.
+  const LINK_KEY = 'coriqo_link'
+  function enrolledLink(e) {
+    const tenant = typeof e?.workspace === 'string' && isTenantSlug(e.workspace) ? e.workspace : null
+    const deviceId = typeof e?.device_id === 'string' && DEVICE_ID_RE.test(e.device_id) ? e.device_id : undefined
+    return { tenant, device_id: deviceId, connected: true, via: 'shield', at: Date.now() }
+  }
+  // A link record that says this computer is connected (a workspace, or Shield's word that it is enrolled).
+  const isLinked = (link) => !!(link && (link.tenant || link.connected))
+
+  // Shield's enrolment: { enrolled: {workspace, device_id} | null }, or null when Shield gave no answer.
+  async function shieldEnrolment({ fetchImpl, endpoint, pairSecret }) {
+    try {
+      const res = await fetchImpl(`${shieldBase(endpoint)}/api/coriqo/link-host`, { method: 'POST', cache: 'no-store',
+        headers: pairHeaders(pairSecret), body: JSON.stringify({ base_url: '' }) })
+      if (!res.ok) return null
+      const b = await res.json()
+      if (!b || !('enrolled' in b)) return null // an older Shield that does not say
+      return { enrolled: b.enrolled && typeof b.enrolled === 'object' ? b.enrolled : null }
+    } catch { return null }
+  }
+
+  // The link record in storage, rebuilt from Shield when storage has none and Shield is enrolled. Used by
+  // the sign-in page, the popup and the dashboard (extension pages: the pairing secret is theirs to ask for).
+  // `pairedOnly`: ask only a Shield this extension already paired with (the popup pairs on its own check).
+  async function adoptShieldLink(chromeApi = globalThis.chrome, { pairedOnly = false } = {}) {
+    const local = chromeApi.storage.local
+    const have = (await local.get(LINK_KEY))?.[LINK_KEY] || null
+    if (isLinked(have)) return have
+    if (pairedOnly && !(await local.get('pinned_shield'))?.pinned_shield) return null
+    const send = (msg) => new Promise((resolve) => {
+      try { chromeApi.runtime.sendMessage(msg, (r) => { void chromeApi.runtime.lastError; resolve(r || null) }) } catch { resolve(null) }
+    })
+    const check = await send({ type: 'agent.checkServer' })
+    if (!['ok', 'paired'].includes(check?.state) || !check.endpoint) return null
+    const pairSecret = (await send({ type: 'agent.pairSecret' }))?.secret
+    if (!pairSecret) return null
+    const got = await shieldEnrolment({ fetchImpl: fetch.bind(globalThis), endpoint: check.endpoint, pairSecret })
+    if (!got?.enrolled) return null
+    const now = (await local.get(LINK_KEY))?.[LINK_KEY] || null
+    if (isLinked(now)) return now // linked meanwhile from another page
+    const link = enrolledLink(got.enrolled)
+    await local.set({ [LINK_KEY]: link })
+    return link
+  }
+
+  // Shield answers a Coriqo address its person has not allowed yet with where it stands: 202 pending or
+  // denied (a person at this computer decides), or 403 managed (IT's setting names the hosts). Thrown as
+  // `link_host` with `hostState`, so the page can say so and wait, never as a generic failure.
+  const HOST_STATES = ['pending', 'denied', 'managed']
+  function hostStateError(res, b) {
+    if ((res.status === 202 || res.status === 403) && HOST_STATES.includes(b?.state)) {
+      const err = new Error('link_host')
+      err.hostState = { state: b.state, host: typeof b.host === 'string' ? b.host.slice(0, 260) : '',
+        setting: typeof b.setting === 'string' ? b.setting.slice(0, 64) : null }
+      throw err
+    }
+  }
+
+  // Where a waiting address stands now: 'allowed', 'pending', 'denied', 'managed', 'none' or null (no answer).
+  async function linkHostState({ fetchImpl, endpoint, base, pairSecret }) {
+    try {
+      const res = await fetchImpl(`${shieldBase(endpoint)}/api/coriqo/link-host`, { method: 'POST', cache: 'no-store',
+        headers: pairHeaders(pairSecret), body: JSON.stringify({ base_url: checkBase(base) }) })
+      if (!res.ok) return null
+      const b = await res.json()
+      return ['allowed', ...HOST_STATES, 'none'].includes(b?.state) ? b.state : null
+    } catch { return null }
+  }
+
+  // The plain line for each state. The pending line never carries the address (it goes in the For IT detail,
+  // hostStateItText); the workspace, when known, is named.
+  const AWAITING = 'Awaiting approval'
+  const PENDING_LINK_KEY = 'coriqo_link_pending' // { workspace, at } while a link waits, for the popup and dashboard
+  function awaitingText(workspace) {
+    return `${AWAITING}${workspace ? ` to connect to ${workspaceName(workspace)}` : ''}. Your administrator needs to allow `
+      + "this Coriqo address on this computer. You'll be connected as soon as they do."
+  }
+  function hostStateItText({ host }) {
+    const h = host || 'the Coriqo address'
+    return `Allow ${h} in Shield's console on this computer (Settings, Pending requests), or run: byoai-shield link-host allow ${h}`
+  }
+  function hostStateText({ state, host, setting, workspace }) {
+    const h = host || 'this Coriqo address'
+    if (state === 'pending') return awaitingText(workspace)
+    if (state === 'denied') return `This computer's administrator did not allow ${h}. Nothing was connected.`
+    return `This computer's Coriqo addresses are set by IT. Ask them to add ${h} to ${setting || 'BYOAI_CORIQO_LINK_HOSTS'}. Nothing was connected.`
   }
 
   // ---- workspaces: readable names and a region suggestion -------------------
@@ -348,9 +566,9 @@
   // One sentence on where a linked computer stands, for the popup and the sign-in page alike.
   // Parts Coriqo did not give are left out, never shown as a placeholder.
   function linkSummary(link) {
-    if (!link || !link.tenant) return ''
+    if (!isLinked(link)) return ''
     const device = linkDevice(link)
-    return `Connected to Coriqo: ${workspaceName(link.tenant)}.${device ? ` ${device}` : ''}`
+    return `Connected to Coriqo${link.tenant ? `: ${workspaceName(link.tenant)}` : ''}.${device ? ` ${device}` : ''}`
   }
   // "Device 2 of 5." when Coriqo gave the count, else ''.
   function linkDevice(link) {
@@ -477,8 +695,8 @@
     } catch { return null } finally { clearTimeout(timer) }
   }
 
-  const api = { dashboardUrl, linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
-    requestEnrolGrant, requestProofNonce, requestDeviceProof, linkLocalShield, verifiedShieldKey }
+  const api = { dashboardUrl, linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, refreshTokens, usableSession, extensionSession, renewAt, SESSION_KEY, ENDED_KEY, SIGN_IN_ENDED_TEXT, RENEW_MARGIN_MS, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
+    requestEnrolGrant, requestProofNonce, shieldEnrolment, adoptShieldLink, enrolledLink, isLinked, linkHostState, hostStateText, hostStateItText, awaitingText, AWAITING, PENDING_LINK_KEY, requestDeviceProof, linkLocalShield, verifiedShieldKey }
   root.CoriqoLink = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

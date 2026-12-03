@@ -1092,8 +1092,33 @@ function scheduleFlush() {
   persist()
 }
 
+// Staying signed in to Coriqo: renew the session shortly before its access token runs out, while one exists,
+// so the person stays signed in without opening anything. Renewal itself is CoriqoLink.extensionSession
+// (single-flight with the pages through navigator.locks).
+const SESSION_RENEW_ALARM = 'coriqo-session-renew'
+async function scheduleSessionRenew() {
+  const L = globalThis.CoriqoLink
+  const s = (await chrome.storage.local.get(L.SESSION_KEY))[L.SESSION_KEY]
+  const at = L.renewAt(s)
+  if (at == null) { chrome.alarms?.clear(SESSION_RENEW_ALARM); return }
+  chrome.alarms?.create(SESSION_RENEW_ALARM, { when: Math.max(at, Date.now() + 30_000) })
+}
+async function sessionRenewTick() {
+  let got = null
+  try { got = await globalThis.CoriqoLink.extensionSession() } catch { /* tried again below */ }
+  // Offline: try again in a few minutes rather than sign out.
+  if (got?.reason === 'offline') chrome.alarms?.create(SESSION_RENEW_ALARM, { delayInMinutes: 5 })
+  else scheduleSessionRenew()
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && globalThis.CoriqoLink.SESSION_KEY in changes) scheduleSessionRenew()
+})
+chrome.runtime.onStartup.addListener(() => { scheduleSessionRenew() })
+scheduleSessionRenew()
+
 chrome.alarms?.onAlarm?.addListener((alarm) => {
-  if (alarm.name === 'shield-retry') flush()
+  if (alarm.name === SESSION_RENEW_ALARM) sessionRenewTick()
+  else if (alarm.name === 'shield-retry') flush()
   else if (alarm.name === BROWSER_SYNC_ALARM) browserSyncTick()
   else if (alarm.name === REKOR_ALARM) rekorTick()
 })

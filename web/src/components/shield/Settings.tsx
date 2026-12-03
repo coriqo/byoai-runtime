@@ -6,7 +6,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import {
-  RETENTION_DAYS, enrolWithCoriqo, fetchCoriqo, fetchInstalledApps, fetchPolicy, fetchPrivacy,
+  RETENTION_DAYS, decideLinkHost, enrolWithCoriqo, fetchCoriqo, fetchLinkHosts, fetchInstalledApps, fetchPolicy, fetchPrivacy,
   publishSeal, savePolicy, scrubStoredText,
 } from '@/api/shield'
 import type { ShieldAction, ShieldCoriqo, ShieldFileAction, ShieldPolicy, ShieldSharing } from '@/api/shield'
@@ -207,6 +207,8 @@ export function Settings() {
         </section>
 
         <CoriqoLink />
+
+        <PendingLinkHosts />
 
         <p className="note">
           Changes reach the proxy within about two seconds. No restart needed.
@@ -420,6 +422,51 @@ function SyncJobs({ ci }: { ci: ShieldCoriqo }) {
         <Banner tone="warn" role="status"><span>Activity: {sync.last_error}</span></Banner>
       )}
     </div>
+  )
+}
+
+/** Coriqo addresses the browser extension asked to link this Mac to. Shield links only to an address a
+ * person here allowed (or IT listed), so a page or another extension cannot send this Mac elsewhere. */
+function PendingLinkHosts() {
+  const qc = useQueryClient()
+  const q = useQuery({ queryKey: ['shield-link-hosts'], queryFn: fetchLinkHosts, refetchInterval: 15_000 })
+  const decide = useMutation({
+    mutationFn: (v: { host: string; decision: 'allow' | 'deny' | 'remove' }) => decideLinkHost(v.host, v.decision),
+    onSuccess: (data) => qc.setQueryData(['shield-link-hosts'], data),
+  })
+  const d = q.data
+  if (!d || (!d.pending.length && !d.allowed.length && !d.managed)) return null
+  return (
+    <section className="settings-block" aria-labelledby="link-hosts-h">
+      <SectionHead id="link-hosts-h" title="Pending requests"
+        help="Coriqo addresses the Shield browser extension asked to connect this Mac to. Allow only an address you started connecting to." />
+      {d.managed && (
+        <p className="muted setting-help">Set by IT with {d.setting}. Ask them to add an address.</p>
+      )}
+      {d.pending.map((p) => (
+        <div key={p.host} className="row-app">
+          <span>
+            <b>{p.host}</b>
+            <span className="muted setting-help">
+              {p.workspace ? `Workspace ${p.workspace}. ` : ''}Asked {new Date(p.at * 1000).toLocaleString()}.
+            </span>
+          </span>
+          {!d.managed && (
+            <span className="coriqo-row">
+              <button className="btn" disabled={decide.isPending} onClick={() => decide.mutate({ host: p.host, decision: 'allow' })}>Allow</button>
+              <button className="btn" disabled={decide.isPending} onClick={() => decide.mutate({ host: p.host, decision: 'deny' })}>Deny</button>
+            </span>
+          )}
+        </div>
+      ))}
+      {!d.managed && d.allowed.map((h) => (
+        <div key={h} className="row-app">
+          <span><b>{h}</b><span className="muted setting-help">Allowed.</span></span>
+          <button className="btn" disabled={decide.isPending} onClick={() => decide.mutate({ host: h, decision: 'remove' })}>Remove</button>
+        </div>
+      ))}
+      {decide.isError && <Banner tone="bad" role="alert"><span>{decide.error.message}</span></Banner>}
+    </section>
   )
 }
 
