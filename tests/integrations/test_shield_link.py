@@ -422,7 +422,7 @@ def test_extension_pages_keep_a_renewable_sign_in_and_honour_the_policy():
     assert "localhost:8000" not in login
     # The sign-in stays (renewed with its refresh token, bound to the Coriqo it came from).
     assert "access_token: _drop" not in login and "expires_at: t.expires_at" in login
-    assert "base, client_id: clientId" in login and "extensionSession()" in login
+    assert "base, client_id: clientId" in login and "CoriqoLink.extensionSession(" in login
     assert "chrome.storage.managed" in login and "chrome.storage.managed" in popup
     assert "if (coriqoOff) return" in popup
     schema = json.loads((ext / "managed_schema.json").read_text())["properties"]

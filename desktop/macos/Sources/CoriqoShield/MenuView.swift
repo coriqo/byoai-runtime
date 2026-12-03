@@ -17,7 +17,10 @@ struct MenuView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if let today { Text(today).font(.system(size: Size.textSm)).foregroundStyle(Brand.ink) }
                 if model.coriqo != nil && model.coriqo?.connected != true && model.state != .stopped {
-                    SecondaryButton(title: "Connect to Coriqo") { ConsoleWindow.show(page: "shield?tab=settings") }
+                    // Coriqo's sign-in in the browser, run by Shield itself (/coriqo/connect): no token to paste.
+                    SecondaryButton(title: "Connect to Coriqo") {
+                        NSWorkspace.shared.open(URL(string: "coriqo/connect", relativeTo: ShieldModel.base)!)
+                    }
                 }
             }
             .padding(.horizontal, Size.spaceLg).padding(.bottom, Size.spaceLg)
