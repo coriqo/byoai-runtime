@@ -123,11 +123,13 @@ async function onOAuth() {
     const m = err?.message || ''
     setMsg('request-msg',
       m === 'denied' || /canceled|cancelled|did not approve/i.test(m) ? 'Sign-in was cancelled.'
+        : /only one web auth flow/i.test(m) ? 'A Coriqo sign-in window is already open. Finish signing in there, or close it and try again.'
         : m === 'no_tenant' ? 'Your account has no workspace yet. Ask your Coriqo admin to add you.'
           : m === 'bad_base' ? 'The Coriqo address must start with https://.'
           : m === 'bad_client_id' ? 'The saved Coriqo client id is not valid.'
             : /^http:/.test(m) ? 'Coriqo had a problem. Try again shortly.'
-              : "Couldn't sign in. Check your connection and try again.", 'bad')
+              : "Couldn't sign in. Check your connection and try again." + (isDevBuild() && m ? ` (${m})` : ''), 'bad')
+    if (isDevBuild()) console.error('Coriqo sign-in failed:', err)
     return false
   } finally {
     el('oauth-start').disabled = false
