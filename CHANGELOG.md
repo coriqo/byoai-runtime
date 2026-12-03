@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Shield connects to Coriqo by signing in, without the extension: `GET /coriqo/connect` shows a *Sign in to Coriqo* button (it starts with a JSON `POST /api/coriqo/connect` from Shield's own page only) and runs Coriqo's OAuth sign-in (PKCE, `devices:link`, loopback redirect `/coriqo/callback`), offers a workspace choice, then proves the device key and enrols. The menu bar app's *Connect to Coriqo* opens it. New setting `BYOAI_CORIQO_URL` (default `https://app.coriqo.io`). Needs Coriqo to list the loopback redirect on the Shield client.
+
+### Added
 - Shield macOS installer (beta): `scripts/build_shield_pkg.py` builds an unsigned `dist/CoriqoShield-<version>-beta.pkg` with the menu bar app and the wheel; its postinstall sets Shield up for the signed-in user (private environment in `~/.byoai/shield/app`, start at login, browser helper) and opens the app. `packaging/macos/uninstall.sh` removes it and keeps the record.
 - Mac menu bar app: the Shield window no longer gets stuck on "Shield isn't running" when it opens before Shield answers (at login, or right after installing). It shows "Starting Shield…" and retries every 2 seconds until Shield answers.
 
