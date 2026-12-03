@@ -189,6 +189,24 @@ def run_host(argv: list[str], stdin: BinaryIO, stdout: BinaryIO, key_dir: Path) 
 
 # --- registration ------------------------------------------------------------------------------
 
+#: Left by ``--uninstall``: Shield then stops registering the host when it starts.
+OPT_OUT_FILE = "native-host-removed"
+
+
+def opted_out(data_dir: Path | None = None) -> bool:
+    data_dir = (Path.home() / ".byoai" / "shield") if data_dir is None else data_dir
+    return (data_dir / OPT_OUT_FILE).exists()
+
+
+def _write_if_changed(path: Path, text: str) -> None:
+    try:
+        if path.read_text() == text:
+            return
+    except OSError:
+        pass
+    path.write_text(text)
+
+
 def _browser_dirs(home: Path, platform: str) -> list[Path]:
     """Where each Chromium browser looks for native messaging host manifests (per user)."""
     if platform == "darwin":
@@ -216,11 +234,12 @@ def install(home: Path | None = None, platform: str | None = None, python: str |
         raise SystemExit("install-native-host supports macOS and Linux for now.")
     launcher = data_dir / "native-host" / "shield-native-host"
     launcher.parent.mkdir(parents=True, exist_ok=True)
+    (data_dir / OPT_OUT_FILE).unlink(missing_ok=True)
     # Chrome starts the host with its own environment, not Shield's: the IDs it may serve are
     # written into the launcher, the same list the manifest's allowed_origins carries.
     ids = ",".join(allowed_extension_ids(env))
-    launcher.write_text(f"#!/bin/sh\nBYOAI_SHIELD_EXTENSION_IDS={shlex.quote(ids)} "
-                        f'exec {shlex.quote(python)} -m byoai.integrations.shield_native "$@"\n')
+    _write_if_changed(launcher, f"#!/bin/sh\nBYOAI_SHIELD_EXTENSION_IDS={shlex.quote(ids)} "
+                                f'exec {shlex.quote(python)} -m byoai.integrations.shield_native "$@"\n')
     launcher.chmod(0o755)
     manifest = {
         "name": HOST_NAME,
@@ -235,14 +254,20 @@ def install(home: Path | None = None, platform: str | None = None, python: str |
             continue
         d.mkdir(parents=True, exist_ok=True)
         p = d / f"{HOST_NAME}.json"
-        p.write_text(json.dumps(manifest, indent=2) + "\n")
+        _write_if_changed(p, json.dumps(manifest, indent=2) + "\n")
         written.append(p)
     return written
 
 
-def uninstall(home: Path | None = None, platform: str | None = None) -> list[Path]:
+def uninstall(home: Path | None = None, platform: str | None = None,
+              data_dir: Path | None = None) -> list[Path]:
+    """Remove the registrations, and remember that, so Shield does not register again
+    when it next starts (until ``install-native-host`` is run)."""
     home = Path.home() if home is None else home
     platform = sys.platform if platform is None else platform
+    data_dir = (home / ".byoai" / "shield") if data_dir is None else data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / OPT_OUT_FILE).write_text("removed by byoai-shield install-native-host --uninstall\n")
     removed = []
     for d in _browser_dirs(home, platform):
         p = d / f"{HOST_NAME}.json"

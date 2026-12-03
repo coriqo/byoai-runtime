@@ -25,7 +25,6 @@ import sys
 import tempfile
 import threading
 import time
-from array import array
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent

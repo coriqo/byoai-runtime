@@ -2914,12 +2914,7 @@ def browser_origin_trusted(cfg: ShieldConfig, origin: str) -> bool:
     admin in BYOAI_SHIELD_EXTENSION_IDS, or one the user approved. A name only: any
     extension can put any Origin on its own requests, so pairing on sight also needs
     proof (:func:`browser_may_pair_on_sight`)."""
-    import os
-    if not origin.startswith(EXTENSION_SCHEMES):
-        return False
-    ext_id = _extension_id(origin)
-    env = [x.strip() for x in os.environ.get("BYOAI_SHIELD_EXTENSION_IDS", "").split(",") if x.strip()]
-    return ext_id in OFFICIAL_EXTENSION_IDS or ext_id in env or origin in _approved_origins(cfg)
+    return _official_or_pinned(origin) or origin in _approved_origins(cfg)
 
 
 def browser_may_pair_on_sight(cfg: ShieldConfig, origin: str, ticket: object) -> bool:
@@ -2929,10 +2924,10 @@ def browser_may_pair_on_sight(cfg: ShieldConfig, origin: str, ticket: object) ->
     Chrome only lets those extensions reach. The ticket is spent only for such an ID."""
     if not origin.startswith(EXTENSION_SCHEMES):
         return False
-    if _use_approval(cfg, origin):
-        return True
     if not _official_or_pinned(origin):
-        return False
+        return _use_approval(cfg, origin)
+    # An official or admin-pinned ID pairs only through the native host: its address is the
+    # one a rogue extension would copy, so no approval ever stands in for the ticket.
     from byoai.integrations.shield_native import consume_ticket
     return consume_ticket(cfg.key_dir, ticket)
 
@@ -2999,6 +2994,8 @@ def approve_browser(cfg: ShieldConfig, origin: str) -> str | None:
     listed (`byoai-shield approve-browser chrome-extension://<id>`), so a
     chrome-extension and a moz-extension with the same ID stay distinct. Only that
     origin is approved and taken off the list. Returns it, or None if not waiting."""
+    if isinstance(origin, str) and _official_or_pinned(origin):
+        return None  # pairs only through the native host (see browser_may_pair_on_sight)
     waiting = pending_browsers(cfg)
     if not isinstance(origin, str) or not any(e["origin"] == origin for e in waiting):
         return None
@@ -3780,8 +3777,17 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 rec = browser_pair_record(cfg)
                 if rec is None and not browser_may_pair_on_sight(
                         cfg, origin, self.headers.get(NATIVE_TICKET_HEADER)):
-                    # Not proven to be an extension Shield knows: it waits for the user, and
-                    # gets no secret.
+                    if _official_or_pinned(origin):
+                        # Claims the official (or admin-pinned) address but brought no valid
+                        # ticket. Never listed for approval: that address is exactly what a
+                        # rogue extension would copy. The real one gets its ticket from the
+                        # native host.
+                        self._browser_reject(403, json.dumps({
+                            "error": "Shield's browser helper did not confirm this extension. "
+                                     "Run: byoai-shield install-native-host, then reopen the "
+                                     "browser."}).encode())
+                        return
+                    # Not an extension Shield knows: it waits for the user, and gets no secret.
                     note_pending_browser(cfg, origin)
                     self._browser_reject(202, json.dumps({
                         "pending": True,
@@ -4122,7 +4128,8 @@ def main() -> None:  # console-script entrypoint: byoai-shield
     # a failure only means the extension waits for `byoai-shield approve-browser`.
     try:
         from byoai.integrations import shield_native
-        shield_native.install()
+        if not shield_native.opted_out():
+            shield_native.install()
     except (OSError, SystemExit) as exc:
         print(f"note: browser extension helper not registered ({exc}); "
               "run `byoai-shield install-native-host`", file=_sys.stderr)

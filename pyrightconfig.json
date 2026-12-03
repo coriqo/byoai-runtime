@@ -9,7 +9,10 @@
   //
   // scripts/gen_extension_icons.py is a maintainer-run asset generator that needs
   // Pillow, which is not a dependency of any extra; it is not type-checked.
-  "ignore": ["src/byoai/recorder/mandate_format.py", "scripts/gen_extension_icons.py"],
+  //
+  // benchmarks/ is a maintainer-run measurement harness outside the package (CI
+  // does not run it); it is linted by ruff but not type-checked.
+  "ignore": ["src/byoai/recorder/mandate_format.py", "scripts/gen_extension_icons.py", "benchmarks"],
   "executionEnvironments": [
     {
       // Tests: relax only the rules that fire on test-double style code, not

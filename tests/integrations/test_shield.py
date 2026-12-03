@@ -2034,8 +2034,11 @@ def test_the_official_origin_without_a_ticket_waits_like_any_unknown_extension(t
     pr = base + "/api/browser/pair"
     for forged in (EXT, {**EXT, "X-Shield-Native-Ticket": "0" * 64}, {**EXT, "X-Shield-Native-Ticket": "x"}):
         code, out = _post(pr, {"nonce": "ab" * 8}, forged)
-        assert code == 202 and "secret" not in out
+        assert code == 403 and "secret" not in out and "install-native-host" in out["error"]
     assert sh.browser_pair_record(cfg) is None
+    # never listed for approval, and approving it by hand does nothing
+    assert sh.pending_browsers(cfg) == []
+    assert sh.approve_browser(cfg, EXT["Origin"]) is None
     assert _pair(base, EXT)                                  # the real one, with a ticket
 
 
@@ -2098,7 +2101,13 @@ def test_install_native_host_registers_only_installed_browsers(tmp_path):
     assert m["name"] == sn.HOST_NAME and m["type"] == "stdio"
     assert m["allowed_origins"] == ["chrome-extension://jbbongpiablbbmfflcaafjbeejeododc/"]
     assert "/usr/bin/python3" in Path(m["path"]).read_text()
+    before = written[0].stat().st_mtime_ns
+    sn.install(home=home, platform="darwin", python="/usr/bin/python3", env={})   # unchanged: not rewritten
+    assert written[0].stat().st_mtime_ns == before
     assert sn.uninstall(home=home, platform="darwin") == written and not written[0].exists()
+    assert sn.opted_out(home / ".byoai" / "shield")         # Shield's start won't register it again
+    sn.install(home=home, platform="darwin", python="/usr/bin/python3", env={})
+    assert not sn.opted_out(home / ".byoai" / "shield")
 
 
 def test_an_approval_pairs_once_expires_and_old_approvals_are_not_honoured(tmp_path, key_path, monkeypatch):
@@ -2110,7 +2119,7 @@ def test_an_approval_pairs_once_expires_and_old_approvals_are_not_honoured(tmp_p
     # an approval in the old format (a bare list, approved forever) gets nothing
     cfg.key_dir.mkdir(parents=True, exist_ok=True)
     sh.browser_approved_path(cfg).write_text(json.dumps([EXT["Origin"], OTHER["Origin"]]))
-    assert _post(pr, {"nonce": "ab" * 8}, EXT)[0] == 202
+    assert _post(pr, {"nonce": "ab" * 8}, EXT)[0] == 403
     assert _post(pr, {"nonce": "ab" * 8}, OTHER)[0] == 202
     # a fresh approval works once
     assert sh.approve_browser(cfg, OTHER["Origin"]) == OTHER["Origin"]
