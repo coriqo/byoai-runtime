@@ -513,6 +513,21 @@ byoai-shield discover --send        # also upload that report to Coriqo with a d
 byoai-shield --install-login-item   # start at login (macOS launchd, Linux systemd user unit, Windows Task Scheduler), low priority; --remove-login-item undoes it
 ```
 
+**Mac installer (beta).** `python scripts/build_shield_pkg.py` (on a Mac with Xcode 15+)
+builds `dist/CoriqoShield-<version>-beta.pkg`: double-click it and Shield is set up
+for the person signed in, with no terminal. It puts the menu bar app below in
+`/Applications`, the byoai-runtime wheel in `/Library/Application Support/Coriqo
+Shield`, and then, as that person (never as root), creates a private Python
+environment in `~/.byoai/shield/app`, installs Shield into it, starts it at login
+(`--install-login-item`, replacing any earlier Shield login item), registers the
+browser helper and opens the app. `--no-app` leaves the app out. It needs Python
+3.10+ already on the Mac (python.org or Homebrew) and a network connection while
+installing (for `cryptography`); the log is `~/.byoai/shield/installer.log`. The
+beta is **not signed or notarized**: macOS blocks it on a double-click, so
+right-click it and choose Open (or allow it in System Settings, Privacy &
+Security). `sh "/Library/Application Support/Coriqo Shield/uninstall.sh"` removes
+it and keeps Shield's record (`~/.byoai/shield`).
+
 **Mac menu bar app.** `desktop/macos/` is a small SwiftUI app that puts Shield
 in the menu bar: protection state, today's counts, recent activity, the Coriqo
 connection, an "Open at login" switch, and an "Open Shield" window that shows

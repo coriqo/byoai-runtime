@@ -1,0 +1,28 @@
+#!/bin/sh
+# Installer package postinstall (runs as root). Shield is a per-user program, so
+# the real work runs as the person signed in at the screen, never as root.
+set -u
+
+HERE="/Library/Application Support/Coriqo Shield"
+USER_NAME=$(stat -f %Su /dev/console)
+if [ -z "$USER_NAME" ] || [ "$USER_NAME" = "root" ] || [ "$USER_NAME" = "loginwindow" ]; then
+  echo "Coriqo Shield: no one is signed in at the screen; run $HERE/install-for-user.sh as that user."
+  exit 0
+fi
+USER_ID=$(id -u "$USER_NAME")
+USER_HOME=$(dscl . -read "/Users/$USER_NAME" NFSHomeDirectory | awk '{print $2}')
+
+# launchctl asuser puts the install in the user's own launchd session, so the login
+# item it bootstraps starts right away.
+launchctl asuser "$USER_ID" sudo -u "$USER_NAME" -H env HOME="$USER_HOME" \
+  /bin/sh "$HERE/install-for-user.sh"
+status=$?
+if [ $status -ne 0 ]; then
+  echo "Coriqo Shield: install failed ($status). See $USER_HOME/.byoai/shield/installer.log"
+  exit $status
+fi
+# The menu bar app, when the package carries it: open it once now (it then opens at login).
+if [ -d "/Applications/Coriqo Shield.app" ]; then
+  launchctl asuser "$USER_ID" sudo -u "$USER_NAME" open "/Applications/Coriqo Shield.app" || true
+fi
+exit 0
