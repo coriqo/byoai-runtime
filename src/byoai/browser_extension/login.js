@@ -257,16 +257,23 @@ async function showDone() {
   el('linked-card').hidden = true
   el('dashboard').hidden = false
   if (session.via === 'oauth') renderShare()
+  // The Coriqo address in use is where its web app lives (sign-in and joining open there too).
+  // The link opens the dashboard of the workspace shown, not whichever one this browser used last.
+  let apiBase = null
+  try { apiBase = L.checkBase(await getApiBase()) } catch { /* no usable address: no link */ }
+  const linkedNow = await new Promise((r) => chrome.storage.local.get(LINK_KEY, (v) => r(v[LINK_KEY] || null)))
+  const pointDashboard = (slug) => {
+    if (!apiBase) { el('dashboard').hidden = true; el('dashboard-2').hidden = true; return }
+    // This computer's page when it is connected to that workspace; otherwise the device list there.
+    const device = linkedNow?.tenant === slug ? linkedNow.device_id : null
+    el('dashboard').href = L.dashboardUrl(apiBase, slug, device)
+    el('dashboard-2').href = L.dashboardUrl(apiBase, slug, device)
+  }
+  pointDashboard(picked || session.tenant_slug)
   wrap.addEventListener('change', () => {
     const v = document.querySelector('#tenants input[name=tenant]:checked')?.value
-    if (v) el('share-ws').textContent = L.workspaceName(v)
+    if (v) { el('share-ws').textContent = L.workspaceName(v); pointDashboard(v) }
   })
-  // The Coriqo address in use is where its web app lives (sign-in and joining open there too).
-  try {
-    const home = new URL('/', L.checkBase(await getApiBase())).toString()
-    el('dashboard').href = home
-    el('dashboard-2').href = home
-  } catch { el('dashboard').hidden = true; el('dashboard-2').hidden = true }
   const linked = await new Promise((r) => chrome.storage.local.get(LINK_KEY, (v) => r(v[LINK_KEY] || null)))
   if (linked?.tenant) showLinked(linked)
   showStep('done')
@@ -294,6 +301,11 @@ function showLinked(link) {
   el('linked-card').hidden = false
   el('connect-card').hidden = true
   el('dashboard').hidden = true // the card carries the link
+  // ...to the workspace this computer is connected to.
+  try {
+    const u = new URL(el('dashboard-2').href)
+    if (u.protocol !== 'chrome-extension:') el('dashboard-2').href = L.dashboardUrl(u.origin, link.tenant, link.device_id)
+  } catch { /* not set yet: showDone sets it */ }
 }
 
 // Shield refuses a Coriqo address its administrator has not listed. Say that plainly and keep the
@@ -385,14 +397,16 @@ async function onConnect(forcedTenant) {
     }
     setMsg('connect-msg', 'Connecting…')
     sentBase = base
-    await L.linkLocalShield({ fetchImpl: fetch, endpoint: check.endpoint, base, token: grant.token, pairSecret })
+    const enrolled = await L.linkLocalShield({ fetchImpl: fetch, endpoint: check.endpoint, base, token: grant.token, pairSecret })
+    // The id Coriqo gave this computer (Shield's enrolment), for the link to its page.
+    const deviceId = typeof enrolled?.device_id === 'string' ? enrolled.device_id : undefined
     await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: {
-      tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, at: Date.now() } }, r))
+      tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, at: Date.now() } }, r))
     // The token has done its job: keep only what the pages show.
     const { access_token: _drop, ...kept } = session
     await setSession(kept)
     setMsg('connect-msg', '')
-    showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit })
+    showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId })
     btn.disabled = false
   } catch (err) {
     const m = err?.message || ''
@@ -463,12 +477,15 @@ async function connectBrowser(forcedTenant, fail) {
   const share = el('share-row').hidden ? undefined : el('share-counts').checked
   const done = await sendBg({ type: 'agent.browserRedeem', base, token: grant.token, tenant, share })
   if (!done?.ok) return fail(`Couldn't finish connecting (${done?.error || 'no answer'}). Try again.`)
+  // The id Coriqo gave this browser (kept by background.js when it redeemed the token).
+  const browserDevice = (await chrome.storage.local.get('coriqo_browser_device'))?.coriqo_browser_device
+  const deviceId = typeof browserDevice?.device_id === 'string' ? browserDevice.device_id : undefined
   await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: {
-    tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, kind: 'browser', at: Date.now() } }, r))
+    tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, kind: 'browser', at: Date.now() } }, r))
   const { access_token: _drop, ...kept } = session
   await setSession(kept)
   setMsg('connect-msg', '')
-  showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit })
+  showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId })
   btn.disabled = false
 }
 

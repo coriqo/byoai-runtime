@@ -342,7 +342,7 @@ describe('review fixes: a failed sign-in keeps the join, a used one cannot run t
   })
   it('names the host Shield refused, from the failed link request', () => {
     const src = read('login.js')
-    expect(src).toMatch(/sentBase = base\n\s+await L\.linkLocalShield/)
+    expect(src).toMatch(/sentBase = base\n\s+const enrolled = await L\.linkLocalShield/)
     expect(src).toMatch(/showHostHelp\(sentBase\)/)
     expect(src).not.toMatch(/showHostHelp[^\n]*getApiBase/)
     expect(read('login.html')).toMatch(/<summary>For IT<\/summary>/)
@@ -355,6 +355,19 @@ describe('review fixes: a failed sign-in keeps the join, a used one cannot run t
     expect(L.linkDevice({})).toBe('')
     expect(L.linkSummary({ tenant: 'acme_usa', device_index: 1, device_limit: 1 })).toBe('Connected to Coriqo: Acme, United States. Device 1 of 1.')
     expect(L.workspaceName('acme_usa')).toBe('Acme, United States')
+  })
+
+  it('Open dashboard goes to this computer in the signed-in workspace, via Coriqo sign-in', () => {
+    // connected: this computer's own page
+    expect(L.dashboardUrl('https://app.coriqo.io', 'coriqo_msp_usa', 'dev_FE6VKSRIVQZBZO5F5XG5FNQTS4'))
+      .toBe('https://app.coriqo.io/login?tenant=coriqo_msp_usa&next=%2Fagents%2Fdevices%2Fdev_FE6VKSRIVQZBZO5F5XG5FNQTS4')
+    // not connected yet: the person's devices in that workspace
+    expect(L.dashboardUrl('http://localhost:5173/', 'acme_uk'))
+      .toBe('http://localhost:5173/login?tenant=acme_uk&next=%2Fmy-devices')
+    // an odd slug or device id is left out, never passed through
+    expect(L.dashboardUrl('https://app.coriqo.io', 'x&next=//evil', '../../admin'))
+      .toBe('https://app.coriqo.io/login?next=%2Fmy-devices')
+    expect(read('login.js')).toMatch(/pointDashboard\(v\)/)
   })
 })
 

@@ -357,6 +357,18 @@
     return Number.isInteger(link?.device_index)
       ? `Device ${link.device_index}${Number.isInteger(link.device_limit) ? ` of ${link.device_limit}` : ''}.` : ''
   }
+  // This computer's page in Coriqo, in the workspace the person signed in to. Coriqo's sign-in page
+  // opens on that workspace (`tenant`) and goes on to `next`; someone already signed in to it goes
+  // straight there. With the device Coriqo gave this computer, its own page; before it is
+  // connected, the person's list of devices. An odd slug or id is left out, never passed through.
+  const DEVICE_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/
+  function dashboardUrl(base, tenant, deviceId) {
+    const u = new URL('/login', checkBase(base))
+    if (isTenantSlug(tenant)) u.searchParams.set('tenant', tenant)
+    const device = typeof deviceId === 'string' && DEVICE_ID_RE.test(deviceId)
+    u.searchParams.set('next', device ? `/agents/devices/${deviceId}` : '/my-devices')
+    return u.toString()
+  }
   // A workspace as people read it: "Coriqo MSP, United States".
   function workspaceName(slug) {
     const t = tenantLabel(slug)
@@ -465,7 +477,7 @@
     } catch { return null } finally { clearTimeout(timer) }
   }
 
-  const api = { linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
+  const api = { dashboardUrl, linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
     requestEnrolGrant, requestProofNonce, requestDeviceProof, linkLocalShield, verifiedShieldKey }
   root.CoriqoLink = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
