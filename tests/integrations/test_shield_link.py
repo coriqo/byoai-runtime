@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 import pytest
-from tests.integrations.test_shield import _serve, make_cfg
+from tests.integrations.test_shield import _paired_secret, _serve, make_cfg
 
 from byoai.integrations.shield import link_host_problem, request_problem
 from byoai.recorder.enroll import load_enrollment_state
@@ -100,7 +100,8 @@ def _run(base, shield, origin=None):
     node = shutil.which("node")
     if not node:
         pytest.skip("node not installed")
-    args = [node, str(SCRIPT), base, shield] + ([origin] if origin else [])
+    origin = origin or "chrome-extension://abcdefghijklmnop"
+    args = [node, str(SCRIPT), base, shield, origin, _paired_secret(shield, origin)]
     done = subprocess.run(args, capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
@@ -219,6 +220,7 @@ def test_two_simultaneous_links_enrol_once(tmp_path, coriqo, monkeypatch):
     monkeypatch.setenv("BYOAI_CORIQO_LINK_HOSTS", coriqo.base.removeprefix("http://"))
     cfg = make_cfg(tmp_path)
     base = _serve(cfg)
+    secret = _paired_secret(base, "chrome-extension://x")
     import urllib.error
     import urllib.request
 
@@ -226,7 +228,8 @@ def test_two_simultaneous_links_enrol_once(tmp_path, coriqo, monkeypatch):
         coriqo.minted[f"cik_live_x.{i}"] = None  # tokens the stub will accept for any key
         req = urllib.request.Request(base + "/api/coriqo/link", method="POST",
                                      data=json.dumps({"base_url": coriqo.base, "token": f"cik_live_x.{i}"}).encode(),
-                                     headers={"Content-Type": "application/json", "Origin": "chrome-extension://x"})
+                                     headers={"Content-Type": "application/json", "Origin": "chrome-extension://x",
+                                              "X-Shield-Pair": secret})
         for _ in range(5):                       # a refused or reset connect is the test client's, not the route's
             try:
                 return urllib.request.urlopen(req, timeout=10).status

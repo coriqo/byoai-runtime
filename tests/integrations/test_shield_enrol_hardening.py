@@ -5,7 +5,7 @@ import json
 import urllib.error
 import urllib.request
 
-from tests.integrations.test_shield import _serve, make_cfg
+from tests.integrations.test_shield import _paired_secret, _serve, make_cfg
 from tests.integrations.test_shield_link import (
     coriqo,  # noqa: F401  # pyright: ignore[reportUnusedImport]
 )
@@ -33,8 +33,10 @@ def test_enrol_refuses_a_foreign_host_or_a_foreign_origin():
 
 
 def _post(base, path, payload, origin):
+    # The extension's link carries its pairing secret, as the paired extension's does.
+    paired = {"X-Shield-Pair": _paired_secret(base, origin)} if path == "/api/coriqo/link" else {}
     req = urllib.request.Request(base + path, method="POST", data=json.dumps(payload).encode(),
-                                 headers={**JSON, "Origin": origin})
+                                 headers={**JSON, "Origin": origin, **paired})
     try:
         r = urllib.request.urlopen(req, timeout=5)
         return r.status, json.loads(r.read())

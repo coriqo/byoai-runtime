@@ -8,7 +8,7 @@ import urllib.request
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from tests.integrations.test_shield import _serve, make_cfg
+from tests.integrations.test_shield import _paired_secret, _serve, make_cfg
 
 from byoai.integrations.shield import (
     IDENTITY_PREFIX,
@@ -25,6 +25,8 @@ def _post(base, payload, origin=EXT, raw=None):
     if isinstance(payload, dict):
         payload = {"base_url": "https://coriqo.test", **payload}
     headers = {**JSON, **({"Origin": origin} if origin else {})}
+    if origin == EXT:  # the paired extension sends its secret
+        headers["X-Shield-Pair"] = _paired_secret(base, EXT)
     req = urllib.request.Request(base + "/api/coriqo/proof", method="POST",
                                  data=raw if raw is not None else json.dumps(payload).encode(), headers=headers)
     try:
@@ -118,3 +120,21 @@ def test_no_proof_for_a_server_this_mac_was_not_told_to_trust(tmp_path, monkeypa
         assert code == 403 and "signature" not in body, server
     monkeypatch.delenv("BYOAI_CORIQO_LINK_HOSTS")
     assert _post(base, {"nonce": "okokokokok", "tenant_slug": "x"})[0] == 403  # no list: nothing is trusted
+
+
+def test_a_forged_official_origin_gets_no_proof_and_cannot_link(tmp_path, monkeypatch):
+    """Any extension can put the official Origin on its own requests; without the
+    pairing secret it gets neither a device proof nor a link, even for a listed host."""
+    monkeypatch.setenv("BYOAI_CORIQO_LINK_HOSTS", "coriqo.test")
+    base = _serve(make_cfg(tmp_path))
+    _paired_secret(base, EXT)                       # the real extension is paired
+    for secret in (None, "0" * 64):
+        h = {**JSON, "Origin": EXT, **({"X-Shield-Pair": secret} if secret else {})}
+        for path, body in (("/api/coriqo/proof", {"base_url": "https://coriqo.test", "nonce": "okokokokok",
+                                                   "tenant_slug": "x"}),
+                           ("/api/coriqo/link", {"base_url": "https://coriqo.test", "token": "t"})):
+            req = urllib.request.Request(base + path, method="POST", data=json.dumps(body).encode(), headers=h)
+            with pytest.raises(urllib.error.HTTPError) as e:
+                urllib.request.urlopen(req, timeout=5)
+            out = json.loads(e.value.read())
+            assert e.value.code == 403 and "signature" not in out, (path, secret)

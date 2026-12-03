@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- Shield pairs the official browser extension on its own only when it presents a one-time ticket from a new native messaging host, `com.coriqo.shield` (`byoai.integrations.shield_native`), which Chrome lets only the listed extension IDs reach. An extension's Origin header alone no longer pairs. `/api/coriqo/link` and `/api/coriqo/proof` now also require the pairing secret (`X-Shield-Pair`). Shield registers the host for this user's Chromium browsers when it starts; `byoai-shield install-native-host [--uninstall]` does it by hand. The extension (0.12.0) adds the `nativeMessaging` permission. Extensions already paired keep their secret. An `approve-browser` approval now allows one pairing within 15 minutes; older approvals are not honoured. Without the helper (a browser it does not register), the extension pairs only after `approve-browser`, and Coriqo linking waits for that pairing.
+
 ### Added
 - Shield desktop proxy covers Azure OpenAI (`azure_openai`, off by default): the
   `*.openai.azure.com`, `*.cognitiveservices.azure.com` and `*.services.ai.azure.com`

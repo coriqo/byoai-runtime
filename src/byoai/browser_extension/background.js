@@ -843,6 +843,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
       reply?.({ ...r, endpoint })
     }).catch(() => reply?.({ state: 'unreachable' }))
     return true
+  } else if (msg?.type === 'agent.pairSecret') {
+    // Only the extension's own pages (the sign-in page links this computer): never a content script.
+    if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
+    currentPairSecret().then((secret) => reply?.({ secret })).catch(() => reply?.({ secret: null }))
+    return true
   } else if (msg?.type === 'agent.pageWatched') {
     if (sender.id === chrome.runtime.id && sender.tab) markPageWatched(sender.tab.id)
     return false
@@ -1241,6 +1246,13 @@ async function pairSecret(endpoint, pin, stale = null) {
     (b) => b.toString(16).padStart(2, '0')).join('')
   const headers = { 'content-type': 'application/json' }
   if (stale) headers['x-shield-pair'] = stale
+  else {
+    // A first pairing proves this is the official extension with a one-time ticket from Shield's
+    // native messaging host, which Chrome lets only this extension reach (an Origin header can be
+    // copied by any extension). No host installed: no ticket, and Shield asks the user instead.
+    const ticket = await nativeTicket()
+    if (ticket) headers['x-shield-native-ticket'] = ticket
+  }
   const res = await fetch(endpoint + '/pair', {
     method: 'POST',
     headers,
@@ -1258,6 +1270,26 @@ async function pairSecret(endpoint, pin, stale = null) {
   if (!(await crypto.subtle.verify({ name: 'Ed25519' }, key, sig, signed))) return null
   await chrome.storage.local.set({ [PAIR_KEY]: { key: pin, secret } })
   return secret
+}
+
+// One-time pairing ticket from the native host (`byoai-shield install-native-host`), or null.
+const NATIVE_HOST = 'com.coriqo.shield'
+async function nativeTicket() {
+  try {
+    if (!chrome.runtime.sendNativeMessage) return null
+    const out = await chrome.runtime.sendNativeMessage(NATIVE_HOST, { type: 'pair_ticket' })
+    return typeof out?.ticket === 'string' && /^[0-9a-f]{64}$/.test(out.ticket) ? out.ticket : null
+  } catch { return null }
+}
+
+// The pairing secret for the Shield this extension pinned and that just proved it holds that
+// key, pairing first if needed. Null when Shield is not ours, not answering or not paired.
+async function currentPairSecret() {
+  const endpoint = await getEndpoint()
+  const check = await checkServer(endpoint)
+  if (check.state !== 'ok' && check.state !== 'paired') return null
+  const pin = (await chrome.storage.local.get(PIN_KEY))[PIN_KEY]
+  return pairSecret(endpoint, pin)
 }
 
 // The administrator's port (managed storage) wins over the person's saved

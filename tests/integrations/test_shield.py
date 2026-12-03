@@ -398,6 +398,26 @@ def test_chatgpt_and_openai_bodies_are_redacted():
 # ------------------------------------------------------ one UI, served here
 
 
+#: Each test server's key folder, so a test can mint the native host's ticket for it.
+_KEY_DIRS: dict = {}
+
+
+def _ticketed(base, headers):
+    """``headers`` plus a fresh one-time ticket, as the official extension gets it from
+    the native messaging host (which Chrome lets only that extension reach)."""
+    from byoai.integrations.shield_native import TICKET_HEADER, issue_ticket
+    return {**headers, TICKET_HEADER: issue_ticket(_KEY_DIRS[base])}
+
+
+def _paired_secret(base, origin):
+    """Pair ``origin`` with the test server at ``base`` (as a finished pairing leaves it)
+    and return the secret the extension would send as X-Shield-Pair."""
+    from types import SimpleNamespace
+
+    from byoai.integrations.shield import issue_browser_pair
+    return issue_browser_pair(SimpleNamespace(key_dir=_KEY_DIRS[base]), origin)
+
+
 def _serve(cfg):
     import socket
     import threading
@@ -410,6 +430,7 @@ def _serve(cfg):
     threading.Thread(target=serve, args=(cfg, "127.0.0.1", port), daemon=True).start()
     import urllib.request
     base = f"http://127.0.0.1:{port}"
+    _KEY_DIRS[base] = cfg.key_dir
     for _ in range(50):
         try:
             urllib.request.urlopen(base + "/api/policy", timeout=0.2)
@@ -1620,7 +1641,10 @@ def test_browser_row_keeps_text_hmac_only_on_requests_and_only_the_hash_shape():
         {"kind": "browser.chat.reply", "app": "claude", "text_hmac": good})
 
 
-def _pair(base, ext, nonce="0123456789abcdef"):
+def _pair(base, ext, nonce="0123456789abcdef", ticket=True):
+    """Pair like the real extension: a first pairing carries a native host ticket."""
+    if ticket and "X-Shield-Pair" not in ext:
+        ext = _ticketed(base, ext)
     code, out = _post(base + "/api/browser/pair", {"nonce": nonce}, ext)
     assert code == 200, out
     return out["secret"]
@@ -1639,7 +1663,7 @@ def test_browser_pair_secret_is_signed_by_the_device_key_and_stored_hashed(tmp_p
     import byoai.integrations.shield as sh
     cfg = make_cfg(tmp_path)
     base = _serve(cfg)
-    code, out = _post(base + "/api/browser/pair", {"nonce": "ab" * 8}, EXT)
+    code, out = _post(base + "/api/browser/pair", {"nonce": "ab" * 8}, _ticketed(base, EXT))
     assert code == 200 and len(out["secret"]) == 64
     ident = json.loads(_get(base + "/api/identity?nonce=" + "cd" * 8)[2])
     assert out["public_key"] == ident["public_key"]
@@ -1997,3 +2021,141 @@ def test_unbuilt_app_shows_download_page_to_browsers_text_to_scripts(tmp_path, m
         assert b"Download Shield" in e.read()
     code, headers, body = _get(base + "/shield")
     assert code == 503 and headers["Content-Type"].startswith("text/plain")
+
+
+# ------------------------------- native host ticket: Origin alone never pairs
+
+def test_the_official_origin_without_a_ticket_waits_like_any_unknown_extension(tmp_path, key_path):
+    """Any extension can stamp the official Origin on its own requests (a
+    declarativeNetRequest rule), so that Origin alone gets no secret."""
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    pr = base + "/api/browser/pair"
+    for forged in (EXT, {**EXT, "X-Shield-Native-Ticket": "0" * 64}, {**EXT, "X-Shield-Native-Ticket": "x"}):
+        code, out = _post(pr, {"nonce": "ab" * 8}, forged)
+        assert code == 202 and "secret" not in out
+    assert sh.browser_pair_record(cfg) is None
+    assert _pair(base, EXT)                                  # the real one, with a ticket
+
+
+def test_a_ticket_works_once_and_expires(tmp_path, key_path):
+    from byoai.integrations import shield_native as sn
+    kd = tmp_path / "k"
+    t = sn.issue_ticket(kd, now=1000)
+    assert sn.consume_ticket(kd, t, now=1001) is True
+    assert sn.consume_ticket(kd, t, now=1002) is False       # used
+    late = sn.issue_ticket(kd, now=2000)
+    assert sn.consume_ticket(kd, late, now=2000 + sn.TICKET_TTL_S + 1) is False
+    assert sn.consume_ticket(kd, None) is False and sn.consume_ticket(kd, "a" * 63) is False
+    assert t not in sn.tickets_path(kd).read_text()           # only hashes are stored
+    assert oct(sn.tickets_path(kd).stat().st_mode & 0o777) == "0o600"
+
+
+def test_an_unknown_extension_cannot_spend_the_official_ticket(tmp_path, key_path):
+    from byoai.integrations.shield_native import TICKET_HEADER, issue_ticket
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    ticket = issue_ticket(cfg.key_dir)
+    assert _post(base + "/api/browser/pair", {"nonce": "ab" * 8}, {**OTHER, TICKET_HEADER: ticket})[0] == 202
+    code, out = _post(base + "/api/browser/pair", {"nonce": "ab" * 8}, {**EXT, TICKET_HEADER: ticket})
+    assert code == 200 and len(out["secret"]) == 64
+
+
+def test_the_native_host_gives_tickets_only_to_listed_extensions(tmp_path):
+    import io
+    import struct
+
+    from byoai.integrations import shield_native as sn
+
+    def talk(caller, msg, env=None):
+        body = json.dumps(msg).encode()
+        out = io.BytesIO()
+        if env is None:
+            sn.run_host([caller, "--parent-window=0"], io.BytesIO(struct.pack("<I", len(body)) + body),
+                        out, tmp_path / "keys")
+        else:
+            return sn.handle(msg, caller, tmp_path / "keys", env)
+        raw = out.getvalue()
+        return json.loads(raw[4:4 + struct.unpack("<I", raw[:4])[0]])
+
+    ok = talk("chrome-extension://jbbongpiablbbmfflcaafjbeejeododc/", {"type": "pair_ticket"})
+    assert len(ok["ticket"]) == 64 and sn.consume_ticket(tmp_path / "keys", ok["ticket"])
+    assert talk("chrome-extension://zzzzzz/", {"type": "pair_ticket"}) == {"error": "not_allowed"}
+    assert talk("", {"type": "pair_ticket"}) == {"error": "not_allowed"}
+    assert talk("chrome-extension://jbbongpiablbbmfflcaafjbeejeododc/", {"type": "other"}) == {"error": "bad_request"}
+    assert "ticket" in talk("chrome-extension://zzzzzz/", {"type": "pair_ticket"},
+                            env={"BYOAI_SHIELD_EXTENSION_IDS": "zzzzzz"})
+
+
+def test_install_native_host_registers_only_installed_browsers(tmp_path):
+    from byoai.integrations import shield_native as sn
+    home = tmp_path / "home"
+    (home / "Library/Application Support/Google/Chrome").mkdir(parents=True)
+    written = sn.install(home=home, platform="darwin", python="/usr/bin/python3", env={})
+    assert [p.parent.parent.name for p in written] == ["Chrome"]
+    m = json.loads(written[0].read_text())
+    assert m["name"] == sn.HOST_NAME and m["type"] == "stdio"
+    assert m["allowed_origins"] == ["chrome-extension://jbbongpiablbbmfflcaafjbeejeododc/"]
+    assert "/usr/bin/python3" in Path(m["path"]).read_text()
+    assert sn.uninstall(home=home, platform="darwin") == written and not written[0].exists()
+
+
+def test_an_approval_pairs_once_expires_and_old_approvals_are_not_honoured(tmp_path, key_path, monkeypatch):
+    """An approval names an address any extension can claim: it must not stand open."""
+    import byoai.integrations.shield as sh
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    pr = base + "/api/browser/pair"
+    # an approval in the old format (a bare list, approved forever) gets nothing
+    cfg.key_dir.mkdir(parents=True, exist_ok=True)
+    sh.browser_approved_path(cfg).write_text(json.dumps([EXT["Origin"], OTHER["Origin"]]))
+    assert _post(pr, {"nonce": "ab" * 8}, EXT)[0] == 202
+    assert _post(pr, {"nonce": "ab" * 8}, OTHER)[0] == 202
+    # a fresh approval works once
+    assert sh.approve_browser(cfg, OTHER["Origin"]) == OTHER["Origin"]
+    assert _pair(base, OTHER, ticket=False)
+    assert sh._approved_origins(cfg) == []
+    sh.unpair_browser(cfg)
+    assert _post(pr, {"nonce": "ab" * 8}, OTHER)[0] == 202     # spent: waits again
+    # and an approval left unused expires
+    assert sh.approve_browser(cfg, OTHER["Origin"]) == OTHER["Origin"]
+    real = _time.time
+    monkeypatch.setattr(sh.time, "time", lambda: real() + sh.APPROVAL_TTL_S + 5)
+    assert sh._approved_origins(cfg) == []
+
+
+def test_the_launcher_quotes_the_interpreter_path(tmp_path):
+    import subprocess
+
+    from byoai.integrations import shield_native as sn
+    home = tmp_path / "home"
+    (home / "Library/Application Support/Google/Chrome").mkdir(parents=True)
+    odd = tmp_path / 'we"ird $(touch PWNED) `x`'
+    odd.mkdir()
+    py = odd / "python"
+    py.write_text('#!/bin/sh\necho "ran $* ids=$BYOAI_SHIELD_EXTENSION_IDS"\n')
+    py.chmod(0o755)
+    # an admin-pinned ID reaches the host even though Chrome starts it without Shield's environment
+    written = sn.install(home=home, platform="darwin", python=str(py), data_dir=tmp_path / "data",
+                         env={"BYOAI_SHIELD_EXTENSION_IDS": "zzzzzz"})
+    launcher = json.loads(written[0].read_text())["path"]
+    out = subprocess.run([launcher, "chrome-extension://x/"], capture_output=True, text=True, cwd=tmp_path,
+                         env={"PATH": "/usr/bin:/bin"})
+    assert out.stdout.strip() == ("ran -m byoai.integrations.shield_native chrome-extension://x/ "
+                                  "ids=jbbongpiablbbmfflcaafjbeejeododc,zzzzzz")
+    assert not (tmp_path / "PWNED").exists()
+
+
+def test_tickets_survive_concurrent_issue_and_consume(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    from byoai.integrations import shield_native as sn
+    kd = tmp_path / "k"
+    first = [sn.issue_ticket(kd) for _ in range(3)]
+    with ThreadPoolExecutor(8) as pool:
+        used = list(pool.map(lambda t: sn.consume_ticket(kd, t), first * 3))
+        fresh = list(pool.map(lambda _: sn.issue_ticket(kd), range(2)))
+    assert used.count(True) == 3                       # each spent exactly once
+    assert not any(sn.consume_ticket(kd, t) for t in first)
+    assert all(sn.consume_ticket(kd, t) for t in fresh)  # none lost

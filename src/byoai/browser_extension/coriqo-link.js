@@ -236,9 +236,11 @@
   // The local Shield signs the nonce with the device key (only the exact bytes in
   // LINK_PROOF_PREFIX). The key it answers with must be the one this extension paired
   // with, so a different program on the port cannot supply a proof for another key.
-  async function requestDeviceProof({ fetchImpl, endpoint, base, nonce, tenant, pinned }) {
+  // `pairSecret` is the secret this Shield issued when the extension paired: Shield signs
+  // and links only for the extension it paired with, never for an Origin alone.
+  async function requestDeviceProof({ fetchImpl, endpoint, base, nonce, tenant, pinned, pairSecret }) {
     const res = await fetchImpl(`${shieldBase(endpoint)}/api/coriqo/proof`, {
-      method: 'POST', headers: { 'content-type': 'application/json' },
+      method: 'POST', headers: pairHeaders(pairSecret),
       body: JSON.stringify({ base_url: checkBase(base), nonce, tenant_slug: tenant }),
     })
     let b = {}
@@ -250,6 +252,8 @@
     return { nonce, signature: b.signature }
   }
 
+  const pairHeaders = (secret) => ({ 'content-type': 'application/json',
+    ...(typeof secret === 'string' && secret ? { 'x-shield-pair': secret } : {}) })
   const shieldBase = (endpoint) => String(endpoint).replace(/\/api\/browser$/, '').replace(/\/$/, '')
   const b64bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
 
@@ -274,10 +278,10 @@
 
   // Hand the token to the local Shield. The caller has already confirmed the
   // Shield is the one this extension paired with.
-  async function linkLocalShield({ fetchImpl, endpoint, base, token }) {
+  async function linkLocalShield({ fetchImpl, endpoint, base, token, pairSecret }) {
     const res = await fetchImpl(`${shieldBase(endpoint)}/api/coriqo/link`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: pairHeaders(pairSecret),
       body: JSON.stringify({ base_url: checkBase(base), token }),
     })
     let body = {}
