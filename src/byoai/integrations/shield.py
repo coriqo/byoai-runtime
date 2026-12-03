@@ -3054,8 +3054,8 @@ def link_host_problem(base_url: str, env: Mapping[str, str] | None = None) -> st
     local = host in ("localhost", "127.0.0.1", "::1")
     if host and key in allowed and (parts.scheme == "https" or (parts.scheme == "http" and local)):
         return None
-    return ("This Mac is not set to link to that Coriqo address. "
-            "Set BYOAI_CORIQO_LINK_HOSTS to its host name and restart Shield.")
+    return ("This computer's administrator has not allowed Shield to link to that Coriqo address. "
+            "For IT: add its host name to BYOAI_CORIQO_LINK_HOSTS and restart Shield.")
 
 
 # What a browser row may say about which rules fired: known rule names only,

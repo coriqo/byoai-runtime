@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Shared infrastructure and generic platform hosts are rejected. See
   `docs/shield-signatures.md`, "Base app catalog".
 
+### Changed
+- Extension: the *Connect Shield to Coriqo* screen is shorter. After sign-in it shows the signed-in line with an *Open dashboard* link (the Coriqo address in use), one *Connect this computer* button and a folded *What Coriqo will see*; the browser-only note appears only when no Shield app is found. A successful link replaces the form with "This computer is connected to <workspace>". A `BYOAI_CORIQO_LINK_HOSTS` refusal now says the computer's administrator has not allowed that Coriqo address, with the exact setting under *For IT*; Shield's own message (`POST /api/coriqo/link`, `/enrol`, `/proof`) is reworded to match.
+
 ### Fixed
 - Shield Wave 0/1 review: path matching is linear and capped at 4 `*`; entry expiry
   and timestamps are enforced at match time and validated strictly (400-day cap);

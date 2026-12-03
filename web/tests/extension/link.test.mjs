@@ -169,7 +169,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     expect(await page.$eval('#tenants input:checked', (n) => n.value)).toBe('coriqo_msp_usa') // Coriqo named none; the pinned time zone is US
 
     await page.click('#connect')
-    await page.waitForFunction(() => /^Connected to Coriqo: Coriqo MSP, United States\. Device 1 of 1\./.test(document.getElementById('connect-msg').textContent), { timeout: 30_000 })
+    await page.waitForFunction(() => document.getElementById('linked-text').textContent === 'This computer is connected to Coriqo MSP, United States.', { timeout: 30_000 })
       .catch(async (e) => {
         throw new Error(`${e.message}; the page said: "${await page.$eval('#connect-msg', (n) => n.textContent)}"; Coriqo saw ${seen.join(', ')}`)
       })
@@ -188,12 +188,20 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     expect(kept.email).toBe('a@b.test')
     expect(kept.expires_at).toBeGreaterThan(Date.now())
 
-    // A second press asks for a fresh sign-in; after it, Shield keeps its identity and says so.
+    // Linked: the form gives way to the success card, with the dashboard on the Coriqo address in use.
+    expect(await page.$eval('#connect-card', (n) => n.hidden)).toBe(true)
+    expect(await page.$eval('#dashboard-2', (n) => n.href)).toBe(`${new URL(base).origin}/`)
+    expect(await page.$eval('#linked-device', (n) => n.textContent)).toBe('Device 1 of 1.') // the popup's count
+    // "Connect again" brings the form and the picker back without signing out. A second press asks
+    // for a fresh sign-in; after it, Shield keeps its identity and says so.
+    await page.click('#connect-again')
+    expect(await page.$eval('#connect-card', (n) => n.hidden)).toBe(false)
     await page.click('#connect')
     await page.waitForFunction(() => /Sign in again/.test(document.getElementById('request-msg').textContent), { timeout: 10_000 })
     await page.click('#oauth-start')
     await page.waitForFunction(() => document.getElementById('step-done').classList.contains('active'), { timeout: 30_000 })
     await page.bringToFront() // the sign-in window took focus; clicks do not reach a background tab
+    await page.click('#connect-again')
     await page.click('#connect')
     await page.waitForFunction(() => /already connected/i.test(document.getElementById('connect-msg').textContent), { timeout: 30_000 })
       .catch(async (e) => { throw new Error(`${e.message}; the page said: "${await page.$eval('#connect-msg', (n) => n.textContent)}" / "${await page.$eval('#request-msg', (n) => n.textContent)}"; Coriqo saw ${seen.join(', ')}`) })
