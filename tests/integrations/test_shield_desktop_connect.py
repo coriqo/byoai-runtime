@@ -1,0 +1,185 @@
+"""Shield's own Coriqo sign-in (/coriqo/connect): what the menu bar app's Connect button opens."""
+from __future__ import annotations
+
+import json
+import re
+import urllib.error
+import urllib.request
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from tests.integrations.test_shield import _serve, make_cfg
+from tests.integrations.test_shield_link import StubCoriqo
+
+from byoai.integrations import shield_connect as sc
+from byoai.recorder.enroll import load_enrollment_state
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):  # noqa: ANN002, ANN003
+        return None
+
+
+def _get(url):
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        r = opener.open(url, timeout=10)
+        return r.status, dict(r.headers), r.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read().decode()
+
+
+@pytest.fixture
+def coriqo(monkeypatch):
+    s = StubCoriqo(limit=2)
+    monkeypatch.setenv("BYOAI_CORIQO_URL", s.base)
+    monkeypatch.delenv("BYOAI_CORIQO_LINK_HOSTS", raising=False)
+    yield s
+    s.close()
+
+
+def _post(base, path, origin):
+    req = urllib.request.Request(base + path, method="POST", data=b"{}",
+                                 headers={"Content-Type": "application/json", **({"Origin": origin} if origin else {})})
+    try:
+        r = urllib.request.urlopen(req, timeout=10)
+        return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def _start(base):
+    """The person presses Sign in on Shield's own page: a JSON POST with Shield's Origin."""
+    code, body = _post(base, "/api/coriqo/connect", base)
+    assert code == 200, body
+    loc = urlsplit(body["url"])
+    q = {k: v[0] for k, v in parse_qs(loc.query).items()}
+    return loc, q
+
+
+def test_sign_in_connects_this_computer_after_a_workspace_choice(tmp_path, coriqo):
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    loc, q = _start(base)
+    # Coriqo's authorize, as the Shield client, PKCE, devices:link, a loopback redirect to this Shield
+    assert f"{loc.scheme}://{loc.netloc}" == coriqo.base and loc.path == "/oauth/authorize"
+    assert q["client_id"] == sc.CLIENT_ID and q["scope"] == "devices:link"
+    assert q["code_challenge_method"] == "S256" and len(q["code_challenge"]) == 43
+    port = urlsplit(base).port
+    assert q["redirect_uri"] == f"http://127.0.0.1:{port}/coriqo/callback"
+
+    # the person approves; Coriqo sends them back. Two workspaces: a choice page.
+    code, _, page = _get(f"{base}/coriqo/callback?code=goodcode&state={q['state']}")
+    assert code == 200 and "Choose a workspace" in page and "at_1" not in page   # the token is never shown
+    links = re.findall(r'href="(/coriqo/connect/choose\?[^"]+)"', page)
+    assert len(links) == 2 and "Coriqo Msp, United States" in page
+    usa = next(link for link in links if "coriqo_msp_usa" in link).replace("&amp;", "&")
+    code, _, page = _get(base + usa)
+    assert code == 200 and "Connected" in page
+    state = load_enrollment_state(cfg.key_dir)
+    assert state is not None and state.tenant_slug == "coriqo_msp_usa"
+    # the same choice works once
+    assert _get(base + usa)[0] == 400
+    # connected: the page says so, and starting again is refused
+    code, headers, page = _get(base + "/coriqo/connect")
+    assert code == 200 and "already connected" in page and "Location" not in headers
+    assert _post(base, "/api/coriqo/connect", base)[0] == 409
+
+
+def test_a_state_this_shield_did_not_issue_or_a_used_one_is_refused(tmp_path, coriqo):
+    base = _serve(make_cfg(tmp_path))
+    assert _get(f"{base}/coriqo/callback?code=goodcode&state=forged")[0] == 400
+    _, q = _start(base)
+    assert _get(f"{base}/coriqo/callback?code=badcode&state={q['state']}")[0] == 400
+    # spent by the failed attempt: a replay with a good code is refused too
+    assert _get(f"{base}/coriqo/callback?code=goodcode&state={q['state']}")[0] == 400
+    assert "/v1/enroll" not in coriqo.calls
+
+
+def test_cancelled_sign_in_says_so(tmp_path, coriqo):
+    base = _serve(make_cfg(tmp_path))
+    _, q = _start(base)
+    code, _, page = _get(f"{base}/coriqo/callback?error=access_denied&state={q['state']}")
+    assert code == 400 and "cancelled" in page
+
+
+def test_only_shields_own_page_can_start_a_sign_in(tmp_path, coriqo):
+    """Opening /coriqo/connect (a link, an image, a frame) starts nothing; the button's JSON
+    POST does, and only from Shield's own Origin. So no site can start a sign-in, or crowd
+    out one under way by starting many."""
+    base = _serve(make_cfg(tmp_path))
+    code, headers, page = _get(base + "/coriqo/connect")
+    assert code == 200 and "Sign in to Coriqo" in page and "Location" not in headers
+    for origin in (None, "https://evil.test", "http://localhost:1", "chrome-extension://x"):
+        assert _post(base, "/api/coriqo/connect", origin)[0] == 403, origin
+    req = urllib.request.Request(base + "/api/coriqo/connect", method="POST", data=b"x=1",
+                                 headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": base})
+    with pytest.raises(urllib.error.HTTPError) as e:   # a plain form post from any page
+        urllib.request.urlopen(req, timeout=10)
+    assert e.value.code in (403, 415)
+    # a sign-in under way survives anything a page can send
+    _, q = _start(base)
+    for _ in range(20):
+        _get(base + "/coriqo/connect")
+        _post(base, "/api/coriqo/connect", "https://evil.test")
+    assert "Choose a workspace" in _get(f"{base}/coriqo/callback?code=goodcode&state={q['state']}")[2]
+
+
+def test_the_coriqo_address_is_shields_setting_and_honours_the_host_list(tmp_path, coriqo, monkeypatch):
+    base = _serve(make_cfg(tmp_path))
+    monkeypatch.setenv("BYOAI_CORIQO_LINK_HOSTS", "app.coriqo.io")       # set, and the stub is not on it
+    code, body = _post(base, "/api/coriqo/connect", base)
+    assert code == 400 and "BYOAI_CORIQO_LINK_HOSTS" in body["error"]
+    monkeypatch.setenv("BYOAI_CORIQO_URL", "http://evil.test")           # http only on this computer
+    monkeypatch.delenv("BYOAI_CORIQO_LINK_HOSTS")
+    assert _post(base, "/api/coriqo/connect", base)[0] == 400
+
+
+def test_coriqo_base_rules():
+    assert sc.coriqo_base({}) == "https://app.coriqo.io"
+    assert sc.coriqo_base({"BYOAI_CORIQO_URL": "http://localhost:5173/"}) == "http://localhost:5173"
+    for bad in ("http://evil.test", "https://x@evil.test", "https://a.test/path", "ftp://a.test", "https://a.test?x=1"):
+        with pytest.raises(sc.ConnectError):
+            sc.coriqo_base({"BYOAI_CORIQO_URL": bad})
+
+
+def test_flows_expire_and_are_capped():
+    now = [1000.0]
+    c = sc.Connector(http=lambda *a: (500, None), prove=lambda n, t: ("k", None),
+                     enrol=lambda b, t: {}, clock=lambda: now[0])
+    first = parse_qs(urlsplit(c.start(1, "https://a.test")).query)["state"][0]
+    now[0] += sc.FLOW_TTL_S + 1
+    with pytest.raises(sc.ConnectError, match="expired"):
+        c.callback({"state": first, "code": "x"})
+    states = [parse_qs(urlsplit(c.start(1, "https://a.test")).query)["state"][0] for _ in range(sc.MAX_FLOWS + 3)]
+    with pytest.raises(sc.ConnectError, match="expired"):
+        c.callback({"state": states[0], "code": "x"})   # dropped by the cap
+
+
+def test_the_pages_refuse_to_be_framed(tmp_path, coriqo):
+    """Another site must not load them in a frame and steer a click onto the button."""
+    base = _serve(make_cfg(tmp_path))
+    for path in ("/coriqo/connect", "/coriqo/callback?state=x", "/coriqo/connect/choose?choice=x"):
+        _, headers, _ = _get(base + path)
+        h = {k.lower(): v for k, v in headers.items()}
+        assert h["x-frame-options"] == "DENY" and "frame-ancestors 'none'" in h["content-security-policy"], path
+
+
+def test_only_workspaces_this_computer_may_join_are_offered(tmp_path, coriqo, monkeypatch):
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    monkeypatch.setenv("BYOAI_CORIQO_LINK_WORKSPACES", "coriqo_msp_usa")
+    _, q = _start(base)
+    code, _, page = _get(f"{base}/coriqo/callback?code=goodcode&state={q['state']}")
+    # the account has two; only the allowed one is left, so it connects without a choice
+    assert code == 200 and "Connected" in page and "Choose a workspace" not in page
+    assert load_enrollment_state(cfg.key_dir).tenant_slug == "coriqo_msp_usa"
+
+
+def test_no_allowed_workspace_says_so_before_anything_is_signed(tmp_path, coriqo, monkeypatch):
+    base = _serve(make_cfg(tmp_path))
+    monkeypatch.setenv("BYOAI_CORIQO_LINK_WORKSPACES", "someone_else_eu")
+    _, q = _start(base)
+    code, _, page = _get(f"{base}/coriqo/callback?code=goodcode&state={q['state']}")
+    assert code == 400 and "BYOAI_CORIQO_LINK_WORKSPACES" in page
+    assert not any(c.startswith("/v1/enroll") for c in coriqo.calls)

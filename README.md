@@ -535,7 +535,9 @@ the Shield console. It only reads the local Shield API (the login item's
 `--port`, else `BYOAI_SHIELD_PORT`, else 17831) and changes no settings itself.
 It also shows both sync jobs (the scheduled seal send and, if your policy
 shares activity, the live or daily activity send) and offers Connect to Coriqo
-on a Mac that isn't enrolled. Opening the app from Finder or Spotlight shows
+on a Mac that isn't enrolled: it opens Coriqo's sign-in in the browser, run by
+Shield itself (`http://127.0.0.1:17831/coriqo/connect`; see `BYOAI_CORIQO_URL` in
+CONFIGURATION.md), and links the Mac to the workspace you pick, with no token to paste. Opening the app from Finder or Spotlight shows
 the window; a start at login stays in the menu bar. Build it with
 `desktop/macos/build-app.sh` (needs Xcode 15+, macOS 14+); the app lands in
 `desktop/macos/build/Coriqo Shield.app`, and `build-app.sh --install` also

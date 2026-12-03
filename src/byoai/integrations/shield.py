@@ -3083,6 +3083,90 @@ def request_problem(method: str, path: str, headers) -> str | None:
     return None
 
 
+def sign_link_proof(cfg: ShieldConfig, feed: Any, publisher: Any, nonce: str | None,
+                    tenant: str) -> tuple[int, str] | tuple[str, str, str | None]:
+    """Sign Coriqo's one-time nonce with this device's key (LINK_PROOF_PREFIX bytes), for the
+    extension's /api/coriqo/proof and Shield's own sign-in alike. Refused, as (HTTP status,
+    message), for a workspace outside BYOAI_CORIQO_LINK_WORKSPACES or a computer already
+    enrolled (unreadable counts as enrolled). Signed under the publisher's lock, the one an
+    enrolment holds. Returns (public key b64, public key hex, signature) otherwise, all read
+    under that lock; with no nonce, only the checks run and nothing is signed."""
+
+    from byoai.recorder.enroll import EnrollmentError, load_enrollment_state
+    pin = workspace_pin()
+    if pin and tenant.lower() not in pin:
+        return 403, "That Coriqo workspace is not one this computer may join (BYOAI_CORIQO_LINK_WORKSPACES)."
+    with publisher._lock:
+        try:
+            already = load_enrollment_state(cfg.key_dir) is not None
+        except EnrollmentError:
+            already = True
+        if already:
+            return 409, "This Mac is already connected to Coriqo."
+        key = feed.seals._key
+        pub_b64 = key.public_key_b64
+        pub_hex = base64.b64decode(pub_b64).hex()
+        if not nonce:
+            return pub_b64, pub_hex, None
+        return pub_b64, pub_hex, key.sign(link_proof_message(nonce, tenant, pub_hex)).removeprefix("ed25519:")
+
+
+def _desktop_base() -> str:
+    """Coriqo's address for the desktop sign-in: Shield's own setting, held to the
+    Mac's list of allowed hosts when its owner set one (as the enrol page is)."""
+    import os
+
+    from byoai.integrations.shield_connect import ConnectError, coriqo_base
+    base = coriqo_base()
+    if os.environ.get("BYOAI_CORIQO_LINK_HOSTS", "").strip() and link_host_problem(base):
+        raise ConnectError("This computer's administrator has not allowed Shield to connect to "
+                           f"{base}. For IT: add its host name to BYOAI_CORIQO_LINK_HOSTS.")
+    return base
+
+
+def _desktop_connector(cfg: ShieldConfig, feed: Any, publisher: Any):
+    """The sign-in state for /coriqo/connect, wired to this Shield's key and publisher."""
+    import platform
+
+    import httpx
+
+    from byoai import __version__
+    from byoai.integrations.shield_connect import ConnectError, Connector
+    from byoai.recorder.enroll import EnrollmentError
+
+    def http(method: str, url: str, headers: dict, body: Any) -> tuple[int, Any]:
+        try:
+            kw = {"json": body} if isinstance(body, dict) else {"content": body} if body is not None else {}
+            r = httpx.request(method, url, headers=headers, timeout=15, follow_redirects=False, **kw)
+        except httpx.HTTPError as exc:
+            raise ConnectError("Couldn't reach Coriqo. Check your connection and try again.") from exc
+        try:
+            return r.status_code, r.json()
+        except ValueError:
+            return r.status_code, None
+
+    def prove(nonce: str | None, tenant: str) -> tuple[str, str | None]:
+        # The same checks and bytes as the extension's /api/coriqo/proof (sign_link_proof).
+        # An older Coriqo that sends no nonce gets the public key alone, under the same checks.
+        out = sign_link_proof(cfg, feed, publisher, nonce, tenant)
+        if len(out) == 2:
+            raise ConnectError(out[1])
+        return out[0], out[2]
+
+    def enrol(base: str, token: str) -> dict:
+        from byoai.integrations.shield_publish import WorkspacePinError
+        try:
+            return publisher.enrol(base, token, keep_existing=True, allowed_tenants=workspace_pin() or None)
+        except (WorkspacePinError, EnrollmentError, ValueError) as exc:
+            msg = str(exc)
+            raise ConnectError("This computer is already connected to Coriqo." if "already enrolled" in msg
+                               else "Coriqo did not accept this computer. Try again shortly.") from exc
+
+    return Connector(http=http, prove=prove, enrol=enrol, allowed=workspace_pin,
+                     device={"label": platform.node() or "computer", "platform": platform.system(),
+                             "version": __version__})
+
+
 def link_host_problem(base_url: str, env: Mapping[str, str] | None = None) -> str | None:
     """Why the extension may not link this Mac to ``base_url``, or None.
 
@@ -3380,6 +3464,8 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
               f"{load_policy(cfg)['retention_days']} days", flush=True)
     feed.scan_initial()
 
+    connector = _desktop_connector(cfg, feed, publisher)
+
     # Dedupe across the extension's batch retries; shared by all requests.
     browser_dedupe = {"ids": set(), "order": []}
     # Each request runs on its own thread: the row_id check, the ledger write and the dedupe add happen under this
@@ -3579,6 +3665,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                            (json.dumps(rc, indent=1, default=str).encode() if rc
                             else b'{"error":"unknown seal"}'))
                 return
+            if path in ("/coriqo/connect", "/coriqo/callback", "/coriqo/connect/choose"):
+                self._desktop_connect(path)
+                return
             if path.startswith("/api/"):
                 self._send(404, b'{"error":"not found"}')
                 return
@@ -3596,6 +3685,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             if self.path.split("?")[0] == "/api/browser/pair":
                 self._browser_pair()
+                return
+            if self.path.split("?")[0] == "/api/coriqo/connect":
+                self._desktop_start()
                 return
             if self.path.split("?")[0] == "/api/coriqo/enrol":
                 self._enrol()
@@ -3820,6 +3912,84 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                                                   "Open the Shield extension's popup and try again."}).encode())
             return False
 
+        def _desktop_start(self) -> None:
+            """Start Shield's own Coriqo sign-in: only from Shield's page (a JSON POST with
+            this Shield's Origin, which request_problem requires). Answers {url} to open."""
+            from byoai.integrations import shield_connect as sc
+            if publisher.enrolment() is not None:
+                self._send(409, b'{"error":"This computer is already connected to Coriqo."}')
+                return
+            try:
+                port = int(self.server.server_address[1])  # type: ignore[index]  # an (host, port) pair here
+                url = connector.start(port, _desktop_base())
+            except sc.ConnectError as exc:
+                self._send(400, json.dumps({"error": str(exc)}).encode())
+                return
+            self._send(200, json.dumps({"url": url}).encode())
+
+        def _desktop_connect(self, path: str) -> None:
+            """Connect this computer by signing in to Coriqo (shield_connect): start,
+            Coriqo's callback, and the workspace choice. HTML pages for a person."""
+            import html
+            from urllib.parse import parse_qs, urlencode, urlparse
+
+            from byoai.integrations import shield_connect as sc
+            qs = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+
+            def show(code: int, title: str, body: str) -> None:
+                # Never inside another site's frame: a click on these pages is the person's choice.
+                data = sc.page(title, body)
+                self.send_response(code)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Frame-Options", "DENY")
+                self.send_header("Content-Security-Policy", "frame-ancestors 'none'")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(data)
+            try:
+                if path == "/coriqo/connect":
+                    if publisher.enrolment() is not None:
+                        show(200, "Already connected", "<p>This computer is already connected to Coriqo. "
+                             "Change it from Shield's settings.</p>")
+                        return
+                    # A page only: the sign-in starts when the person presses the button, which
+                    # POSTs JSON from this page (Shield refuses that from any other site). So no
+                    # site can start a sign-in, or crowd out one that is under way, by linking here.
+                    host = html.escape(_desktop_base().split("://", 1)[1])
+                    show(200, "Connect to Coriqo",
+                         f"<p>Sign in to Coriqo ({host}) to link this computer to your workspace. "
+                         "Shield then sends its sealed record there.</p>"
+                         '<p><button id="go" class="btn">Sign in to Coriqo</button></p><p id="msg"></p>'
+                         "<script>document.getElementById('go').onclick=async()=>{"
+                         "const m=document.getElementById('msg');m.textContent='Opening Coriqo…';"
+                         "try{const r=await fetch('/api/coriqo/connect',{method:'POST',"
+                         "headers:{'Content-Type':'application/json'},body:'{}'});const b=await r.json();"
+                         "if(r.ok&&b.url){location.href=b.url}else{m.textContent=b.error||'Try again.'}}"
+                         "catch(e){m.textContent='Shield did not answer. Try again.'}}</script>")
+                    return
+                if path == "/coriqo/callback":
+                    out = connector.callback(qs)
+                else:
+                    out = {"done": connector.choose(qs.get("choice"), qs.get("tenant"))}
+            except sc.ConnectError as exc:
+                show(400, "Not connected", f"<p>{html.escape(str(exc))}</p>"
+                     '<p><a href="/coriqo/connect">Try again</a></p>')
+                return
+            if "choose" in out:
+                links = "".join(
+                    f'<a class="ws" href="/coriqo/connect/choose?{urlencode({"choice": out["choice"], "tenant": t})}">'
+                    f"{html.escape(sc.workspace_label(t))}</a>" for t in out["choose"])
+                show(200, "Choose a workspace", f"<p>Your account belongs to more than one. "
+                     f"Connect this computer to:</p>{links}")
+                return
+            st = out["done"]
+            show(200, "Connected", f"<p>This computer is connected to "
+                 f"<b>{html.escape(sc.workspace_label(str(st.get('tenant') or '')))}</b>. "
+                 "Shield sends its sealed record there from now on. You can close this tab.</p>")
+
         def _browser_hmac(self) -> None:
             """Keyed hash of one message for the paired extension. The proxy's own
             fingerprint, so the key never leaves Shield. The text is hashed in memory
@@ -3851,7 +4021,6 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             is held by this Shield. Extension origin only (same gate as /api/coriqo/link),
             only before this computer is enrolled, never for a workspace outside the pin, and
             only these exact bytes (see LINK_PROOF_PREFIX)."""
-            from byoai.recorder.enroll import EnrollmentError, load_enrollment_state
             try:
                 n = int(self.headers.get("Content-Length", 0))
             except ValueError:
@@ -3880,25 +4049,11 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if problem:
                 self._send(403, json.dumps({"error": problem}).encode())
                 return
-            pin = workspace_pin()
-            if pin and tenant.lower() not in pin:
-                self._send(403, b'{"error":"That Coriqo workspace is not one this computer may join (BYOAI_CORIQO_LINK_WORKSPACES)."}')
+            out = sign_link_proof(cfg, feed, publisher, nonce, tenant)
+            if len(out) == 2:
+                self._send(out[0], json.dumps({"error": out[1]}).encode())
                 return
-            # Under the publisher's lock, the same one an enrolment holds, so a proof cannot be
-            # signed while an enrolment is being written.
-            with publisher._lock:
-                try:
-                    already = load_enrollment_state(cfg.key_dir) is not None
-                except EnrollmentError:
-                    already = True  # unreadable counts as enrolled: refusing is the safe side
-                if already:
-                    self._send(409, b'{"error":"This Mac is already connected to Coriqo."}')
-                    return
-                key = feed.seals._key
-                pub_hex = base64.b64decode(key.public_key_b64).hex()
-                sig = key.sign(link_proof_message(nonce, tenant, pub_hex))
-            self._send(200, json.dumps({"public_key_hex": pub_hex,
-                                        "signature": sig.removeprefix("ed25519:")}).encode())
+            self._send(200, json.dumps({"public_key_hex": out[1], "signature": out[2]}).encode())
 
         def _enrol(self, link: bool = False) -> None:
             """One-time setup: exchange a Coriqo enrolment token for this
