@@ -212,8 +212,7 @@ async function runAfterJoin() {
   if (!pending.connect) return true
   const session = await getSession()
   if (session?.via !== 'oauth' || !(session.at >= startedAt) || session.tenant_slug !== pending.tenant) return true
-  const shown = L.tenantLabel(pending.tenant)
-  if (!(await confirmAutoConnect(undefined, shown.region ? `${shown.name}, ${shown.region}` : shown.name))) return true
+  if (!(await confirmAutoConnect(undefined, L.workspaceName(pending.tenant)))) return true
   // The window was open for seconds: look again at who is signed in and which workspace is picked.
   const again = await getSession()
   const picked = document.querySelector('#tenants input[name=tenant]:checked')?.value || again?.tenant_slug
@@ -247,23 +246,66 @@ async function showDone() {
     return row
   }))
   el('tenant-field').hidden = tenants.length < 2
-  const shown = L.tenantLabel(picked || session.tenant_slug)
   // The nearest workspace is already chosen; the list stays folded away unless asked for.
   el('nearest').hidden = tenants.length < 2
-  el('nearest-name').textContent = shown.region ? `${shown.name}, ${shown.region}` : shown.name
+  el('nearest-name').textContent = L.workspaceName(picked || session.tenant_slug)
   el('nearest-tag').hidden = !(region && L.tenantLabel(picked).regionKey === region)
-  el('done-workspace').textContent = shown.region ? `${shown.name}, ${shown.region}` : shown.name
+  el('done-workspace').textContent = L.workspaceName(picked || session.tenant_slug)
   // OAuth sessions can connect a computer; a magic-link session has no
   // device-enrolment right, so the card is not offered.
   el('connect-card').hidden = session.via !== 'oauth'
+  el('linked-card').hidden = true
+  el('dashboard').hidden = false
   if (session.via === 'oauth') renderShare()
   wrap.addEventListener('change', () => {
     const v = document.querySelector('#tenants input[name=tenant]:checked')?.value
-    if (v) { const t = L.tenantLabel(v); el('share-ws').textContent = t.region ? `${t.name}, ${t.region}` : t.name }
+    if (v) el('share-ws').textContent = L.workspaceName(v)
   })
+  // The Coriqo address in use is where its web app lives (sign-in and joining open there too).
+  try {
+    const home = new URL('/', L.checkBase(await getApiBase())).toString()
+    el('dashboard').href = home
+    el('dashboard-2').href = home
+  } catch { el('dashboard').hidden = true; el('dashboard-2').hidden = true }
   const linked = await new Promise((r) => chrome.storage.local.get(LINK_KEY, (v) => r(v[LINK_KEY] || null)))
-  if (linked && L.linkSummary(linked)) setMsg('connect-msg', L.linkSummary(linked), 'ok')
+  if (linked?.tenant) showLinked(linked)
   showStep('done')
+  // The browser-only note is for a computer with no Shield app: none answers and none was ever paired.
+  // Fails safe: hidden only when a Shield app answers or one was paired before; an error, no answer
+  // or an unknown state shows the note.
+  let check = null
+  let pinnedAny = null
+  try { check = await sendBg({ type: 'agent.checkServer' }) } catch { /* treated as not found */ }
+  try { pinnedAny = await new Promise((r) => chrome.storage.local.get(PIN_KEY, (v) => r(v?.[PIN_KEY]))) } catch { /* none */ }
+  el('upsell-card').hidden = shieldFound(check, pinnedAny)
+}
+
+// A Shield app is positively there: it answered as ours, or one was paired before.
+function shieldFound(check, pinnedAny) {
+  return !!pinnedAny || ['ok', 'paired'].includes(check?.state)
+}
+
+// After a link: the form gives way to where the computer stands and the next step.
+function showLinked(link) {
+  const L = globalThis.CoriqoLink
+  el('linked-text').textContent = `This computer is connected to ${L.workspaceName(link.tenant)}.`
+  el('linked-device').textContent = L.linkDevice(link)
+  el('linked-device').hidden = !L.linkDevice(link)
+  el('linked-card').hidden = false
+  el('connect-card').hidden = true
+  el('dashboard').hidden = true // the card carries the link
+}
+
+// Shield refuses a Coriqo address its administrator has not listed. Say that plainly and keep the
+// fix for IT folded away, naming the exact setting.
+const HOST_NOT_ALLOWED = "This computer's administrator hasn't allowed Shield to connect to this Coriqo address. Nothing was connected."
+// `sentBase` is the address the failed link request named: the host Shield refused.
+function showHostHelp(sentBase) {
+  let host = ''
+  try { host = new URL(sentBase).host } catch { /* leave it out */ }
+  el('it-help-text').textContent = `Add ${host ? `${host} ` : 'the Coriqo host name '}to BYOAI_CORIQO_LINK_HOSTS `
+    + 'on this computer (comma-separated host or host:port), then restart Shield.'
+  el('it-help').hidden = false
 }
 
 // `forcedTenant` is set by the automatic join path: the computer is enrolled in the workspace that was
@@ -273,8 +315,10 @@ async function onConnect(forcedTenant) {
   const btn = el('connect')
   btn.disabled = true
   el('limit-help').hidden = true
+  el('it-help').hidden = true
   const fail = (text) => { setMsg('connect-msg', text, 'bad'); btn.disabled = false }
   if (!(await getPolicy()).enabled) return fail(OFF_TEXT)
+  let sentBase = ''
   try {
     setMsg('connect-msg', 'Checking Shield on this computer…')
     const check = await sendBg({ type: 'agent.checkServer' })
@@ -340,13 +384,15 @@ async function onConnect(forcedTenant) {
       return fail(`Coriqo had a problem (${grant.status}). Try again shortly.`)
     }
     setMsg('connect-msg', 'Connecting…')
+    sentBase = base
     await L.linkLocalShield({ fetchImpl: fetch, endpoint: check.endpoint, base, token: grant.token, pairSecret })
     await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: {
       tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, at: Date.now() } }, r))
     // The token has done its job: keep only what the pages show.
     const { access_token: _drop, ...kept } = session
     await setSession(kept)
-    setMsg('connect-msg', L.linkSummary({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit }), 'ok')
+    setMsg('connect-msg', '')
+    showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit })
     btn.disabled = false
   } catch (err) {
     const m = err?.message || ''
@@ -355,6 +401,10 @@ async function onConnect(forcedTenant) {
       btn.disabled = false
       showStep('request')
       return setMsg('request-msg', 'Your sign-in expired. Sign in again.', 'bad')
+    }
+    if (m.startsWith('shield:') && m.includes('BYOAI_CORIQO_LINK_HOSTS')) {
+      showHostHelp(sentBase)
+      return fail(HOST_NOT_ALLOWED)
     }
     fail(m === 'bad_base' ? BAD_BASE_TEXT
       : m.startsWith('shield:') ? m.slice(7) : "Couldn't connect. Check your connection and try again.")
@@ -417,7 +467,8 @@ async function connectBrowser(forcedTenant, fail) {
     tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, kind: 'browser', at: Date.now() } }, r))
   const { access_token: _drop, ...kept } = session
   await setSession(kept)
-  setMsg('connect-msg', L.linkSummary({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit }), 'ok')
+  setMsg('connect-msg', '')
+  showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit })
   btn.disabled = false
 }
 
@@ -515,6 +566,12 @@ async function init() {
   el('turn-on').addEventListener('click', () => {
     chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') })
     try { window.close() } catch { /* stays open */ }
+  })
+  // Linked: the summary is informational; this brings back the form and the workspace picker.
+  el('connect-again').addEventListener('click', () => {
+    el('linked-card').hidden = true
+    el('connect-card').hidden = false
+    el('dashboard').hidden = false
   })
   el('oauth-start').addEventListener('click', working(onOAuth))
   el('connect').addEventListener('click', working(() => onConnect()))
