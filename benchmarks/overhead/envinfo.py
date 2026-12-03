@@ -85,7 +85,7 @@ def proc_stat_cpu() -> dict[str, int] | None:
     names = ["user", "nice", "system", "idle", "iowait", "irq", "softirq", "steal",
              "guest", "guest_nice"]
     vals = [int(x) for x in first[1:1 + len(names)]]
-    return dict(zip(names, vals))
+    return dict(zip(names, vals, strict=False))  # a short /proc/stat line leaves later fields out
 
 
 def steal_delta(before: dict[str, int] | None, after: dict[str, int] | None) -> dict[str, float] | None:

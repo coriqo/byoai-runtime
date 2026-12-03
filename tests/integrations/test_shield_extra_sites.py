@@ -49,7 +49,7 @@ def test_manifest_list_validator_script_and_generator_agree():
     assert manifest["optional_host_permissions"] == [f"https://{h}/*" for h in hosts] + [
         "https://rekor.sigstore.dev/*", "<all_urls>"]
     assert "scripting" in manifest["permissions"]
-    assert manifest["version"] == "0.11.4"
+    assert manifest["version"] == "0.12.0"
     # Chrome Web Store limit for the summary the store shows.
     assert len(manifest["description"]) <= 132, len(manifest["description"])
     # Only extension pages open PRIVACY.md, and they need no exposure to a website.

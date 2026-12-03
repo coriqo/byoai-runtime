@@ -108,8 +108,10 @@ LINK_PROOF_PREFIX = b"coriqo-shield-link-v1\n"
 # so the extension keeps only a secret issued by its own Shield. Its own prefix,
 # so it can never pass for an identity, link-proof or seal signature.
 BROWSER_PAIR_PREFIX = b"byoai-shield-browser-pair-v1\n"
-#: Header carrying the pairing secret on /api/browser/hmac.
+#: Header carrying the pairing secret on /api/browser/hmac, /api/coriqo/link and /api/coriqo/proof.
 BROWSER_PAIR_HEADER = "X-Shield-Pair"
+#: Header carrying the native host's one-time ticket on /api/browser/pair.
+NATIVE_TICKET_HEADER = "X-Shield-Native-Ticket"
 _PROOF_NONCE = re.compile(r"[A-Za-z0-9_.~+/=-]{8,256}")
 _PROOF_TENANT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -2859,24 +2861,75 @@ def browser_approved_path(cfg: ShieldConfig) -> Path:
     return cfg.key_dir / "browser_pair_approved.json"
 
 
-def _approved_origins(cfg: ShieldConfig) -> list[str]:
+#: A user's approval lets that address pair once, within this long. An approval names an
+#: address, and any extension can claim any address in a request, so it must not stand open.
+APPROVAL_TTL_S = 15 * 60
+
+
+def _approvals(cfg: ShieldConfig, now: float | None = None) -> list[dict]:
+    """Unused, unexpired approvals: [{origin, at}]. The old format (a bare list of
+    addresses, approved forever) is not honoured."""
+    now = time.time() if now is None else now
     try:
         got = json.loads(browser_approved_path(cfg).read_text())
     except (OSError, ValueError):
         return []
-    return [o for o in got if isinstance(o, str) and o.startswith(EXTENSION_SCHEMES)] \
-        if isinstance(got, list) else []
+    return [{"origin": e["origin"], "at": e["at"]} for e in (got if isinstance(got, list) else [])
+            if isinstance(e, dict) and isinstance(e.get("origin"), str) and e["origin"].startswith(EXTENSION_SCHEMES)
+            and isinstance(e.get("at"), (int, float)) and not isinstance(e.get("at"), bool)
+            and 0 <= now - e["at"] <= APPROVAL_TTL_S]
 
 
-def browser_origin_trusted(cfg: ShieldConfig, origin: str) -> bool:
-    """May this extension origin pair without asking: an official ID, one pinned
-    by the admin in BYOAI_SHIELD_EXTENSION_IDS, or one the user approved."""
+def _approved_origins(cfg: ShieldConfig) -> list[str]:
+    return [e["origin"] for e in _approvals(cfg)]
+
+
+def _approvals_lock(cfg: ShieldConfig):
+    """Shield and the approve-browser command both rewrite the approvals file: one at a time."""
+    from byoai.integrations.shield_native import file_lock
+    return file_lock(cfg.key_dir / "browser_pair_approved.lock")
+
+
+def _use_approval(cfg: ShieldConfig, origin: str) -> bool:
+    """Spend the user's approval of ``origin`` (one pairing). False if there is none."""
+    with _approvals_lock(cfg):
+        left = _approvals(cfg)
+        if not any(e["origin"] == origin for e in left):
+            return False
+        atomic_write_private(browser_approved_path(cfg), json.dumps([e for e in left if e["origin"] != origin]))
+    return True
+
+
+def _official_or_pinned(origin: str) -> bool:
+    """An official extension ID, or one the admin listed in BYOAI_SHIELD_EXTENSION_IDS."""
     import os
     if not origin.startswith(EXTENSION_SCHEMES):
         return False
-    ext_id = _extension_id(origin)
     env = [x.strip() for x in os.environ.get("BYOAI_SHIELD_EXTENSION_IDS", "").split(",") if x.strip()]
-    return ext_id in OFFICIAL_EXTENSION_IDS or ext_id in env or origin in _approved_origins(cfg)
+    return _extension_id(origin) in (*OFFICIAL_EXTENSION_IDS, *env)
+
+
+def browser_origin_trusted(cfg: ShieldConfig, origin: str) -> bool:
+    """Is this extension origin one Shield knows: an official ID, one pinned by the
+    admin in BYOAI_SHIELD_EXTENSION_IDS, or one the user approved. A name only: any
+    extension can put any Origin on its own requests, so pairing on sight also needs
+    proof (:func:`browser_may_pair_on_sight`)."""
+    return _official_or_pinned(origin) or origin in _approved_origins(cfg)
+
+
+def browser_may_pair_on_sight(cfg: ShieldConfig, origin: str, ticket: object) -> bool:
+    """May this origin pair without the user: one the user approved by its exact
+    address in the last :data:`APPROVAL_TTL_S` (used once), or an official / admin-pinned ID that presents a fresh one-time ticket
+    from the native messaging host (:mod:`byoai.integrations.shield_native`), which
+    Chrome only lets those extensions reach. The ticket is spent only for such an ID."""
+    if not origin.startswith(EXTENSION_SCHEMES):
+        return False
+    if not _official_or_pinned(origin):
+        return _use_approval(cfg, origin)
+    # An official or admin-pinned ID pairs only through the native host: its address is the
+    # one a rogue extension would copy, so no approval ever stands in for the ticket.
+    from byoai.integrations.shield_native import consume_ticket
+    return consume_ticket(cfg.key_dir, ticket)
 
 
 #: At most this many extensions wait for approval at once. A full list drops its
@@ -2941,14 +2994,15 @@ def approve_browser(cfg: ShieldConfig, origin: str) -> str | None:
     listed (`byoai-shield approve-browser chrome-extension://<id>`), so a
     chrome-extension and a moz-extension with the same ID stay distinct. Only that
     origin is approved and taken off the list. Returns it, or None if not waiting."""
+    if isinstance(origin, str) and _official_or_pinned(origin):
+        return None  # pairs only through the native host (see browser_may_pair_on_sight)
     waiting = pending_browsers(cfg)
     if not isinstance(origin, str) or not any(e["origin"] == origin for e in waiting):
         return None
-    approved = _approved_origins(cfg)
-    if origin not in approved:
-        approved.append(origin)
     cfg.key_dir.mkdir(parents=True, exist_ok=True)
-    atomic_write_private(browser_approved_path(cfg), json.dumps(approved))
+    with _approvals_lock(cfg):
+        approved = [e for e in _approvals(cfg) if e["origin"] != origin] + [{"origin": origin, "at": int(time.time())}]
+        atomic_write_private(browser_approved_path(cfg), json.dumps(approved))
     _write_pending(cfg, [e for e in waiting if e["origin"] != origin])
     return origin
 
@@ -3721,7 +3775,18 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             with pair_lock:  # check and write as one step, so two first pairings can't both win
                 rec = browser_pair_record(cfg)
-                if rec is None and not browser_origin_trusted(cfg, origin):
+                if rec is None and not browser_may_pair_on_sight(
+                        cfg, origin, self.headers.get(NATIVE_TICKET_HEADER)):
+                    if _official_or_pinned(origin):
+                        # Claims the official (or admin-pinned) address but brought no valid
+                        # ticket. Never listed for approval: that address is exactly what a
+                        # rogue extension would copy. The real one gets its ticket from the
+                        # native host.
+                        self._browser_reject(403, json.dumps({
+                            "error": "Shield's browser helper did not confirm this extension. "
+                                     "Run: byoai-shield install-native-host, then reopen the "
+                                     "browser."}).encode())
+                        return
                     # Not an extension Shield knows: it waits for the user, and gets no secret.
                     note_pending_browser(cfg, origin)
                     self._browser_reject(202, json.dumps({
@@ -3744,6 +3809,16 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             sig = key.sign(BROWSER_PAIR_PREFIX + nonce.encode() + b"\n" + secret.encode())
             self._send(200, json.dumps({"secret": secret, "public_key": key.public_key_b64,
                                         "sig": sig}).encode())
+
+        def _paired_caller(self) -> bool:
+            """True for the paired extension presenting its current secret; otherwise
+            answers 403 and returns False."""
+            origin = (self.headers.get("Origin") or "").strip().rstrip("/")
+            if browser_pair_ok(cfg, origin, self.headers.get(BROWSER_PAIR_HEADER)):
+                return True
+            self._browser_reject(403, json.dumps({"error": "This browser extension is not paired with Shield. "
+                                                  "Open the Shield extension's popup and try again."}).encode())
+            return False
 
         def _browser_hmac(self) -> None:
             """Keyed hash of one message for the paired extension. The proxy's own
@@ -3796,6 +3871,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                     and isinstance(tenant, str) and _PROOF_TENANT.fullmatch(tenant)):
                 self._send(400, b'{"error":"bad nonce or workspace"}')
                 return
+            # Only the extension this Shield paired with (its secret, not just its Origin).
+            if not self._paired_caller():
+                return
             # Same trust gate as the link route: only for a Coriqo server this Mac was told to trust,
             # so a nonce from some other server never gets this Mac's key to sign it.
             problem = link_host_problem(str(payload.get("base_url") or ""))
@@ -3839,6 +3917,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             if not isinstance(payload, dict):
                 self._send(400, b'{"error":"invalid json"}')
+                return
+            # The extension route: only the extension this Shield paired with (its secret).
+            if link and not self._paired_caller():
                 return
             # The extension route always needs the list; the UI/script route keeps working
             # for any https Coriqo unless the Mac's owner set the list, which then binds it too.
@@ -3987,6 +4068,12 @@ def main() -> None:  # console-script entrypoint: byoai-shield
         # `byoai-shield approve-browser <extension-id>`: approve exactly that one.
         raise SystemExit(run_approve_browser(_sys.argv[2:]))
 
+    if len(_sys.argv) > 1 and _sys.argv[1] == "install-native-host":
+        # `byoai-shield install-native-host [--uninstall]`: register (or remove) the native
+        # messaging host the official extension uses to prove itself when it pairs.
+        from byoai.integrations import shield_native
+        raise SystemExit(shield_native.run_install(_sys.argv[2:]))
+
     if len(_sys.argv) > 1 and _sys.argv[1] == "unpair-browser":
         # `byoai-shield unpair-browser [ledger]`: forget the paired browser extension,
         # so the next one to pair (after a reinstall, say) is accepted. Then exit.
@@ -4036,6 +4123,16 @@ def main() -> None:  # console-script entrypoint: byoai-shield
 
     import threading
     threading.Thread(target=_watcher, daemon=True).start()
+    # Register the native messaging host for this user's Chromium browsers, so the official
+    # extension can prove itself when it first pairs (nothing to set up by hand). Best effort:
+    # a failure only means the extension waits for `byoai-shield approve-browser`.
+    try:
+        from byoai.integrations import shield_native
+        if not shield_native.opted_out():
+            shield_native.install()
+    except (OSError, SystemExit) as exc:
+        print(f"note: browser extension helper not registered ({exc}); "
+              "run `byoai-shield install-native-host`", file=_sys.stderr)
     serve(cfg, host=args.host, port=args.port, feed=feed)
 
 

@@ -335,7 +335,7 @@ def spawn_stdio(argv: list[str], env: dict[str, str]) -> subprocess.Popen:
 def handshake(proc: subprocess.Popen) -> None:
     """initialize + tools/list, untimed. Fails loudly if the process is not up."""
     assert proc.stdin and proc.stdout
-    for n, (mid, method) in enumerate(((10_000_001, "initialize"), (10_000_002, "tools/list"))):
+    for mid, method in ((10_000_001, "initialize"), (10_000_002, "tools/list")):
         proc.stdin.write((json.dumps({"jsonrpc": "2.0", "id": mid, "method": method,
                                       "params": {}}) + "\n").encode())
         proc.stdin.flush()

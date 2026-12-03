@@ -354,10 +354,16 @@ async function onConnect(forcedTenant) {
     // Prove the Shield holds the key: Coriqo gives a one-time nonce, the Shield signs it. A server
     // that does not ask for a proof (older) is asked without one. An expired or used nonce is
     // fetched again once.
+    // Shield signs and links only for the extension it paired with: its pairing secret, not an Origin.
+    const pairSecret = (await sendBg({ type: 'agent.pairSecret' }))?.secret
+    if (!pairSecret) {
+      return fail('Shield on this computer has not paired with this extension yet. Open the Shield extension\'s popup, '
+        + 'then try again. If it asks, run: byoai-shield approve-browser. Nothing was connected.')
+    }
     let grant
     for (let attempt = 0; attempt < 2; attempt++) {
       const nonce = await L.requestProofNonce({ fetchImpl: fetch, base, accessToken: session.access_token, tenant })
-      const proof = nonce ? await L.requestDeviceProof({ fetchImpl: fetch, endpoint: check.endpoint, base, nonce, tenant, pinned }) : null
+      const proof = nonce ? await L.requestDeviceProof({ fetchImpl: fetch, endpoint: check.endpoint, base, nonce, tenant, pinned, pairSecret }) : null
       grant = await L.requestEnrolGrant({ fetchImpl: fetch, base, accessToken: session.access_token, tenant, device, proof })
       if (grant.reason !== 'device_proof_invalid' || attempt === 1) break
     }
@@ -379,7 +385,7 @@ async function onConnect(forcedTenant) {
     }
     setMsg('connect-msg', 'Connecting…')
     sentBase = base
-    await L.linkLocalShield({ fetchImpl: fetch, endpoint: check.endpoint, base, token: grant.token })
+    await L.linkLocalShield({ fetchImpl: fetch, endpoint: check.endpoint, base, token: grant.token, pairSecret })
     await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: {
       tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, at: Date.now() } }, r))
     // The token has done its job: keep only what the pages show.
