@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Shield macOS installer (beta): `scripts/build_shield_pkg.py` builds an unsigned `dist/CoriqoShield-<version>-beta.pkg` with the menu bar app and the wheel; its postinstall sets Shield up for the signed-in user (private environment in `~/.byoai/shield/app`, start at login, browser helper) and opens the app. `packaging/macos/uninstall.sh` removes it and keeps the record.
+
 ### Fixed
 - Extension: *Open dashboard* on the Connect screen opens this computer's own page in Coriqo (`/login?tenant=<slug>&next=/agents/devices/<device_id>`, the id from the link), or the person's device list in that workspace (`next=/my-devices`) before it is connected, instead of Coriqo's home page for whichever workspace the browser used last. The link follows the workspace picked in the list, and the link record now keeps `device_id`.
 
