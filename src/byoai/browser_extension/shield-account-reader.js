@@ -88,8 +88,11 @@
   function readPolicy() {
     return new Promise(function (resolve) {
       try {
-        chrome.storage.local.get(['shield_policy'], function (v) {
-          resolve(v && v.shield_policy && typeof v.shield_policy === 'object' ? v.shield_policy : {})
+        // Through the worker, which answers with this script's allowlisted keys only (storage-gate.js).
+        chrome.runtime.sendMessage({ type: 'cs.storage.get', scope: 'reader', keys: ['shield_policy'] }, function (r) {
+          void chrome.runtime.lastError
+          var v = (r && r.values) || {}
+          resolve(v.shield_policy && typeof v.shield_policy === 'object' ? v.shield_policy : {})
         })
       } catch (e) { resolve({}) }
     })

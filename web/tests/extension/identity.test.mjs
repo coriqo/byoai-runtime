@@ -25,6 +25,8 @@ if (SKIP) console.warn(`[ext-test] identity: skipped — ${SKIP}`)
 
 let shield, impostor, browser
 
+// Every waitForFunction polls on a timer (polling: 100). Headed Chrome stops requestAnimationFrame while the
+// screen is locked or the window is covered, so the default rAF polling would never check again.
 describe.skipIf(SKIP)('extension pairing (real browser)', () => {
   afterAll(async () => {
     await browser?.close?.()
@@ -56,7 +58,7 @@ describe.skipIf(SKIP)('extension pairing (real browser)', () => {
     const popup = await browser.newPage()
     const open = async () => {
       await popup.goto(`chrome-extension://${EXPECTED_ID}/popup.html`)
-      await popup.waitForFunction(() => document.getElementById('state-title').textContent !== 'Checking Shield', { timeout: 8000 })
+      await popup.waitForFunction(() => document.getElementById('state-title').textContent !== 'Checking Shield', { timeout: 8000, polling: 100 })
       return popup.$eval('#state-title', (n) => n.textContent)
     }
     const file = (rowId) => popup.evaluate((id) => chrome.runtime.sendMessage({
@@ -76,7 +78,13 @@ describe.skipIf(SKIP)('extension pairing (real browser)', () => {
     expect(granted?.ok).toBe(true)
 
     // Phase 1: real Shield.
-    expect(await open()).toBe('Paired with your Shield')
+    // Paired: the popup says Shield is on (the one-off "Paired with your Shield" title shows only on the open
+    // that pairs, which here happened while consent was given), and the real Shield's key is pinned.
+    expect(await open()).toBe('Shield is on')
+    const pinned = await popup.evaluate(async () => (await chrome.storage.local.get('pinned_shield')).pinned_shield)
+    const real = await (await fetch(`http://127.0.0.1:${PORT}/api/identity?nonce=00112233445566778899aabbccddeeff`)).json()
+    expect(pinned).toBeTruthy()
+    expect(pinned).toBe(real.public_key)
     await file('real-1')
     await until(() => existsSync(ledger) && readFileSync(ledger, 'utf8').includes('browser.chat.request'),
       15_000, 'the row to reach the ledger')
@@ -100,7 +108,7 @@ describe.skipIf(SKIP)('extension pairing (real browser)', () => {
       15_000, 'the new rows to reach the ledger')
     expect(await open()).toBe("Shield's record is shorter than it was")
     await popup.click('#accept')
-    await popup.waitForFunction(() => document.getElementById('state-title').textContent === 'Shield is on', { timeout: 8000 })
+    await popup.waitForFunction(() => document.getElementById('state-title').textContent === 'Shield is on', { timeout: 8000, polling: 100 })
 
     // Phase 2: an impostor takes the port. Its signature comes from a key the
     // extension never paired with.
@@ -125,5 +133,7 @@ describe.skipIf(SKIP)('extension pairing (real browser)', () => {
     await file('imp-1')
     await sleep(4500) // a negative: give the worker time to (wrongly) send
     expect(seen.filter((s) => s.startsWith('POST'))).toEqual([]) // nothing reached the impostor
+    // The impostor's key never replaced the real one.
+    expect(await popup.evaluate(async () => (await chrome.storage.local.get('pinned_shield')).pinned_shield)).toBe(pinned)
   })
 })

@@ -68,7 +68,10 @@
       const close = Object.assign(document.createElement('button'), { textContent: 'Dismiss' })
       close.addEventListener('click', () => {
         remove()
-        try { chrome.storage.local.set({ [N.DISCOVERED_KEY]: N.dismissDiscovered(dismissed, d.host, today) }) } catch { /* gone */ }
+        try {
+          chrome.runtime.sendMessage({ type: 'cs.storage.set', scope: 'discover', values: { [N.DISCOVERED_KEY]: N.dismissDiscovered(dismissed, d.host, today) } },
+            () => void chrome.runtime.lastError)
+        } catch { /* gone */ }
       })
       acts.append(go, close)
       card.append(head, acts)
@@ -81,8 +84,10 @@
     function refresh() {
       try {
         const here = D.hostOfTabUrl(location.href)
-        chrome.storage.local.get(['consent', D.STATUS_KEY, D.STORE_KEY, 'shield_policy', N.DISCOVERED_KEY], (v) => {
+        // Through the worker, which answers with this script's allowlisted keys only (storage-gate.js).
+        chrome.runtime.sendMessage({ type: 'cs.storage.get', scope: 'discover', keys: ['consent', D.STATUS_KEY, D.STORE_KEY, 'shield_policy', N.DISCOVERED_KEY] }, (r) => {
           void chrome.runtime.lastError
+          const v = (r && r.values) || {}
           const done = (managed) => {
             try {
               const today = N.dayOf(new Date())
@@ -98,10 +103,13 @@
       } catch { /* context gone */ }
     }
 
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'managed' ? 'nudge' in changes
-        : area === 'local' && ('consent' in changes || D.STATUS_KEY in changes || D.STORE_KEY in changes ||
-          'shield_policy' in changes || N.DISCOVERED_KEY in changes)) refresh()
+    chrome.storage.onChanged.addListener((changes, area) => { if (area === 'managed' && 'nudge' in changes) refresh() })
+    // Local changes come from the worker (content scripts can't watch chrome.storage.local).
+    chrome.runtime.onMessage.addListener((msg, sender) => {
+      if (!msg || msg.type !== 'cs.storage.changed' || sender.id !== chrome.runtime.id || sender.tab) return
+      const changes = msg.changes || {}
+      if ('consent' in changes || D.STATUS_KEY in changes || D.STORE_KEY in changes ||
+        'shield_policy' in changes || N.DISCOVERED_KEY in changes) refresh()
     })
     refresh()
   }

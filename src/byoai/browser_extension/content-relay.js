@@ -28,6 +28,13 @@
     }
   }
 
+  // chrome.storage.local is closed to content scripts (the worker sets TRUSTED_CONTEXTS): what this script
+  // may read or write goes through the worker, which answers with its allowlisted keys only (storage-gate.js).
+  const getStored = (keys, cb) => chrome.runtime.sendMessage({ type: 'cs.storage.get', scope: 'relay', keys },
+    (r) => { void chrome.runtime.lastError; cb((r && r.values) || {}) })
+  const setStored = (values) => chrome.runtime.sendMessage({ type: 'cs.storage.set', scope: 'relay', values },
+    () => void chrome.runtime.lastError)
+
   let disabled = false
   // The key/click fallback's state (see maybeSend); up here because
   // disable() can run before the rest of this script has.
@@ -137,7 +144,7 @@
   async function checkPauseBlocked() {
     let managed = {}, link = null
     try { managed = (await chrome.storage.managed.get(null)) || {} } catch { /* none */ }
-    try { link = (await chrome.storage.local.get('coriqo_link')).coriqo_link } catch { /* keep blocked */ return }
+    try { link = await new Promise((resolve) => getStored(['coriqo_link'], (v) => resolve(v.coriqo_link))) } catch { /* keep blocked */ return }
     pauseBlocked = Object.keys(managed).length > 0 || !!link
     tellPage()
   }
@@ -183,7 +190,7 @@
   } catch { toPage = null }
 
   try {
-    chrome.storage.local.get(['consent', 'shield_policy', 'paused_apps'], (v) => {
+    getStored(['consent', 'shield_policy', 'paused_apps'], (v) => {
       policy = v?.shield_policy ?? null
       setPaused(v?.paused_apps)
       checkPauseBlocked()
@@ -191,9 +198,11 @@
       announce()
       refreshNudge()
     })
-    chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === 'managed') { checkPauseBlocked(); return }
-      if (area !== 'local') return
+    chrome.storage.onChanged.addListener((changes, area) => { if (area === 'managed') checkPauseBlocked() })
+    // The local keys this script reads, as the worker passes their changes on (filtered to the same allowlist).
+    chrome.runtime.onMessage.addListener((msg, sender) => {
+      if (!msg || msg.type !== 'cs.storage.changed' || sender.id !== chrome.runtime.id || sender.tab) return
+      const changes = msg.changes || {}
       if (changes.shield_policy) { policy = changes.shield_policy.newValue ?? null; tellPage() }
       if (changes.paused_apps) { setPaused(changes.paused_apps.newValue); tellPage() }
       if (changes.coriqo_link) checkPauseBlocked()
@@ -1177,9 +1186,8 @@
     try {
       const N = window.ShieldNudge
       if (!N || disabled) return
-      chrome.storage.local.get(['shield_policy', 'account_rows', N.KEY, 'consent'], (v) => {
+      getStored(['shield_policy', 'account_rows', N.KEY, 'consent'], (v) => {
         try {
-          void chrome.runtime.lastError
           const today = N.dayOf(new Date())
           const d = N.decide({ consented: consented === true, host: location.host, policy: v && v.shield_policy,
             rows: v && v.account_rows, dismissed: v && v[N.KEY], today })
@@ -1189,7 +1197,7 @@
           const close = () => { try { card.row.remove(); nudgeCard = null; if (barBox && !barBox.children.length) { barHost.remove(); barHost = null; barBox = null } } catch { /* page gone */ } }
           const card = buildCard({ role: 'status', tone: 'warn', title: d.text, actions: [{ label: 'Dismiss', fn: () => {
             close()
-            try { chrome.storage.local.set({ [N.KEY]: N.dismiss(v && v[N.KEY], d.app, today) }) } catch { /* gone */ }
+            try { setStored({ [N.KEY]: N.dismiss(v && v[N.KEY], d.app, today) }) } catch { /* gone */ }
           } }] })
           nudgeCard = card
           barBox.append(card.row)

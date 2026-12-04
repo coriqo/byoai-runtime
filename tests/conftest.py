@@ -100,3 +100,4 @@ def fake_provider() -> FakeProvider:
 def _no_public_rekor(monkeypatch):
     """No test may anchor to the real public Rekor log."""
     monkeypatch.setenv("BYOAI_SHIELD_REKOR", "off")
+    monkeypatch.setenv("BYOAI_SHIELD_NO_LINK_PROMPT", "1")  # never a real macOS dialog from a test
