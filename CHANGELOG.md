@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Shield macOS installer: reinstalling over a running Shield no longer fails with "launchctl could not load the login item: Bootstrap failed: 5: Input/output error". `--install-login-item` retries the load for up to 10 seconds while the old Shield stops.
+
 ### Added
 - Shield's Coriqo page (`/coriqo/connect`, the menu bar app's *Connect to Coriqo* / *Coriqo connection*): change the Coriqo address there (kept in `~/.byoai/shield/coriqo.json`; `BYOAI_CORIQO_URL` still wins and locks it), and *Disconnect from Coriqo* once connected (`POST /api/coriqo/disconnect`; the enrolment file is renamed, the record kept). Neither is offered when IT manages the connection (managed policy, MDM enrolment, or `BYOAI_CORIQO_LINK_WORKSPACES`).
 
