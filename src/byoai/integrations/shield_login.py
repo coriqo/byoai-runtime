@@ -29,9 +29,16 @@ def _log_dir() -> Path:
     return Path.home() / ".byoai" / "shield"
 
 
+def shield_command(python: str | None = None) -> list[str]:
+    """How to start Shield: the standalone build (PyInstaller sets ``sys.frozen``) is
+    itself the program; a pip install runs the module with its Python."""
+    if python is None and getattr(sys, "frozen", False):
+        return [sys.executable]
+    return [python or sys.executable, "-m", "byoai.integrations.shield"]
+
+
 def _argv(ledger: Path, port: int, python: str | None = None) -> list[str]:
-    return [python or sys.executable, "-m", "byoai.integrations.shield",
-            str(ledger), "--port", str(port)]
+    return [*shield_command(python), str(ledger), "--port", str(port)]
 
 
 # ------------------------------------------------------------------ macOS
@@ -96,11 +103,11 @@ def build_unit(ledger: Path, port: int, python: str | None = None,
 def windows_command(ledger: Path, port: int, python: str | None = None) -> str:
     """The command line the scheduled task runs. pythonw.exe has no console
     window; Shield redirects its own output to the log when it has no stdout."""
-    exe = python or sys.executable
-    pythonw = Path(exe).with_name("pythonw.exe")
-    if pythonw.exists():
-        exe = str(pythonw)
-    parts = [exe, "-m", "byoai.integrations.shield", str(ledger), "--port", str(port)]
+    cmd = shield_command(python)
+    pythonw = Path(cmd[0]).with_name("pythonw.exe")
+    if len(cmd) > 1 and pythonw.exists():
+        cmd[0] = str(pythonw)
+    parts = [*cmd, str(ledger), "--port", str(port)]
     return " ".join(f'"{a}"' for a in parts)
 
 

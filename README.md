@@ -513,6 +513,16 @@ byoai-shield discover --send        # also upload that report to Coriqo with a d
 byoai-shield --install-login-item   # start at login (macOS launchd, Linux systemd user unit, Windows Task Scheduler), low priority; --remove-login-item undoes it
 ```
 
+**Installers for device management (no Python needed).**
+`python scripts/build_shield_standalone.py` builds Shield as a standalone program
+(PyInstaller) and an installer an MDM pushes silently: a `.pkg` for macOS (arm64,
+x64) and a `/VERYSILENT` `setup.exe` for Windows x64. Each installs for every user
+of the computer: the program, start at login, the browser helper for Chrome and
+Edge, and an enrolment step at login that reads the token IT set as a managed
+preference (macOS) or registry value (Windows). CI builds all three
+(`.github/workflows/shield-standalone.yml`). They are not code-signed or notarized
+yet. Jamf and Intune steps: CONFIGURATION.md, "Deploying Shield with an MDM".
+
 **Mac installer (beta).** `python scripts/build_shield_pkg.py` (on a Mac with Xcode 15+)
 builds `dist/CoriqoShield-<version>-beta.pkg`: double-click it and Shield is set up
 for the person signed in, with no terminal. It puts the menu bar app below in

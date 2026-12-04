@@ -1,0 +1,68 @@
+name: Shield standalone installers
+
+# Builds Coriqo Shield as a standalone program (PyInstaller; no Python on the target
+# computer) and the installers an MDM pushes silently:
+#   macOS arm64 / x64  CoriqoShield-<version>-macos-<arch>.pkg       (Jamf, Intune, Kandji)
+#   Windows x64        CoriqoShield-<version>-windows-x64-setup.exe  (Intune Win32 app, /VERYSILENT)
+# Each job also starts the built program as Chrome starts a native messaging host, with
+# an empty environment, and checks it answers (scripts/build_shield_standalone.py --smoke).
+#
+# The artifacts are NOT signed or notarized; this workflow holds no signing secrets.
+# It never publishes a release.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/byoai/**"
+      - "packaging/**"
+      - "scripts/build_shield_standalone.py"
+      - ".github/workflows/shield-standalone.yml"
+  push:
+    tags: ["v*"]
+  workflow_dispatch: {}
+
+concurrency:
+  group: shield-standalone-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "macOS arm64", os: macos-15 }
+          - { name: "macOS x64", os: macos-15-intel }
+          - { name: "Windows x64", os: windows-latest }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --prefix web
+      - run: npm run build --prefix web
+      - run: pip install -e ".[shield]" "pyinstaller>=6.10,<7"
+      - name: Install Inno Setup
+        if: runner.os == 'Windows'
+        run: choco install innosetup -y --no-progress
+      - run: python scripts/build_shield_standalone.py --smoke
+      - uses: actions/upload-artifact@v7
+        with:
+          name: coriqo-shield-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            dist/*.pkg
+            dist/*-setup.exe
+          if-no-files-found: error
+          retention-days: 14
