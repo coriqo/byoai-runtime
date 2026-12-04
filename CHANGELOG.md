@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Extension: when Shield refuses a link request because too many are already waiting (429, `refused`, "too many pending requests"), the sign-in page now says "Too many connection requests are waiting on this computer. Ask its administrator to clear them, then try again." instead of the raw error. Shield's answer, the Coriqo address and how to clear the waiting requests are under For IT. Nothing is connected and *Connect* stays available.
+- Extension tests: every puppeteer `waitForFunction` in the sign-in, link and pairing tests polls every 100 ms instead of on `requestAnimationFrame`, which headed Chrome stops while the screen is locked or the window is covered. The pairing test checks the current popup title ("Shield is on") and that the real Shield's key stays pinned after an impostor takes the port.
+
 ### Security
 - Extension: the Coriqo sign-in (refresh token) can no longer be read from a script the extension runs inside an AI site. The service worker sets `chrome.storage.local` to `TRUSTED_CONTEXTS` on every start, as do the sign-in, popup and activity pages before they write it. The content scripts (`content-relay.js`, `shield-account-reader.js`, `discover-relay.js`) no longer touch `chrome.storage.local`: they ask the worker (`cs.storage.get` / `cs.storage.set`, `storage-gate.js`), which answers each with its own allowlist of keys, gives only "connected or not" for the link record, never hands out `coriqo_session` or any token, secret or key, and accepts writes only of the dismissed-notice keys. Changes to the allowed keys reach open tabs as `cs.storage.changed` messages. After a successful link the access token is dropped; only the refresh token and the email and workspace summary stay, and connecting again renews for a token on demand.
 

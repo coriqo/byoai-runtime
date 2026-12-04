@@ -501,13 +501,16 @@
 
   // Shield answers a Coriqo address its person has not allowed yet with where it stands: 202 pending or
   // denied (a person at this computer decides), or 403 managed (IT's setting names the hosts). Thrown as
-  // `link_host` with `hostState`, so the page can say so and wait, never as a generic failure.
+  // `link_host` with `hostState`, so the page can say so and wait, never as a generic failure. 429 refused:
+  // too many requests already wait on this computer, so this one was not recorded.
   const HOST_STATES = ['pending', 'denied', 'managed']
   function hostStateError(res, b) {
-    if ((res.status === 202 || res.status === 403) && HOST_STATES.includes(b?.state)) {
+    const refused = res.status === 429 && b?.state === 'refused'
+    if (refused || ((res.status === 202 || res.status === 403) && HOST_STATES.includes(b?.state))) {
       const err = new Error('link_host')
       err.hostState = { state: b.state, host: typeof b.host === 'string' ? b.host.slice(0, 260) : '',
-        setting: typeof b.setting === 'string' ? b.setting.slice(0, 64) : null }
+        setting: typeof b.setting === 'string' ? b.setting.slice(0, 64) : null,
+        error: typeof b.error === 'string' ? b.error.slice(0, 200) : null }
       throw err
     }
   }
@@ -531,13 +534,20 @@
     return `${AWAITING}${workspace ? ` to connect to ${workspaceName(workspace)}` : ''}. Your administrator needs to allow `
       + "this Coriqo address on this computer. You'll be connected as soon as they do."
   }
-  function hostStateItText({ host }) {
+  function hostStateItText({ state, host, error }) {
     const h = host || 'the Coriqo address'
+    if (state === 'refused') {
+      return `Shield refused the request for ${h} (${error || 'too many pending requests'}). Allow or deny the waiting `
+        + "requests in Shield's console on this computer (Settings, Pending requests), or run: byoai-shield link-host"
+    }
     return `Allow ${h} in Shield's console on this computer (Settings, Pending requests), or run: byoai-shield link-host allow ${h}`
   }
   function hostStateText({ state, host, setting, workspace }) {
     const h = host || 'this Coriqo address'
     if (state === 'pending') return awaitingText(workspace)
+    if (state === 'refused') {
+      return 'Too many connection requests are waiting on this computer. Ask its administrator to clear them, then try again.'
+    }
     if (state === 'denied') return `This computer's administrator did not allow ${h}. Nothing was connected.`
     return `This computer's Coriqo addresses are set by IT. Ask them to add ${h} to ${setting || 'BYOAI_CORIQO_LINK_HOSTS'}. Nothing was connected.`
   }

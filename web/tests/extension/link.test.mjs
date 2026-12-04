@@ -21,6 +21,8 @@ if (SKIP) console.warn(`[ext-test] link: skipped — ${SKIP}`)
 
 let shield, coriqo, browser
 
+// Every waitForFunction polls on a timer (polling: 100). Headed Chrome stops requestAnimationFrame while the
+// screen is locked or the window is covered, so the default rAF polling would never check again.
 describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
   afterAll(async () => {
     await browser?.close?.()
@@ -58,7 +60,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     // Pair with the Shield first (first contact pins its key), as a user does by opening the popup.
     const popup = await browser.newPage()
     await popup.goto(`chrome-extension://${EXT_ID}/popup.html`)
-    await popup.waitForFunction(() => document.getElementById('state-title').textContent !== 'Checking Shield', { timeout: 10_000 })
+    await popup.waitForFunction(() => document.getElementById('state-title').textContent !== 'Checking Shield', { timeout: 10_000, polling: 100 })
 
     // The way in: a fresh install offers sign-in on the welcome page and in the popup, on a click.
     const opensLogin = async (from, selector) => {
@@ -80,7 +82,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     await worker.evaluate(() => chrome.storage.local.set({ coriqo_client_id: 'not valid' }))
     await bad.goto(`chrome-extension://${EXT_ID}/login.html`)
     await bad.click('#oauth-start')
-    await bad.waitForFunction(() => /client id is not valid/.test(document.getElementById('request-msg').textContent), { timeout: 10_000 })
+    await bad.waitForFunction(() => /client id is not valid/.test(document.getElementById('request-msg').textContent), { timeout: 10_000, polling: 100 })
     expect(await bad.$eval('#oauth-start', (b) => b.disabled)).toBe(false)
     await bad.close()
     await worker.evaluate(() => chrome.storage.local.set({ coriqo_client_id: 'https://coriqo.test/shield-client.json' }))
@@ -89,7 +91,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     await page.emulateTimezone('America/New_York') // the region guess reads the time zone; pin it so the test is the same everywhere
     await page.goto(`chrome-extension://${EXT_ID}/login.html`)
     await page.click('#oauth-start')
-    await page.waitForFunction(() => document.getElementById('step-done').classList.contains('active'), { timeout: 30_000 })
+    await page.waitForFunction(() => document.getElementById('step-done').classList.contains('active'), { timeout: 30_000, polling: 100 })
     // two workspaces: a picker with readable names, the one near the user preselected
     expect(await page.$$eval('#tenants input[name=tenant]', (o) => o.map((x) => x.value))).toEqual(['coriqo_msp_usa', 'coriqo_msp_uk'])
     expect(await page.$$eval('#tenants .name', (o) => o.map((x) => x.textContent))).toEqual(['Coriqo MSP', 'Coriqo MSP'])
@@ -97,7 +99,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     expect(await page.$eval('#tenants input:checked', (n) => n.value)).toBe('coriqo_msp_usa') // Coriqo named none; the pinned time zone is US
 
     await page.click('#connect')
-    await page.waitForFunction(() => document.getElementById('linked-text').textContent === 'This computer is connected to Coriqo MSP, United States.', { timeout: 30_000 })
+    await page.waitForFunction(() => document.getElementById('linked-text').textContent === 'This computer is connected to Coriqo MSP, United States.', { timeout: 30_000, polling: 100 })
       .catch(async (e) => {
         throw new Error(`${e.message}; the page said: "${await page.$eval('#connect-msg', (n) => n.textContent)}"; Coriqo saw ${seen.join(', ')}`)
       })
@@ -130,7 +132,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     const asked = seen.length
     await page.click('#connect')
     await page.waitForFunction(() => document.getElementById('connect-card').hidden
-      && !document.getElementById('linked-card').hidden && document.getElementById('connect-msg').textContent === '', { timeout: 30_000 })
+      && !document.getElementById('linked-card').hidden && document.getElementById('connect-msg').textContent === '', { timeout: 30_000, polling: 100 })
       .catch(async (e) => { throw new Error(`${e.message}; the page said: "${await page.$eval('#connect-msg', (n) => n.textContent)}" / "${await page.$eval('#request-msg', (n) => n.textContent)}"; Coriqo saw ${seen.join(', ')}`) })
     expect(seen.slice(asked).filter((s) => s.startsWith('POST /v1/enroll'))).toEqual([]) // Coriqo asked for nothing
     expect(await page.$eval('#linked-text', (n) => n.textContent)).toBe('This computer is connected to Coriqo MSP, United States.')
@@ -146,7 +148,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     })
     const page = await browser.newPage()
     await page.goto(`chrome-extension://${EXT_ID}/login.html`)
-    await page.waitForFunction(() => document.getElementById('step-done').classList.contains('active'), { timeout: 10_000 })
+    await page.waitForFunction(() => document.getElementById('step-done').classList.contains('active'), { timeout: 10_000, polling: 100 })
     expect(await page.$eval('#done-email', (n) => n.textContent)).toBe('a@b.test')
     expect(await page.$eval('#linked-card', (n) => n.hidden)).toBe(false) // already connected: the connected state
     expect(coriqo.refreshes.used).toContain(rt)
@@ -166,7 +168,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     })
     const page = await browser.newPage()
     await page.goto(`chrome-extension://${EXT_ID}/login.html`)
-    await page.waitForFunction(() => /Your Coriqo sign-in ended\. Sign in again\./.test(document.getElementById('request-msg').textContent), { timeout: 10_000 })
+    await page.waitForFunction(() => /Your Coriqo sign-in ended\. Sign in again\./.test(document.getElementById('request-msg').textContent), { timeout: 10_000, polling: 100 })
     expect(await worker.evaluate(() => chrome.storage.local.get('coriqo_session').then((v) => v.coriqo_session ?? null))).toBeNull()
     await page.close()
   })
@@ -177,7 +179,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
       tenants: ['x'], via: 'oauth', access_token: 'old', expires_at: 1 } }))
     const page = await browser.newPage()
     await page.goto(`chrome-extension://${EXT_ID}/login.html`)
-    await page.waitForFunction(() => document.getElementById('step-request').classList.contains('active'), { timeout: 10_000 })
+    await page.waitForFunction(() => document.getElementById('step-request').classList.contains('active'), { timeout: 10_000, polling: 100 })
     expect(await worker.evaluate(() => chrome.storage.local.get('coriqo_session').then((v) => v.coriqo_session ?? null))).toBeNull()
     await page.close()
   })

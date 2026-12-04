@@ -373,6 +373,10 @@ function showHostState(st, ctx, fail) {
   const L = globalThis.CoriqoLink
   const clearPending = () => { el('awaiting-pill').hidden = true; return chrome.storage.local.remove(L.PENDING_LINK_KEY) }
   if (st.state === 'managed') showHostHelp(`https://${st.host}`)
+  if (st.state === 'refused') { // the plain line; what Shield said and how to clear the queue go under For IT
+    el('it-help-text').textContent = L.hostStateItText(st)
+    el('it-help').hidden = false
+  }
   if (st.state !== 'pending') { clearPending(); return fail(L.hostStateText(st)) }
   setMsg('connect-msg', L.hostStateText({ ...st, workspace: ctx?.tenant }))
   el('awaiting-pill').hidden = false
