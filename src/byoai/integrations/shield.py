@@ -3115,15 +3115,54 @@ def sign_link_proof(cfg: ShieldConfig, feed: Any, publisher: Any, nonce: str | N
         return pub_b64, pub_hex, key.sign(link_proof_message(nonce, tenant, pub_hex)).removeprefix("ed25519:")
 
 
-def _desktop_base() -> str:
-    """Coriqo's address for the desktop sign-in: Shield's own setting, held to the
-    Mac's list of allowed hosts when IT manages it (set or locked), as the enrol page is."""
+def coriqo_managed_reason(cfg: ShieldConfig) -> str | None:
+    """Why this computer's Coriqo connection is IT's to change, not the person's, or None:
+    a managed policy from Coriqo, an enrolment set by IT (the MDM file, plist or registry
+    key shield_enrol reads), or BYOAI_CORIQO_LINK_WORKSPACES. Then the page offers no Disconnect
+    and no address change. (BYOAI_CORIQO_URL on its own only fixes the address.)"""
+    import os
+    import sys
+
+    from byoai.integrations import shield_enrol
+    if load_managed_policy(cfg.managed_policy_path) is not None:
+        return "a policy from your organisation"
+    if workspace_pin():
+        return "settings your IT team made on this computer"
+    try:
+        if shield_enrol.managed_plist_path().exists() or \
+                shield_enrol.managed_file_path(sys.platform, os.environ).exists() or \
+                shield_enrol._read_registry():  # Windows: HKLM\SOFTWARE\Policies\Coriqo\Shield
+            return "your organisation's device management"
+    except OSError:
+        return "your organisation's device management"
+    return None
+
+
+def disconnect_coriqo(cfg: ShieldConfig, publisher: Any) -> str:
+    """Stop this computer reporting to Coriqo (the person's choice, when IT does not manage
+    it). The enrolment file is kept, renamed, never deleted; the record stays on this
+    computer. Returns the workspace it was connected to."""
+    from byoai.recorder.enroll import ENROLLMENT_FILENAME, EnrollmentError, load_enrollment_state
+    with publisher._lock:
+        src = cfg.key_dir / ENROLLMENT_FILENAME
+        if not src.exists():
+            raise ValueError("This computer is not connected to Coriqo.")
+        try:
+            state = load_enrollment_state(cfg.key_dir)
+        except EnrollmentError:
+            state = None  # damaged: still the person's to clear, so they can connect again
+        src.rename(src.with_name(f"{ENROLLMENT_FILENAME}.disconnected-{int(time.time())}"))
+        return (state.tenant_slug if state else "") or ""
+
+
+def _desktop_base(cfg: ShieldConfig | None = None) -> str:
+    """Coriqo's address for the desktop sign-in: IT's BYOAI_CORIQO_URL, else the person's
+    saved address, else the default; held to the Mac's list of allowed hosts when its
+    owner set one (as the enrol page is)."""
     from byoai.integrations import shield_link_hosts as LH
     from byoai.integrations.shield_connect import ConnectError, coriqo_base
-    base = coriqo_base()
-    # Managed (BYOAI_CORIQO_LINK_HOSTS set, or BYOAI_CORIQO_LINK_HOSTS_LOCKED=1): IT's list
-    # binds this path as it binds the extension's. Unmanaged, the address is Shield's own
-    # setting and the person starts the sign-in from Shield's own page, so no pending request.
+    base = coriqo_base(data_dir=cfg.key_dir.parent if cfg else None)
+    # IT's list (set or locked) binds this path as it binds the extension's.
     if LH.managed() and link_host_problem(base):
         raise ConnectError("This computer's administrator has not allowed Shield to connect to "
                            f"{base}. For IT: add its host name to BYOAI_CORIQO_LINK_HOSTS.")
@@ -3723,6 +3762,12 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if self.path.split("?")[0] == "/api/coriqo/connect":
                 self._desktop_start()
                 return
+            if self.path.split("?")[0] == "/api/coriqo/address":
+                self._coriqo_address()
+                return
+            if self.path.split("?")[0] == "/api/coriqo/disconnect":
+                self._coriqo_disconnect()
+                return
             if self.path.split("?")[0] == "/api/coriqo/enrol":
                 self._enrol()
                 return
@@ -4078,11 +4123,114 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             try:
                 port = int(self.server.server_address[1])  # type: ignore[index]  # an (host, port) pair here
-                url = connector.start(port, _desktop_base())
+                url = connector.start(port, _desktop_base(cfg))
             except sc.ConnectError as exc:
                 self._send(400, json.dumps({"error": str(exc)}).encode())
                 return
             self._send(200, json.dumps({"url": url}).encode())
+
+        def _connect_page(self, show) -> None:
+            """Shield's one page for Coriqo: connect (with the address it will use), or, once
+            connected, which workspace and a Disconnect button. Every action on it is a JSON
+            POST from this page, which Shield refuses from any other site, and the page itself
+            refuses to be framed: so only the person, here, can act."""
+            import html
+
+            from byoai.integrations import shield_connect as sc
+            js = ("<script>async function post(p,b){const m=document.getElementById('msg');"
+                  "try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},"
+                  "body:JSON.stringify(b||{})});const j=await r.json().catch(()=>({}));"
+                  "if(!r.ok){m.textContent=j.error||'Try again.';return null}return j}"
+                  "catch(e){m.textContent='Shield did not answer. Try again.';return null}}</script>")
+            managed = coriqo_managed_reason(cfg)
+            enrolled = publisher.enrolment()
+            if enrolled is not None:
+                ws = html.escape(sc.workspace_label(str(enrolled.tenant_slug or "")))
+                where = html.escape(str(enrolled.coriqo_base_url or ""))
+                body = (f"<p>This computer is connected to <b>{ws}</b> ({where}). Shield sends its sealed "
+                        "record there.</p>")
+                if managed:
+                    body += f"<p>This connection is managed by {html.escape(managed)}, so it can't be changed here.</p>"
+                else:
+                    body += ("<p>Disconnecting stops Shield sending to this workspace. The record stays on this "
+                             "computer, and you can connect again.</p>"
+                             '<p><button id="dc" class="btn">Disconnect from Coriqo</button></p><p id="msg"></p>'
+                             + js + "<script>document.getElementById('dc').onclick=async()=>{"
+                             "if(!confirm('Disconnect this computer from Coriqo?'))return;"
+                             "if(await post('/api/coriqo/disconnect'))location.reload()}</script>")
+                show(200, "Connected to Coriqo", body)
+                return
+            try:
+                base = _desktop_base(cfg)
+            except sc.ConnectError as exc:
+                base, problem = None, str(exc)
+            else:
+                problem = None
+            source = sc.address_source(data_dir=cfg.key_dir.parent)
+            host = html.escape((base or sc.DEFAULT_BASE).split("://", 1)[1])
+            change = ""
+            if source != "environment" and not managed:
+                change = ('<details><summary>Change</summary><p>For testing, or a private Coriqo. Most people '
+                          'never change this.</p><p><input id="addr" style="width:100%;padding:10px;'
+                          'min-height:44px;box-sizing:border-box" value="' + html.escape(base or "") + '" '
+                          'placeholder="https://app.coriqo.io"></p><p><button id="save" class="btn">Save address'
+                          '</button> <button id="reset" class="btn" style="background:#6b6f78">Use app.coriqo.io'
+                          '</button></p></details>')
+            body = (f"<p>Sign in to Coriqo to link this computer to your workspace. Shield then sends its "
+                    f"sealed record there.</p><p>Coriqo address: <b>{host}</b></p>{change}"
+                    + (f"<p>{html.escape(problem)}</p>" if problem else "")
+                    + '<p><button id="go" class="btn">Sign in to Coriqo</button></p><p id="msg"></p>' + js
+                    + "<script>document.getElementById('go').onclick=async()=>{"
+                    "document.getElementById('msg').textContent='Opening Coriqo…';"
+                    "const b=await post('/api/coriqo/connect');if(b&&b.url)location.href=b.url};"
+                    "const s=document.getElementById('save');if(s){s.onclick=async()=>{"
+                    "if(await post('/api/coriqo/address',{url:document.getElementById('addr').value}))location.reload()};"
+                    "document.getElementById('reset').onclick=async()=>{"
+                    "if(await post('/api/coriqo/address',{url:''}))location.reload()}}</script>")
+            show(200, "Connect to Coriqo", body)
+
+        def _coriqo_address(self) -> None:
+            """Save the person's Coriqo address (own page only; not when IT manages it)."""
+            from byoai.integrations import shield_connect as sc
+            payload = self._read_json(2048)
+            if payload is None:
+                return
+            if sc.address_source() == "environment" or coriqo_managed_reason(cfg):
+                self._send(403, b'{"error":"Your IT team manages this computer\'s Coriqo address."}')
+                return
+            url = payload.get("url") if isinstance(payload, dict) else None
+            if url is not None and not isinstance(url, str):
+                self._send(400, b'{"error":"expected {url: text}"}')
+                return
+            try:
+                if url and url.strip():
+                    clean = sc.check_address(url)
+                    # The Mac owner's list of allowed hosts binds a saved address too.
+                    from byoai.integrations import shield_link_hosts as _LH
+                    if _LH.managed() and link_host_problem(clean):
+                        raise sc.ConnectError("This computer's administrator has not allowed that Coriqo address "
+                                              "(BYOAI_CORIQO_LINK_HOSTS).")
+                now = sc.save_address(cfg.key_dir.parent, url)
+            except sc.ConnectError as exc:
+                self._send(400, json.dumps({"error": str(exc)}).encode())
+                return
+            self._send(200, json.dumps({"url": now}).encode())
+
+        def _coriqo_disconnect(self) -> None:
+            """Disconnect from Coriqo (own page only; never when IT manages the connection)."""
+            payload = self._read_json(1024)
+            if payload is None:
+                return
+            reason = coriqo_managed_reason(cfg)
+            if reason:
+                self._send(403, json.dumps({"error": f"This connection is managed by {reason}."}).encode())
+                return
+            try:
+                was = disconnect_coriqo(cfg, publisher)
+            except ValueError as exc:
+                self._send(409, json.dumps({"error": str(exc)}).encode())
+                return
+            self._send(200, json.dumps({"disconnected": was}).encode())
 
         def _desktop_connect(self, path: str) -> None:
             """Connect this computer by signing in to Coriqo (shield_connect): start,
@@ -4108,24 +4256,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                     self.wfile.write(data)
             try:
                 if path == "/coriqo/connect":
-                    if publisher.enrolment() is not None:
-                        show(200, "Already connected", "<p>This computer is already connected to Coriqo. "
-                             "Change it from Shield's settings.</p>")
-                        return
-                    # A page only: the sign-in starts when the person presses the button, which
-                    # POSTs JSON from this page (Shield refuses that from any other site). So no
-                    # site can start a sign-in, or crowd out one that is under way, by linking here.
-                    host = html.escape(_desktop_base().split("://", 1)[1])
-                    show(200, "Connect to Coriqo",
-                         f"<p>Sign in to Coriqo ({host}) to link this computer to your workspace. "
-                         "Shield then sends its sealed record there.</p>"
-                         '<p><button id="go" class="btn">Sign in to Coriqo</button></p><p id="msg"></p>'
-                         "<script>document.getElementById('go').onclick=async()=>{"
-                         "const m=document.getElementById('msg');m.textContent='Opening Coriqo…';"
-                         "try{const r=await fetch('/api/coriqo/connect',{method:'POST',"
-                         "headers:{'Content-Type':'application/json'},body:'{}'});const b=await r.json();"
-                         "if(r.ok&&b.url){location.href=b.url}else{m.textContent=b.error||'Try again.'}}"
-                         "catch(e){m.textContent='Shield did not answer. Try again.'}}</script>")
+                    self._connect_page(show)
                     return
                 if path == "/coriqo/callback":
                     out = connector.callback(qs)

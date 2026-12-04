@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Shield's Coriqo page (`/coriqo/connect`, the menu bar app's *Connect to Coriqo* / *Coriqo connection*): change the Coriqo address there (kept in `~/.byoai/shield/coriqo.json`; `BYOAI_CORIQO_URL` still wins and locks it), and *Disconnect from Coriqo* once connected (`POST /api/coriqo/disconnect`; the enrolment file is renamed, the record kept). Neither is offered when IT manages the connection (managed policy, MDM enrolment, or `BYOAI_CORIQO_LINK_WORKSPACES`).
+
 ### Fixed
 - Extension: when Shield refuses a link request because too many are already waiting (429, `refused`, "too many pending requests"), the sign-in page now says "Too many connection requests are waiting on this computer. Ask its administrator to clear them, then try again." instead of the raw error. Shield's answer, the Coriqo address and how to clear the waiting requests are under For IT. Nothing is connected and *Connect* stays available.
 - Extension tests: every puppeteer `waitForFunction` in the sign-in, link and pairing tests polls every 100 ms instead of on `requestAnimationFrame`, which headed Chrome stops while the screen is locked or the window is covered. The pairing test checks the current popup title ("Shield is on") and that the real Shield's key stays pinned after an impostor takes the port.
