@@ -119,7 +119,9 @@ def test_no_proof_for_a_server_this_mac_was_not_told_to_trust(tmp_path, monkeypa
         code, body = _post(base, {"base_url": server, "nonce": "okokokokok", "tenant_slug": "x"})
         assert code == 403 and "signature" not in body, server
     monkeypatch.delenv("BYOAI_CORIQO_LINK_HOSTS")
-    assert _post(base, {"nonce": "okokokokok", "tenant_slug": "x"})[0] == 403  # no list: nothing is trusted
+    # No list: nothing is trusted; the host waits for a person at this computer, and nothing is signed.
+    code, body = _post(base, {"nonce": "okokokokok", "tenant_slug": "x"})
+    assert code == 202 and body["state"] == "pending" and "signature" not in body
 
 
 def test_a_forged_official_origin_gets_no_proof_and_cannot_link(tmp_path, monkeypatch):

@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { JSDOM } from 'jsdom'
-import { connectPage, fakeChannel, postPort, CONSENT_VERSION } from './port.mjs'
+import { connectPage, fakeChannel, postPort, CONSENT_VERSION, viaWorker } from './port.mjs'
 import { REPO } from './env.mjs'
 
 const EXT = path.join(REPO, 'src', 'byoai', 'browser_extension')
@@ -69,8 +69,8 @@ function world({ host = 'claude.ai', config, relay = false, reply = () => new Re
     Request, Response, TextDecoder, TextEncoder, crypto, FormData, Blob, JSON, URL, ArrayBuffer, Uint8Array,
     MessageChannel: function () { w.channel = fakeChannel(captured); return w.channel },
     setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), Date: { now: () => Date.now() },
-    chrome: { runtime: { lastError: undefined, sendMessage: (m, cb) => { if (m.type === 'agent.capture') rows.push(m.row); cb?.() } },
-      storage: { local: { get: (_k, cb) => cb({ consent: { version: CONSENT_VERSION }, shield_policy: policy }) }, onChanged: { addListener() {} } } },
+    chrome: viaWorker({ runtime: { lastError: undefined, sendMessage: (m, cb) => { if (m.type === 'agent.capture') rows.push(m.row); cb?.() } },
+      storage: { local: { get: (_k, cb) => cb({ consent: { version: CONSENT_VERSION }, shield_policy: policy }) }, onChanged: { addListener() {} } } }),
   })
   win.postMessage = (data, _origin, transfer) => postPort(win, win.Event, transfer[0], data)
   vm.runInContext(CONSENT_JS, ctx)

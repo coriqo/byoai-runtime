@@ -26,9 +26,18 @@ for (const k of ['log','info','warn','error','debug']) console[k] = (...a) => lo
 const origin = 'https://' + sc.host;
 globalThis.location = { hostname: sc.host, origin };
 globalThis.window = globalThis;
+// Content scripts have no chrome.storage: storage reads go to the worker, which answers through
+// the real gate (storage-gate.js) with this script's allowlisted keys only.
+const gate = require(process.argv[1] + '/storage-gate.js');
+const stored = sc.policy === null ? {} : { shield_policy: sc.policy, coriqo_session: { access_token: 'tok' } };
+const local = { get: async (keys) => Object.fromEntries(keys.filter(k => k in stored).map(k => [k, stored[k]])) };
 globalThis.chrome = {
-  runtime: { getURL: p => 'chrome-extension://x/' + p, sendMessage: (m, cb) => { sent.push(m); cb && cb() }, lastError: null },
-  storage: { local: { get: (k, cb) => cb(sc.policy === null ? {} : { shield_policy: sc.policy }) } },
+  runtime: { getURL: p => 'chrome-extension://x/' + p, lastError: null,
+    sendMessage: (m, cb) => {
+      sent.push(m);
+      if (m && m.type === 'cs.storage.get') gate.handle(m, local).then(r => cb && cb(r));
+      else cb && cb();
+    } },
 };
 const cookieReads = [];
 globalThis.document = {
@@ -153,9 +162,14 @@ def test_once_per_host_and_again_on_host_change():
 
 def test_message_keys_and_no_console():
     r = run(host="claude.ai", resp={"body": json.dumps({"email_address": EMAIL})})
-    assert set(r["sent"][0]) == {"type", "row"}
-    assert set(r["sent"][0]["row"]) == {"v", "app", "account_kind", "plan_class", "org_match", "probe_id", "probe_verified"}
+    # The policy read goes to the worker gate, scoped to the reader; the row to Shield is unchanged.
+    gets = [m for m in r["sent"] if m["type"] == "cs.storage.get"]
+    assert gets == [{"type": "cs.storage.get", "scope": "reader", "keys": ["shield_policy"]}]
+    msgs = [m for m in r["sent"] if m["type"] == "account.row"]
+    assert len(msgs) == 1 and set(msgs[0]) == {"type", "row"}
+    assert set(msgs[0]["row"]) == {"v", "app", "account_kind", "plan_class", "org_match", "probe_id", "probe_verified"}
     assert r["logs"] == []
+    assert "tok" not in json.dumps(r["sent"])
 
 
 def test_the_probes_script_matches_the_json_and_nothing_is_exposed_to_websites():

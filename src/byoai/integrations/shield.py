@@ -156,6 +156,14 @@ def atomic_write_private(path: Path, text: str) -> None:
         raise
 
 
+def open_private_append(path: Path):
+    """Open ``path`` for appending, created owner-only (0600) and O_APPEND, so lines written by
+    concurrent writers never interleave mid-line and nobody else can read the file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = _os.open(path, _os.O_WRONLY | _os.O_APPEND | _os.O_CREAT, 0o600)
+    return _os.fdopen(fd, "a")
+
+
 def harden_files(*paths: Path | None) -> None:
     """Tighten files Shield owns to owner-only. Best effort; POSIX only, since
     chmod means nothing on Windows."""
@@ -880,9 +888,7 @@ def redact_json_body(raw: str, policy: dict | None = None) -> tuple[str, list[st
 def append_row(ledger: Path, rec: dict) -> None:
     """Append one ledger row under an exclusive lock, so a scrub rewriting the
     file can't drop a row the proxy writes at the same moment."""
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    fd = _os.open(ledger, _os.O_WRONLY | _os.O_APPEND | _os.O_CREAT, 0o600)
-    with _os.fdopen(fd, "a") as fh:
+    with open_private_append(ledger) as fh:
         with file_lock(fh):
             fh.write(json.dumps(rec, default=str, sort_keys=True) + "\n")
 
@@ -1100,9 +1106,7 @@ class SealChain:
         }, indent=1))
 
     def _append_line(self, entry: dict) -> None:
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
-        fd = _os.open(self.log_path, _os.O_WRONLY | _os.O_APPEND | _os.O_CREAT, 0o600)
-        with _os.fdopen(fd, "a") as fh:
+        with open_private_append(self.log_path) as fh:
             fh.write(json.dumps(entry, sort_keys=True) + "\n")
             fh.flush()
             _os.fsync(fh.fileno())
@@ -3057,7 +3061,7 @@ def request_problem(method: str, path: str, headers) -> str | None:
         return "Send JSON with Content-Type: application/json."
     origin = (headers.get("Origin") or "").strip()
     if path in ("/api/browser", "/api/browser/hmac", "/api/browser/pair",
-                "/api/coriqo/link", "/api/coriqo/proof"):
+                "/api/coriqo/link", "/api/coriqo/proof", "/api/coriqo/link-host"):
         if not origin.startswith(EXTENSION_SCHEMES):
             return "Only the Shield browser extension can use this."
         pinned = [x.strip() for x in os.environ.get(
@@ -3113,12 +3117,14 @@ def sign_link_proof(cfg: ShieldConfig, feed: Any, publisher: Any, nonce: str | N
 
 def _desktop_base() -> str:
     """Coriqo's address for the desktop sign-in: Shield's own setting, held to the
-    Mac's list of allowed hosts when its owner set one (as the enrol page is)."""
-    import os
-
+    Mac's list of allowed hosts when IT manages it (set or locked), as the enrol page is."""
+    from byoai.integrations import shield_link_hosts as LH
     from byoai.integrations.shield_connect import ConnectError, coriqo_base
     base = coriqo_base()
-    if os.environ.get("BYOAI_CORIQO_LINK_HOSTS", "").strip() and link_host_problem(base):
+    # Managed (BYOAI_CORIQO_LINK_HOSTS set, or BYOAI_CORIQO_LINK_HOSTS_LOCKED=1): IT's list
+    # binds this path as it binds the extension's. Unmanaged, the address is Shield's own
+    # setting and the person starts the sign-in from Shield's own page, so no pending request.
+    if LH.managed() and link_host_problem(base):
         raise ConnectError("This computer's administrator has not allowed Shield to connect to "
                            f"{base}. For IT: add its host name to BYOAI_CORIQO_LINK_HOSTS.")
     return base
@@ -3167,7 +3173,7 @@ def _desktop_connector(cfg: ShieldConfig, feed: Any, publisher: Any):
                              "version": __version__})
 
 
-def link_host_problem(base_url: str, env: Mapping[str, str] | None = None) -> str | None:
+def link_host_problem(base_url: str, env: Mapping[str, str] | None = None, key_dir: Path | None = None) -> str | None:
     """Why the extension may not link this Mac to ``base_url``, or None.
 
     The sign-in hand-off carries a token to whatever address the caller names,
@@ -3175,7 +3181,8 @@ def link_host_problem(base_url: str, env: Mapping[str, str] | None = None) -> st
     the Mac's own list (``BYOAI_CORIQO_LINK_HOSTS``, exact host names,
     comma-separated, ``host`` or ``host:port``) over https; ``localhost`` or
     ``127.0.0.1`` with a port may be listed to allow http for development. An
-    empty list refuses everything."""
+    empty list refuses everything. With ``key_dir``, hosts a person at this computer allowed
+    (:mod:`shield_link_hosts`) count too, unless IT owns the list."""
     import os
     from urllib.parse import urlsplit
     env = os.environ if env is None else env
@@ -3192,6 +3199,11 @@ def link_host_problem(base_url: str, env: Mapping[str, str] | None = None) -> st
     local = host in ("localhost", "127.0.0.1", "::1")
     if host and key in allowed and (parts.scheme == "https" or (parts.scheme == "http" and local)):
         return None
+    if key_dir is not None:
+        from byoai.integrations import shield_link_hosts as LH
+        k = LH.host_key(base_url)
+        if k is not None and LH.is_allowed(key_dir, k, env):
+            return None
     return ("This computer's administrator has not allowed Shield to link to that Coriqo address. "
             "For IT: add its host name to BYOAI_CORIQO_LINK_HOSTS and restart Shield.")
 
@@ -3620,10 +3632,29 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             # Client routes: /shield itself, and old /console/<tenant>/shield
             # links, which the app redirects to /shield.
             if path.startswith(("/shield", "/console/")):
-                self._send(200, console.INDEX_FILE.read_bytes(),
-                           "text/html; charset=utf-8", "no-cache")
+                self._send_console_index(console.INDEX_FILE.read_bytes())
                 return
             self._send(404, b'{"error":"not found"}')
+
+        def _send_console_index(self, html: bytes) -> None:
+            """The console page. Opened by a person (a top-level navigation, not a fetch: the browser sets
+            Sec-Fetch-Mode, which no page or extension script can), it carries the per-boot console secret,
+            in the page and as an HttpOnly SameSite=Strict cookie, for actions only a person may take."""
+            from byoai.integrations import shield_link_hosts as LH
+            cookie = None
+            if (self.headers.get("Sec-Fetch-Mode") == "navigate" and self.headers.get("Sec-Fetch-Dest") == "document"
+                    and self.headers.get("Sec-Fetch-Site") in ("none", "same-origin")):
+                tag = f'<meta name="shield-console" content="{LH.console_secret()}">'.encode()
+                html = html.replace(b"<head>", b"<head>" + tag, 1)
+                cookie = f"shield_console={LH.console_secret()}; HttpOnly; SameSite=Strict; Path=/"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(html)))
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
+            self.end_headers()
+            self.wfile.write(html)
 
         def _refused(self, method: str) -> bool:
             problem = request_problem(method, self.path.split("?")[0], self.headers)
@@ -3654,6 +3685,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             if path == "/api/coriqo":
                 self._send(200, json.dumps(self._coriqo()).encode())
+                return
+            if path == "/api/coriqo/link-hosts":
+                self._console_link_hosts()
                 return
             if path in ("/api/feed", "/api/verify", "/api/policy",
                         "/api/privacy") or (path == "/api/identity" and api):
@@ -3697,6 +3731,12 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             if self.path.split("?")[0] == "/api/coriqo/proof":
                 self._link_proof()
+                return
+            if self.path.split("?")[0] == "/api/coriqo/link-host":
+                self._link_host_state()
+                return
+            if self.path.split("?")[0] == "/api/coriqo/link-hosts/decide":
+                self._console_link_host_decide()
                 return
             if self.path.split("?")[0] == "/api/publish":
                 self._publish_now()
@@ -3902,6 +3942,123 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             self._send(200, json.dumps({"secret": secret, "public_key": key.public_key_b64,
                                         "sig": sig}).encode())
 
+        def _link_host_gate(self, base_url: str, workspace: str | None) -> bool:
+            """May the extension link to ``base_url``? Allowed: True. Otherwise answers and returns False:
+            a host IT has not listed on a managed computer is refused naming the setting; on any other
+            computer it becomes a request waiting for a person here (202, state pending or denied)."""
+            from byoai.integrations import shield_link_hosts as LH
+            problem = link_host_problem(base_url, key_dir=cfg.key_dir)
+            if problem is None:
+                return True
+            if LH.managed() or LH.host_key(base_url) is None:
+                st = LH.state(cfg.key_dir, base_url)
+                self._send(403, json.dumps({"error": problem, **st}).encode())
+                return False
+            st, _new = LH.request(cfg.key_dir, base_url, workspace)
+            if st["state"] == "refused":
+                self._send(429, json.dumps(st).encode())
+                return False
+            if st["state"] == "pending":
+                LH.notify(cfg.key_dir)  # shows the oldest request not yet shown, when no dialog is open
+            self._send(202, json.dumps(st).encode())
+            return False
+
+        def _link_host_state(self) -> None:
+            """The paired extension asks where a waiting host stands (it retries the link once allowed).
+            A POST, so the browser always sends the extension's Origin."""
+            from byoai.integrations import shield_link_hosts as LH
+            payload = self._read_json(4096)
+            if payload is None:
+                return
+            if not self._paired_caller():
+                return
+            base = payload.get("base_url") if isinstance(payload, dict) else None
+            out = LH.state(cfg.key_dir, base if isinstance(base, str) else "")
+            # Whether this computer is already enrolled, so the extension (its storage emptied by a reload or a
+            # reinstall) shows it as connected instead of offering to connect it again. No secret: names only.
+            out["enrolled"] = self._enrolled_summary()
+            self._send(200, json.dumps(out).encode())
+
+        def _enrolled_summary(self) -> dict | None:
+            """Workspace and device id of this computer's Coriqo enrolment, or None when it is not enrolled.
+            An unreadable enrolment counts as enrolled (the same safe side the link refusal takes)."""
+            from byoai.recorder.enroll import EnrollmentError, load_enrollment_state
+            try:
+                e = load_enrollment_state(cfg.key_dir)
+            except EnrollmentError:
+                return {"workspace": None, "device_id": None}
+            if e is None:
+                return None
+            return {"workspace": e.tenant_slug, "device_id": e.device_id}
+
+        def _console_link_hosts(self) -> None:
+            from byoai.integrations import shield_link_hosts as LH
+            self._send(200, json.dumps({"managed": LH.managed(), "setting": LH.SETTING,
+                                        "pending": LH.pending(cfg.key_dir),
+                                        "allowed": LH.allowed_hosts(cfg.key_dir)}).encode())
+
+        def _console_secret_ok(self) -> bool:
+            """A console action sent from Shield's own page: the per-boot secret in the header and in the
+            HttpOnly SameSite=Strict cookie, Host 127.0.0.1:<port> or localhost:<port>, and Origin exactly
+            http://<Host> (never empty, never an extension).
+
+            Threat model. A process running as this user is out of scope: it can already write
+            ``coriqo_link_hosts.json`` directly, and it can forge Sec-Fetch-* to read the secret. The threats are
+            web pages and browser extensions. Browsers forbid their scripts to set Origin, Cookie and Sec-Fetch-*,
+            but an extension with declarativeNetRequest ``modifyHeaders`` can rewrite them, so these checks are
+            not enough on their own for Allow: :meth:`_console_link_host_decide` also needs a person to confirm
+            in the macOS dialog that names the host."""
+            import hmac as _hmac
+            import re as _re
+            from http.cookies import SimpleCookie
+
+            from byoai.integrations import shield_link_hosts as LH
+            want = LH.console_secret()
+            origin = (self.headers.get("Origin") or "").strip()
+            host = (self.headers.get("Host") or "").strip().lower()
+            got = self.headers.get("X-Shield-Console") or ""
+            jar = SimpleCookie()
+            try:
+                jar.load(self.headers.get("Cookie") or "")
+            except Exception:
+                jar = SimpleCookie()
+            cookie = jar["shield_console"].value if "shield_console" in jar else ""
+            host_ok = _re.fullmatch(r"(127\.0\.0\.1|localhost):\d{1,5}", host) is not None
+            if (not host_ok or origin != f"http://{host}" or origin.startswith(EXTENSION_SCHEMES)
+                    or not _hmac.compare_digest(got.encode(), want.encode())
+                    or not _hmac.compare_digest(cookie.encode(), want.encode())):
+                self._send(403, b'{"error":"This can only be done on Shield\'s own page on this computer."}')
+                return False
+            return True
+
+        def _console_link_host_decide(self) -> None:
+            from byoai.integrations import shield_link_hosts as LH
+            if not self._console_secret_ok():
+                return
+            payload = self._read_json(4096)
+            if payload is None:
+                return
+            if not isinstance(payload, dict):
+                self._send(400, b'{"error":"invalid json"}')
+                return
+            host, decision = payload.get("host"), payload.get("decision")
+            if LH.managed():
+                self._send(409, json.dumps({"error": f"Set by IT ({LH.SETTING})."}).encode())
+                return
+            if decision == "allow" and isinstance(host, str):
+                # Allow takes effect only when a person confirms the OS dialog naming the host.
+                verdict = LH.confirm_allow(cfg.key_dir, host)
+                if verdict != "allowed":
+                    code = 404 if verdict == "not_waiting" else 403 if verdict == "declined" else 409
+                    self._send(code, json.dumps({"error": LH.CONFIRM_MESSAGES[verdict].format(host=host)}).encode())
+                    return
+            elif decision == "remove" and isinstance(host, str):
+                LH.remove_allowed(cfg.key_dir, host)
+            elif decision != "deny" or not isinstance(host, str) or not LH.deny(cfg.key_dir, host, by="console"):
+                self._send(404, b'{"error":"That address is not waiting."}')
+                return
+            self._console_link_hosts()
+
         def _paired_caller(self) -> bool:
             """True for the paired extension presenting its current secret; otherwise
             answers 403 and returns False."""
@@ -4045,9 +4202,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             # Same trust gate as the link route: only for a Coriqo server this Mac was told to trust,
             # so a nonce from some other server never gets this Mac's key to sign it.
-            problem = link_host_problem(str(payload.get("base_url") or ""))
-            if problem:
-                self._send(403, json.dumps({"error": problem}).encode())
+            if not self._link_host_gate(str(payload.get("base_url") or ""), tenant):
                 return
             out = sign_link_proof(cfg, feed, publisher, nonce, tenant)
             if len(out) == 2:
@@ -4078,7 +4233,11 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             # The extension route always needs the list; the UI/script route keeps working
             # for any https Coriqo unless the Mac's owner set the list, which then binds it too.
-            if link or _os.environ.get("BYOAI_CORIQO_LINK_HOSTS", "").strip():
+            if link:
+                ws = payload.get("tenant_slug")
+                if not self._link_host_gate(str(payload.get("base_url") or ""), ws if isinstance(ws, str) else None):
+                    return
+            elif _os.environ.get("BYOAI_CORIQO_LINK_HOSTS", "").strip():
                 problem = link_host_problem(str(payload.get("base_url") or ""))
                 if problem:
                     self._send(403, json.dumps({"error": problem}).encode())
@@ -4100,7 +4259,8 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                     # Changing who this Mac reports to is not the extension's call: it goes
                     # through Shield's own page or `byoai-shield enrol --force`.
                     self._send(409, json.dumps({"error": "This Mac is already connected to Coriqo. "
-                                                "Change it from Shield's settings or with byoai-shield enrol --force."}).encode())
+                                                "Change it from Shield's settings or with byoai-shield enrol --force.",
+                                                "state": "enrolled", "enrolled": self._enrolled_summary()}).encode())
                     return
                 if "already enrolled" in msg or "HTTP 409" in msg:
                     hint = ("This Mac is already connected to Coriqo with its current key, "
@@ -4217,6 +4377,11 @@ def main() -> None:  # console-script entrypoint: byoai-shield
         # `byoai-shield enrol ...`: set this Mac up from a managed token, then exit.
         from byoai.integrations import shield_enrol
         raise SystemExit(shield_enrol.run_enrol(_sys.argv[2:]))
+
+    if len(_sys.argv) > 1 and _sys.argv[1] == "link-host":
+        # `byoai-shield link-host [allow|deny <host>]`: the Coriqo addresses waiting for this person.
+        from byoai.integrations import shield_link_hosts
+        raise SystemExit(shield_link_hosts.run_cli(_sys.argv[2:], default_paths(str(DATA_DIR / "captures.jsonl")).key_dir))
 
     if len(_sys.argv) > 1 and _sys.argv[1] == "approve-browser":
         # `byoai-shield approve-browser`: list the extensions waiting to pair.

@@ -372,6 +372,34 @@ export function enrolWithCoriqo(next: { base_url: string; token: string }) {
   return post('/coriqo/enrol', next, ShieldCoriqoStatus)
 }
 
+/** Coriqo addresses the browser extension asked to link this Mac to, waiting for a person here.
+ * `managed`: IT sets the list (`setting`), so nothing can be allowed on this page. */
+export const ShieldLinkHosts = z.object({
+  managed: z.boolean(),
+  setting: z.string(),
+  pending: z.array(z.object({ host: z.string(), workspace: z.string().nullish(), at: z.number(), expires_at: z.number() })),
+  allowed: z.array(z.string()),
+})
+export type ShieldLinkHosts = z.infer<typeof ShieldLinkHosts>
+
+export function fetchLinkHosts() {
+  return get('/coriqo/link-hosts', ShieldLinkHosts)
+}
+
+/** Allow, deny or remove an address. Needs the console secret Shield put in this page when a person
+ * opened it (and its cookie); the extension never has it. */
+export async function decideLinkHost(host: string, decision: 'allow' | 'deny' | 'remove') {
+  const secret = document.querySelector('meta[name="shield-console"]')?.getAttribute('content') ?? ''
+  const res = await fetch('/shield-api/coriqo/link-hosts/decide', {
+    method: 'POST', credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-Shield-Console': secret },
+    body: JSON.stringify({ host, decision }),
+  })
+  const json: unknown = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error((json as { error?: string }).error ?? `${res.status} from shield`)
+  return ShieldLinkHosts.parse(json)
+}
+
 /** Send the current seal now instead of waiting for the next scheduled send.
  * A failure is recorded in the status and retried on its own. */
 export function publishSeal() {

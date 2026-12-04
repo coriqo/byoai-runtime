@@ -434,13 +434,37 @@ Signing in is optional and separate from capture. When you press *Sign in
 with Coriqo*, the sign-in address carries the workspace this browser used last,
 or, if there is none, only a coarse region name (such as `uk`) guessed on this
 device from your language and time zone, so Coriqo can open the right
-workspace. Your language and time zone themselves are not sent. Choosing *Connect this
-computer* sends Coriqo your sign-in token, the workspace you chose, this
+workspace. Your language and time zone themselves are not sent. Connecting this
+computer (straight after sign-in when a paired Shield app answers and there is one
+workspace to choose; otherwise when you pick a workspace or press *Connect this
+computer*) sends Coriqo your sign-in token, the workspace you chose, this
 computer's Shield public key (the half that is not secret), a label such as
-`MacIntel`, and the extension version, so Coriqo can count devices. Once the
-computer is connected, the extension deletes the sign-in token and keeps only
-your email and workspace name for display; an expired OAuth sign-in is deleted too (a magic-link sign-in has no expiry the extension can read; it is removed on sign-out).
-Signing out removes the saved token from the extension; it does not remove this computer from
+`MacIntel`, and the extension version, so Coriqo can count devices.
+
+To keep you signed in, the extension stores in its own local storage (`coriqo_session`)
+the refresh token Coriqo issued at sign-in, the Coriqo address and client id it came
+from, your email, workspace names and the expiry time. Until this computer is connected
+it also keeps the short-lived access token; once connected it drops it, and a later
+step that needs one (connecting again) gets a fresh one from the refresh token and uses
+it without storing it. Shortly before the access token would run out, the extension's
+background worker sends the refresh token to that same Coriqo address's token endpoint
+(`/oauth/token`, nowhere else, never in an address bar or a log) and stores the new
+refresh token Coriqo returns; each refresh token works once.
+
+Who can read it: only the extension's own pages (popup, sign-in, activity page) and its
+background worker. The worker sets the extension's local storage to trusted contexts only
+(`chrome.storage.local.setAccessLevel`, `TRUSTED_CONTEXTS`) each time it starts, and the
+pages that write the sign-in do the same, so the scripts the extension runs inside AI
+sites (content scripts) cannot read local storage at all. They ask the worker instead,
+which answers each one with a fixed list of settings it needs (your capture choice,
+Shield's mode, paused apps, the account check rows, dismissed notices, the spotted-sites
+list, and only whether this computer is connected, not the link record) and never the
+sign-in or any token or key. The sites themselves never see the extension's storage. If Coriqo refuses (your workspace's sign-in lifetime is over,
+or the sign-in was ended in Coriqo) the extension deletes the session, keeps a note of
+when and why (`coriqo_session_ended`, no token) and says "Your Coriqo sign-in ended. Sign
+in again." If Coriqo cannot be reached, it keeps the session and tries again later.
+Your workspace's admin sets how long a sign-in may be renewed in Coriqo. Signing out
+removes the saved tokens from the extension; it does not remove this computer from
 your Coriqo workspace, which your Coriqo admin does.
 
 ## Daily counts from a browser connected on its own

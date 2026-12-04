@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { REPO } from './env.mjs'
+import { viaWorker } from './port.mjs'
 
 const EXT = path.join(REPO, 'src', 'byoai', 'browser_extension')
 const read = (f) => readFileSync(path.join(EXT, f), 'utf8')
@@ -108,7 +109,8 @@ function fakeChrome({ local = {}, managed = {}, replies = {} } = {}) {
     },
     tabs: { create: (o) => created.push(o) },
   }
-  const change = (changes, area = 'local') => { for (const f of listeners) f(changes, area) }
+  const change = (changes, area = 'local') => { for (const f of listeners) f(changes, area); if (area === 'local') chrome.__localChanged(changes) }
+  viaWorker(chrome)
   return { chrome, local, managed, created, removed, requested, change }
 }
 

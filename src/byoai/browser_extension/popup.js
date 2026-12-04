@@ -5,6 +5,7 @@
  * must never be able to hang on "Checking Shield".
  */
 const el = (id) => document.getElementById(id)
+globalThis.CoriqoLink?.closeStorageToContentScripts() // before anything here writes the sign-in (see coriqo-link.js)
 
 const { FALLBACK_ENDPOINT, baseOf, withTimeout, send } = globalThis.ShieldCommon
 const LEGACY_ENDPOINT = 'http://127.0.0.1:8300/api/browser' // an old default, not a choice
@@ -118,7 +119,7 @@ async function coriqoPolicy() {
 // Sign-in is optional and separate from capture; the popup only says where it stands and opens the page.
 async function renderCoriqo() {
   try {
-    const s = await chrome.storage.local.get(['coriqo_session', 'coriqo_link', 'coriqo_skipped'])
+    const s = await chrome.storage.local.get(['coriqo_session', 'coriqo_link', 'coriqo_skipped', 'coriqo_link_pending'])
     const L = globalThis.CoriqoLink
     const btn = el('connect-coriqo')
     const line = el('coriqo-line')
@@ -129,16 +130,24 @@ async function renderCoriqo() {
       btn.textContent = 'Connect'
       return
     }
-    if (L.sessionExpired(s.coriqo_session)) { // expired is signed out
-      await chrome.storage.local.remove('coriqo_session')
-      s.coriqo_session = null
-    }
+    // Renewed first when about to run out; a renewal Coriqo refused says so in one line.
+    const got = await L.extensionSession()
+    s.coriqo_session = got.session
+    // Storage emptied (a reload) while Shield here is enrolled: Shield's word rebuilds the link record.
+    s.coriqo_link = (await L.adoptShieldLink(chrome, { pairedOnly: true }).catch(() => null)) || s.coriqo_link
+    const ended = !got.session && (got.reason === 'ended' || (await chrome.storage.local.get(L.ENDED_KEY))[L.ENDED_KEY])
     if (s.coriqo_link && L.linkSummary(s.coriqo_link)) {
       line.textContent = L.linkSummary(s.coriqo_link)
+      btn.textContent = 'Manage'
+    } else if (s.coriqo_session && s.coriqo_link_pending) {
+      line.textContent = L.awaitingText(s.coriqo_link_pending.workspace)
       btn.textContent = 'Manage'
     } else if (s.coriqo_session) {
       line.textContent = `Signed in${s.coriqo_session.email ? ` as ${s.coriqo_session.email}` : ''}. This computer isn't linked yet.`
       btn.textContent = 'Link'
+    } else if (ended) {
+      line.textContent = L.SIGN_IN_ENDED_TEXT
+      btn.textContent = 'Sign in'
     } else if (s.coriqo_skipped) {
       line.textContent = 'Not signed in. Shield works fully without it.'
       btn.textContent = 'Sign in'
@@ -222,6 +231,7 @@ async function refresh() {
     return
   }
   const [probed, app] = await Promise.all([probe(), currentApp()])
+  if (probed?.state === 'paired') renderCoriqo() // just paired: Shield can now say whether it is enrolled
   if (probed.state === 'unreachable') {
     // No local Shield answered. Whether that matters depends on whether one was ever set up.
     // Read straight from storage, not through the worker, so a slow worker cannot make it look unset.

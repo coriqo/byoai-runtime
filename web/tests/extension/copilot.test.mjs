@@ -13,7 +13,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { JSDOM, VirtualConsole } from 'jsdom'
-import { fakeChannel, CONSENT_VERSION } from './port.mjs'
+import { fakeChannel, CONSENT_VERSION, viaWorker } from './port.mjs'
 import { REPO } from './env.mjs'
 
 const EXT = path.join(REPO, 'src', 'byoai', 'browser_extension')
@@ -64,10 +64,10 @@ function page({ host = 'copilot.cloud.microsoft', html, shadow = false, config =
   const ctx = vm.createContext({ window: win, document: doc, location: win.location, CustomEvent: win.CustomEvent,
     JSON, crypto, TextDecoder, TextEncoder, Uint8Array, ArrayBuffer, MessageChannel: function () { return fakeChannel() },
     setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout, Date,
-    chrome: { runtime: { lastError: undefined, getManifest: () => ({ version: 'test' }),
+    chrome: viaWorker({ runtime: { lastError: undefined, getManifest: () => ({ version: 'test' }),
       onMessage: { addListener: (f) => { onMessage = f } },
       sendMessage: (m, cb) => { if (m.type === 'agent.capture') w.rows.push(m.row); cb?.() } },
-    storage: { local: { get: (_k, cb) => cb({ consent, shield_policy: policy }) }, onChanged: { addListener() {} } } } })
+    storage: { local: { get: (_k, cb) => cb({ consent, shield_policy: policy }) }, onChanged: { addListener() {} } } }) })
   win.postMessage = () => {}
   for (const f of ['shield-sites.js', 'shield-core.js', 'consent.js', 'content-relay.js']) vm.runInContext(read(f), ctx)
   // The "site": listeners after the relay's, reading the box the way the app would.

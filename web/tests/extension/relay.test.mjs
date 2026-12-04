@@ -6,7 +6,7 @@
  * add a second row for a send the page capture already recorded.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { CONSENT_VERSION } from './port.mjs'
+import { CONSENT_VERSION, viaWorker } from './port.mjs'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -20,7 +20,7 @@ function relay() {
   const win = new EventTarget()
   const doc = new EventTarget()
   const rows = []
-  const chrome = {
+  const chrome = viaWorker({
     runtime: {
       lastError: undefined,
       sendMessage(msg, cb) { if (msg.type === 'agent.capture') rows.push(msg.row); cb?.() },
@@ -29,7 +29,7 @@ function relay() {
       local: { get: (_keys, cb) => cb({ consent: { version: CONSENT_VERSION }, shield_policy: null }) },
       onChanged: { addListener() {} },
     },
-  }
+  })
   const ctx = vm.createContext({
     window: win, document: doc, chrome, location: { host: 'chatgpt.com' },
     CustomEvent, setTimeout, clearTimeout, Date, JSON,

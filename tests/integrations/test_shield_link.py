@@ -125,7 +125,7 @@ def test_sign_in_links_the_first_computer_and_refuses_the_second(tmp_path, coriq
     assert load_enrollment_state(tmp_path / "b" / "keys") is None
 
     again = _run(coriqo.base, one)             # already linked: the extension cannot replace the identity
-    assert again["linked"] is False and "already connected" in again["linkError"]
+    assert again["linked"] is False and again["linkError"] == "enrolled"  # shown as connected, not an error
     assert len(coriqo.keys) == 1 and state == load_enrollment_state(tmp_path / "a" / "keys")
 
 
@@ -211,7 +211,7 @@ def test_link_refuses_when_the_enrolment_file_exists_but_cannot_be_read(tmp_path
     keys.mkdir(exist_ok=True)
     (keys / "enrollment.json").write_text("{not json")
     first = _run(coriqo.base, base)
-    assert first["linked"] is False and "already connected" in first["linkError"]
+    assert first["linked"] is False and first["linkError"] == "enrolled"
     assert (keys / "enrollment.json").read_text() == "{not json"   # untouched
 
 
@@ -415,12 +415,14 @@ console.log(JSON.stringify({ok:t.expires_at>=a+600000&&t.expires_at<=Date.now()+
     assert g == {"ok": True, "none": None, "past": True, "future": False, "noexp": False, "nul": False}, err
 
 
-def test_extension_pages_drop_the_token_after_link_and_honour_the_policy():
+def test_extension_pages_keep_a_renewable_sign_in_and_honour_the_policy():
     ext = Path(__file__).parents[2] / "src/byoai/browser_extension"
     login = (ext / "login.js").read_text()
     popup = (ext / "popup.js").read_text()
     assert "localhost:8000" not in login
-    assert "access_token: _drop" in login and "expires_at: t.expires_at" in login
+    # The sign-in stays (renewed with its refresh token, bound to the Coriqo it came from).
+    assert "access_token: _drop" not in login and "expires_at: t.expires_at" in login
+    assert "base, client_id: clientId" in login and "CoriqoLink.extensionSession(" in login
     assert "chrome.storage.managed" in login and "chrome.storage.managed" in popup
     assert "if (coriqoOff) return" in popup
     schema = json.loads((ext / "managed_schema.json").read_text())["properties"]

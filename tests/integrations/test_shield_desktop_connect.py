@@ -34,6 +34,7 @@ def coriqo(monkeypatch):
     s = StubCoriqo(limit=2)
     monkeypatch.setenv("BYOAI_CORIQO_URL", s.base)
     monkeypatch.delenv("BYOAI_CORIQO_LINK_HOSTS", raising=False)
+    monkeypatch.delenv("BYOAI_CORIQO_LINK_HOSTS_LOCKED", raising=False)
     yield s
     s.close()
 
@@ -133,6 +134,18 @@ def test_the_coriqo_address_is_shields_setting_and_honours_the_host_list(tmp_pat
     monkeypatch.setenv("BYOAI_CORIQO_URL", "http://evil.test")           # http only on this computer
     monkeypatch.delenv("BYOAI_CORIQO_LINK_HOSTS")
     assert _post(base, "/api/coriqo/connect", base)[0] == 400
+
+
+def test_a_locked_list_refuses_the_desktop_sign_in_too(tmp_path, coriqo, monkeypatch):
+    # The lock refuses every extension link; the desktop path must not be a way round it,
+    # and an address a person allowed on this computer does not count on a managed one.
+    from byoai.integrations import shield_link_hosts as LH
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    LH.allow(cfg.key_dir, LH.host_key(coriqo.base), by="test", env={})
+    monkeypatch.setenv("BYOAI_CORIQO_LINK_HOSTS_LOCKED", "1")
+    code, body = _post(base, "/api/coriqo/connect", base)
+    assert code == 400 and "BYOAI_CORIQO_LINK_HOSTS" in body["error"]
 
 
 def test_coriqo_base_rules():
