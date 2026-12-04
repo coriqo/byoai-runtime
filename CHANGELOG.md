@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Shield standalone installers for device management, no Python on the computer: `scripts/build_shield_standalone.py` freezes `byoai-shield` with PyInstaller and builds an unsigned `CoriqoShield-<version>-macos-<arm64|x64>.pkg` (pkgbuild) or `CoriqoShield-<version>-windows-x64-setup.exe` (Inno Setup, `/VERYSILENT`). They install for every user: the program, Shield at login (`/Library/LaunchAgents`, `HKLM\...\Run`), `byoai-shield enrol` at login from the managed preference or `HKLM\SOFTWARE\Policies\Coriqo\Shield`, and the browser helper for Chrome, Edge and Chromium. New workflow `shield-standalone.yml` builds them on macOS arm64, macOS x64 and Windows x64 and runs the built program as a native messaging host with an empty environment (`--smoke`). Steps for Jamf and Intune: CONFIGURATION.md, "Deploying Shield with an MDM". Code signing and notarization are not done yet.
+- `byoai-shield install-native-host --system [--uninstall]`: registers the browser helper for every user (machine-wide manifests on macOS and Linux, `HKLM` on Windows), pointing at the standalone program. Lists only the official extension ID.
+- The standalone `byoai-shield` acts as the native messaging host when Chrome starts it with an extension origin, and its login item runs the program itself instead of `python -m`. The ticket file lock works on Windows.
+
 ### Fixed
 - Shield macOS installer: reinstalling over a running Shield no longer fails with "launchctl could not load the login item: Bootstrap failed: 5: Input/output error". `--install-login-item` retries the load for up to 10 seconds while the old Shield stops.
 

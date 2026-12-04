@@ -28,7 +28,7 @@ install step (see "What exists today").
 | One server address for all devices, shown on the client's Enrol tab | Built in Coriqo, same release |
 | Extension reads `shield_port` and `managed_by` from managed storage (`managed_schema.json`); the port is then not changeable by the person | Built (this repo), ships in the next extension release |
 | Extension force-install by Chrome policy | Works with any extension id. The Chrome Web Store listing is not published, so there is no store id to put in the policy (see "Where the extension comes from") |
-| Shield install on many computers | Not built. Today it is `pip install` per computer and needs Python. A signed `.pkg` (macOS) and `.msi` (Windows) are missing |
+| Shield install on many computers | Built (this repo), unsigned: a standalone `.pkg` (macOS arm64, x64) and a silent `setup.exe` (Windows x64) that need no Python, start Shield and run `enrol` at each login, and register the browser helper. Code signing and notarization are missing (CONFIGURATION.md, "Deploying Shield with an MDM") |
 | Creating many clients at once, and exporting their keys as a CSV | Not built. Each client is created in the console and its key is created one client at a time |
 | Licence metering of enrolled devices | Partly built in Coriqo: a billing sync sets the quantity for the clients an MSP owns. The full device meter in the billing spec is not built. Enrolment is never blocked by the licence |
 | Trusting Shield's capture proxy (CA certificate, proxy settings) by profile | Not built. The browser-extension route below needs neither |
@@ -103,12 +103,11 @@ rm -f "$DIR/enrol.json"       # nothing left on disk once enrolled
 exit $STATUS
 ```
 
-Shield install before that, per user, until a signed `.pkg` exists:
-
-```sh
-sudo -u "$USER_NAME" -H python3 -m venv /Users/"$USER_NAME"/.byoai/venv
-sudo -u "$USER_NAME" -H /Users/"$USER_NAME"/.byoai/venv/bin/pip install --pre "byoai-runtime[shield]"
-```
+With the standalone `.pkg` (CONFIGURATION.md, "Deploying Shield with an MDM") this
+script is not needed: push the package and the managed preference below, and
+Shield enrols each user at login. The program is then
+`/Library/Application Support/Coriqo Shield/byoai-shield/byoai-shield`; use that
+path in place of `~/.byoai/venv/bin/byoai-shield` above to enrol at once.
 
 Instead of a file you can set a managed preference: a Jamf configuration
 profile with a custom-settings payload, preference domain `com.coriqo.shield`,
@@ -142,10 +141,10 @@ exit $status
 Writing to `HKLM` needs administrator rights and reading the user's profile
 needs the user's, so in practice the script is split in two Intune steps: one
 as SYSTEM that writes the registry values, one as the user that runs `enrol`;
-remove `EnrolToken` after the second. Shield install until a signed `.msi`
-exists: `py -m venv "$env:LOCALAPPDATA\Coriqo\venv"` then
-`...\Scripts\pip install --pre "byoai-runtime[shield]"`. Requires Python 3 on
-the computer.
+remove `EnrolToken` after the second. With the standalone installer
+(`CoriqoShield-<version>-windows-x64-setup.exe /VERYSILENT`, an Intune Win32 app) no
+Python is needed and the second step is not: it runs `enrol` at each logon. The
+program is `C:\Program Files\Coriqo Shield\byoai-shield.exe`.
 
 ### File or preference on Linux and other tools
 

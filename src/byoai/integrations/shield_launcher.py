@@ -15,7 +15,26 @@ INSTALL_HINT = (
 )
 
 
+def is_native_host_call(argv: list[str]) -> bool:
+    """Chrome starts a native messaging host with the caller's origin as an argument.
+    The standalone build is one program, so this is how it knows to act as the host."""
+    return any(a.startswith("chrome-extension://") for a in argv[1:])
+
+
 def main() -> None:
+    if is_native_host_call(sys.argv):
+        from byoai.integrations.shield_native import main as host
+        host()
+        return
+    if sys.stdout is None or sys.stderr is None:
+        # The Windows standalone build has no console (so starting at logon opens no
+        # window): send what a command such as `enrol` prints to Shield's log instead.
+        from pathlib import Path
+        log_dir = Path.home() / ".byoai" / "shield"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log = open(log_dir / "shield.log", "a", buffering=1)  # noqa: SIM115
+        sys.stdout = sys.stdout or log
+        sys.stderr = sys.stderr or log
     try:
         from byoai.integrations.shield import main as run
     except ModuleNotFoundError as exc:

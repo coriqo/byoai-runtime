@@ -1,0 +1,182 @@
+"""Build Coriqo Shield as a standalone program and an installer an MDM can push silently.
+
+    pip install -e ".[shield]" "pyinstaller>=6.10"
+    python scripts/build_shield_standalone.py            # program + installer for this OS
+    python scripts/build_shield_standalone.py --smoke    # also run the program's self-test
+
+The target computer needs no Python: PyInstaller bundles the interpreter, Shield
+and its dependencies into one folder (``dist/standalone/byoai-shield/``).
+
+macOS (on a Mac with pkgbuild): ``dist/CoriqoShield-<version>-macos-<arch>.pkg``. It puts
+the program in /Library/Application Support/Coriqo Shield, two LaunchAgents in
+/Library/LaunchAgents (Shield, and ``enrol`` from the managed preference), and its
+postinstall registers the browser helper for every user (packaging/macos-standalone).
+
+Windows (needs Inno Setup 6, ``iscc`` on PATH): ``dist/CoriqoShield-<version>-windows-x64-setup.exe``,
+silent with ``/VERYSILENT`` (packaging/windows/shield.iss).
+
+Nothing is signed or notarized. That is a follow-up (see CONFIGURATION.md, "Deploying
+Shield with an MDM"); this script never reads signing keys.
+
+The console's assets (src/byoai/console_static) must be built first
+(``npm ci --prefix web && npm run build --prefix web``), or Shield's page reports them missing.
+"""
+from __future__ import annotations
+
+import json
+import os
+import platform
+import plistlib
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+PKG = REPO / "packaging"
+INSTALL_DIR = "Library/Application Support/Coriqo Shield"
+EXE_PATH = f"/{INSTALL_DIR}/byoai-shield/byoai-shield"
+PKG_ID = "com.coriqo.shield.standalone"
+NAME = "byoai-shield"
+
+
+def version() -> str:
+    ns: dict = {}
+    exec((REPO / "src" / "byoai" / "_version.py").read_text(), ns)
+    return ns["__version__"]
+
+
+def launch_agents(exe: str = EXE_PATH) -> dict[str, dict]:
+    """The two machine-wide LaunchAgents: launchd runs each for every user at login."""
+    return {
+        "com.coriqo.shield": {
+            "Label": "com.coriqo.shield",
+            "ProgramArguments": [exe],
+            "RunAtLoad": True,
+            "KeepAlive": {"SuccessfulExit": False},
+            "ThrottleInterval": 30,
+            "ProcessType": "Background",
+            "Nice": 5,
+            "LowPriorityIO": True,
+            "LimitLoadToSessionType": "Aqua",
+        },
+        # Reads the token from /Library/Managed Preferences/com.coriqo.shield.plist; does
+        # nothing once this user is enrolled, and only reports when no token is set.
+        "com.coriqo.shield.enrol": {
+            "Label": "com.coriqo.shield.enrol",
+            "ProgramArguments": [exe, "enrol", "--jitter-seconds", "120"],
+            "RunAtLoad": True,
+            "ProcessType": "Background",
+            "LimitLoadToSessionType": "Aqua",
+        },
+    }
+
+
+def freeze(out: Path) -> Path:
+    """PyInstaller one-folder build (faster to start than one-file, which unpacks each run,
+    and the native host is started on every pairing). Returns the program's path."""
+    if not (REPO / "src" / "byoai" / "console_static" / "index.html").exists():
+        raise SystemExit("Build the console first: npm ci --prefix web && npm run build --prefix web")
+    work = out.parent / "pyinstaller-work"
+    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir",
+            "--name", NAME, "--distpath", str(out), "--workpath", str(work),
+            "--specpath", str(work),
+            # Shield imports its modules lazily (subcommands, the server); take them all.
+            "--collect-submodules", "byoai.integrations",
+            "--collect-submodules", "byoai.recorder",
+            "--collect-data", "byoai",
+            str(PKG / "standalone" / "entry.py")]
+    if sys.platform == "win32":
+        args.insert(-1, "--noconsole")  # no window at logon; output goes to shield.log
+    subprocess.run(args, check=True)
+    return out / NAME / (NAME + (".exe" if sys.platform == "win32" else ""))
+
+
+def smoke(exe: Path) -> None:
+    """Run the frozen program as Chrome would start the native host, with no Python on
+    PATH and an empty environment, and check it answers with a ticket."""
+    ext = "chrome-extension://jbbongpiablbbmfflcaafjbeejeododc/"
+    msg = json.dumps({"type": "pair_ticket"}).encode()
+    with tempfile.TemporaryDirectory() as home:
+        env = {"HOME": home, "USERPROFILE": home}
+        if sys.platform == "win32":
+            env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", r"C:\Windows")
+        else:
+            env["PATH"] = "/usr/bin:/bin"
+        got = subprocess.run([str(exe), ext], input=struct.pack("<I", len(msg)) + msg,
+                             capture_output=True, env=env, timeout=120)
+    if got.returncode != 0 or len(got.stdout) < 4:
+        raise SystemExit(f"native host smoke test failed: rc={got.returncode} {got.stderr[-2000:]!r}")
+    (n,) = struct.unpack("<I", got.stdout[:4])
+    reply = json.loads(got.stdout[4:4 + n])
+    if len(reply.get("ticket", "")) != 64:
+        raise SystemExit(f"native host smoke test failed: {reply}")
+    print("native host smoke test: ok (ticket issued, no Python on PATH)")
+
+
+def build_pkg(app_dir: Path, out_dir: Path, ver: str) -> Path:
+    if not shutil.which("pkgbuild"):
+        raise SystemExit("pkgbuild not found (build the .pkg on a Mac).")
+    arch = "arm64" if platform.machine() == "arm64" else "x64"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "root"
+        dest = root / INSTALL_DIR
+        dest.mkdir(parents=True)
+        shutil.copytree(app_dir, dest / NAME, symlinks=True)
+        shutil.copyfile(PKG / "macos-standalone" / "uninstall.sh", dest / "uninstall.sh")
+        (dest / "uninstall.sh").chmod(0o755)
+        agents = root / "Library" / "LaunchAgents"
+        agents.mkdir(parents=True)
+        for label, plist in launch_agents().items():
+            (agents / f"{label}.plist").write_bytes(plistlib.dumps(plist))
+        scripts = Path(tmp) / "scripts"
+        scripts.mkdir()
+        shutil.copyfile(PKG / "macos-standalone" / "postinstall", scripts / "postinstall")
+        (scripts / "postinstall").chmod(0o755)
+        subprocess.run(["xattr", "-cr", str(root), str(scripts)], check=False, capture_output=True)
+        # pkgbuild treats the bundled Python.framework as a relocatable bundle: an installer
+        # that finds one with the same ID elsewhere would put it there instead. Pin it.
+        comp = Path(tmp) / "components.plist"
+        subprocess.run(["pkgbuild", "--analyze", "--root", str(root), str(comp)], check=True)
+        bundles = plistlib.loads(comp.read_bytes())
+        for b in bundles:
+            b["BundleIsRelocatable"] = False
+        comp.write_bytes(plistlib.dumps(bundles))
+        pkg = out_dir / f"CoriqoShield-{ver}-macos-{arch}.pkg"
+        subprocess.run(["pkgbuild", "--root", str(root), "--scripts", str(scripts),
+                        "--component-plist", str(comp),
+                        "--identifier", PKG_ID, "--version", ver,
+                        "--install-location", "/", str(pkg)], check=True,
+                       env={**os.environ, "COPYFILE_DISABLE": "1"})
+    return pkg
+
+
+def build_windows(app_dir: Path, out_dir: Path, ver: str) -> Path:
+    iscc = shutil.which("iscc") or r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+    if not Path(iscc).exists() and not shutil.which("iscc"):
+        raise SystemExit("Inno Setup 6 (iscc) not found.")
+    subprocess.run([iscc, f"/DAppVersion={ver}", f"/DSourceDir={app_dir}",
+                    f"/DOutputDir={out_dir}", str(PKG / "windows" / "shield.iss")], check=True)
+    return out_dir / f"CoriqoShield-{ver}-windows-x64-setup.exe"
+
+
+def main(argv: list[str]) -> int:
+    out_dir = REPO / "dist"
+    out_dir.mkdir(exist_ok=True)
+    exe = freeze(out_dir / "standalone")
+    if "--smoke" in argv:
+        smoke(exe)
+    ver = version()
+    if sys.platform == "darwin":
+        print(f"Built {build_pkg(exe.parent, out_dir, ver)} (unsigned)")
+    elif sys.platform == "win32":
+        print(f"Built {build_windows(exe.parent, out_dir, ver)} (unsigned)")
+    else:
+        print(f"Built {exe.parent} (no installer for {sys.platform})")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -93,15 +93,24 @@ class file_lock:
         self.path = Path(path)
 
     def __enter__(self):
-        import fcntl
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        if sys.platform == "win32":  # no fcntl; lock the first byte (LK_LOCK retries for ~10 s)
+            import msvcrt
+            msvcrt.locking(self.fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
         return self
 
     def __exit__(self, *exc):
-        import fcntl
-        fcntl.flock(self.fd, fcntl.LOCK_UN)
+        if sys.platform == "win32":
+            import msvcrt
+            os.lseek(self.fd, 0, os.SEEK_SET)
+            msvcrt.locking(self.fd, msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
         os.close(self.fd)
 
 
@@ -223,12 +232,14 @@ def _browser_dirs(home: Path, platform: str) -> list[Path]:
 
 
 def install(home: Path | None = None, platform: str | None = None, python: str | None = None,
-            data_dir: Path | None = None, env: Mapping[str, str] | None = None) -> list[Path]:
+            data_dir: Path | None = None, env: Mapping[str, str] | None = None,
+            frozen: bool | None = None) -> list[Path]:
     """Write the launcher and a host manifest for every Chromium browser whose profile
     folder exists. Returns the manifests written."""
     home = Path.home() if home is None else home
     platform = sys.platform if platform is None else platform
     python = sys.executable if python is None else python
+    frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
     data_dir = (home / ".byoai" / "shield") if data_dir is None else data_dir
     if platform not in ("darwin",) and not platform.startswith("linux"):
         raise SystemExit("install-native-host supports macOS and Linux for now.")
@@ -238,8 +249,11 @@ def install(home: Path | None = None, platform: str | None = None, python: str |
     # Chrome starts the host with its own environment, not Shield's: the IDs it may serve are
     # written into the launcher, the same list the manifest's allowed_origins carries.
     ids = ",".join(allowed_extension_ids(env))
+    # The standalone build is one program that acts as the host when Chrome passes an origin.
+    target = (shlex.quote(python) if frozen else
+              f"{shlex.quote(python)} -m byoai.integrations.shield_native")
     _write_if_changed(launcher, f"#!/bin/sh\nBYOAI_SHIELD_EXTENSION_IDS={shlex.quote(ids)} "
-                                f'exec {shlex.quote(python)} -m byoai.integrations.shield_native "$@"\n')
+                                f'exec {target} "$@"\n')
     launcher.chmod(0o755)
     manifest = {
         "name": HOST_NAME,
@@ -277,12 +291,105 @@ def uninstall(home: Path | None = None, platform: str | None = None,
     return removed
 
 
+# --- machine-wide registration (the standalone installers, run as root / admin) ---------------
+
+#: Where each browser reads machine-wide host manifests (macOS, Linux). Only the official
+#: extension IDs go in a machine-wide manifest: Chrome starts the host with its own
+#: environment, so an admin's BYOAI_SHIELD_EXTENSION_IDS would not reach it.
+SYSTEM_DIRS = {
+    "darwin": ["/Library/Google/Chrome/NativeMessagingHosts",
+               "/Library/Microsoft/Edge/NativeMessagingHosts",
+               "/Library/Application Support/Chromium/NativeMessagingHosts"],
+    "linux": ["/etc/opt/chrome/native-messaging-hosts",
+              "/etc/opt/edge/native-messaging-hosts",
+              "/etc/chromium/native-messaging-hosts"],
+}
+#: Windows: HKLM keys whose default value is the manifest's path.
+WINDOWS_KEYS = [rf"SOFTWARE\Google\Chrome\NativeMessagingHosts\{HOST_NAME}",
+                rf"SOFTWARE\Microsoft\Edge\NativeMessagingHosts\{HOST_NAME}",
+                rf"SOFTWARE\Chromium\NativeMessagingHosts\{HOST_NAME}"]
+
+
+def host_manifest(exe: str) -> dict:
+    return {
+        "name": HOST_NAME,
+        "description": "Coriqo Shield: proves the official extension to the local Shield",
+        "path": exe,
+        "type": "stdio",
+        "allowed_origins": [f"chrome-extension://{i}/" for i in allowed_extension_ids({})],
+    }
+
+
+def _winreg_set(key: str, value: str | None) -> None:
+    if sys.platform != "win32":
+        raise OSError("the registry exists only on Windows")
+    import winreg
+    if value is None:
+        try:
+            winreg.DeleteKey(winreg.HKEY_LOCAL_MACHINE, key)
+        except FileNotFoundError:
+            pass
+        return
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, key) as k:
+        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, value)
+
+
+def install_system(exe: str | None = None, platform: str | None = None, root: Path = Path("/"),
+                   remove: bool = False, reg_set=None) -> list[str]:
+    """Register (or remove) the host for every user of this computer, pointing straight at
+    the standalone program ``exe``. Returns what was written or removed."""
+    exe = sys.executable if exe is None else exe
+    platform = sys.platform if platform is None else platform
+    text = json.dumps(host_manifest(exe), indent=2) + "\n"
+    done: list[str] = []
+    if platform == "win32":
+        reg_set = reg_set or _winreg_set
+        manifest = Path(exe).with_name(f"{HOST_NAME}.json")
+        if remove:
+            manifest.unlink(missing_ok=True)
+        else:
+            _write_if_changed(manifest, text)
+        for key in WINDOWS_KEYS:
+            reg_set(key, None if remove else str(manifest))
+            done.append("HKLM\\" + key)
+        return done
+    dirs = SYSTEM_DIRS.get("linux" if platform.startswith("linux") else platform)
+    if dirs is None:
+        raise SystemExit(f"install-native-host --system does not support {platform}.")
+    for d in dirs:
+        p = root / d.lstrip("/") / f"{HOST_NAME}.json"
+        if remove:
+            if p.exists():
+                p.unlink()
+                done.append(str(p))
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        _write_if_changed(p, text)
+        p.chmod(0o644)
+        done.append(str(p))
+    return done
+
+
 def run_install(argv: Iterable[str], out=None) -> int:
     """CLI: ``byoai-shield install-native-host [--uninstall]``."""
     out = out or sys.stdout
     argv = list(argv)
+    if "--system" in argv:
+        rest = [a for a in argv if a != "--system"]
+        if rest not in ([], ["--uninstall"]):
+            print("usage: byoai-shield install-native-host --system [--uninstall]", file=out)
+            return 2
+        if not rest and not getattr(sys, "frozen", False):
+            # A machine-wide manifest points straight at the program Chrome starts; from a
+            # pip install that would be the Python interpreter, which is not a host.
+            print("--system is for the standalone build (the installers run it). "
+                  "From a pip install, run `byoai-shield install-native-host` as each user.", file=out)
+            return 2
+        for p in install_system(remove=bool(rest)):
+            print(("Removed: " if rest else "Registered: ") + p, file=out)
+        return 0
     if argv and argv[0] not in ("--uninstall",):
-        print("usage: byoai-shield install-native-host [--uninstall]", file=out)
+        print("usage: byoai-shield install-native-host [--system] [--uninstall]", file=out)
         return 2
     if argv:
         gone = uninstall()

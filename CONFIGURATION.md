@@ -371,6 +371,73 @@ Other flags: `--force` (enrol again), `--no-managed`, `--jitter-seconds N`
 arrive together). A busy server (HTTP 429/502/503/504) is retried up to three
 times with backoff. Step-by-step for Jamf and Intune: `docs/msp-zero-touch.md`.
 
+### Deploying Shield with an MDM (standalone installers, no Python)
+
+The standalone build is Shield frozen with PyInstaller: one folder holding its own
+Python, Shield and `cryptography`. The computer needs no Python, pip or network
+access to install it, and nobody has to click anything.
+
+Build it with `python scripts/build_shield_standalone.py` (needs `pip install -e
+".[shield]" "pyinstaller>=6.10"` and the built console, `npm run build --prefix web`).
+CI builds all three on every pull request that touches Shield
+(`.github/workflows/shield-standalone.yml`, artifacts on the run's page):
+
+| File | For | What it installs |
+|---|---|---|
+| `CoriqoShield-<version>-macos-arm64.pkg` | Apple silicon Macs | see "macOS" below |
+| `CoriqoShield-<version>-macos-x64.pkg` | Intel Macs | the same |
+| `CoriqoShield-<version>-windows-x64-setup.exe` | Windows 10/11 x64 | see "Windows" below |
+
+`--smoke` also starts the built program the way Chrome starts a native messaging
+host, with an empty environment and no Python on `PATH`, and checks it issues a
+pairing ticket. CI runs it on every build.
+
+**macOS (Jamf, Intune, Kandji).** Upload the `.pkg` as a package and push it.
+It needs no user interaction and installs:
+
+- the program: `/Library/Application Support/Coriqo Shield/byoai-shield/byoai-shield`;
+- `/Library/LaunchAgents/com.coriqo.shield.plist`: starts Shield for every user at login;
+- `/Library/LaunchAgents/com.coriqo.shield.enrol.plist`: runs `byoai-shield enrol --jitter-seconds 120` at each login. It reads the managed preference below, does nothing once that user is enrolled, and exits with a message when no token is set;
+- the browser helper for every user (`byoai-shield install-native-host --system`): `com.coriqo.shield.json` in `/Library/Google/Chrome/NativeMessagingHosts`, `/Library/Microsoft/Edge/NativeMessagingHosts` and `/Library/Application Support/Chromium/NativeMessagingHosts`.
+
+If someone is signed in while it installs, Shield and the enrolment start for them
+at once; otherwise at their next login. An earlier per-user install (the Python one)
+is stopped and its login item removed; its record stays. To enrol, push a
+configuration profile with a custom settings payload, preference domain
+`com.coriqo.shield`, keys `EnrolToken` and `ServerUrl`. Remove it:
+`sudo sh "/Library/Application Support/Coriqo Shield/uninstall.sh"` (each user's
+`~/.byoai/shield` record is kept).
+
+**Windows (Intune Win32 app, SCCM).** Wrap the `setup.exe` with the Win32 Content
+Prep Tool. Install command:
+`CoriqoShield-<version>-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
+Uninstall command:
+`"C:\Program Files\Coriqo Shield\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
+Detection rule: file `C:\Program Files\Coriqo Shield\byoai-shield.exe` exists.
+Install behaviour: System. It installs the program in `C:\Program Files\Coriqo Shield`,
+registers the browser helper for Chrome, Edge and Chromium under
+`HKLM\SOFTWARE\<browser>\NativeMessagingHosts\com.coriqo.shield`, and adds two
+`HKLM\...\CurrentVersion\Run` entries: `Coriqo Shield` (Shield, for every user at
+logon) and `Coriqo Shield enrol` (`byoai-shield.exe enrol --jitter-seconds 120`).
+Set the token with the registry values `EnrolToken` and `ServerUrl` under
+`HKLM\SOFTWARE\Policies\Coriqo\Shield` (an Intune PowerShell script run as System, or
+a custom configuration profile). The Windows program has no console window, so
+anything it prints goes to `%USERPROFILE%\.byoai\shield\shield.log`.
+
+A machine-wide helper registration lists only the official extension ID. With your
+own extension build (`BYOAI_SHIELD_EXTENSION_IDS`), run `byoai-shield
+install-native-host` as each user instead; Shield also does that each time it starts.
+
+**Not done yet.** Nothing is code-signed or notarized. macOS Gatekeeper blocks the
+`.pkg` on a double-click (an MDM install is not blocked by that prompt, but some MDMs
+require a signed package: a Jamf policy installs an unsigned one, Intune on macOS
+needs it signed, so Intune for Macs waits on signing). Windows SmartScreen warns on a double-click. Signing needs an
+Apple Developer ID Installer and Application certificate plus notarization, and an
+Authenticode certificate for Windows; these are a follow-up and this repo holds no
+signing keys. There is no Linux package, and no `.msi`. The extension itself still
+comes from Chrome policy (`docs/msp-zero-touch.md`); its Chrome Web Store listing is
+not published yet.
+
 ### Shield base catalogs and `load_app_catalog`
 
 Three packaged base lists ship with the runtime: `shield_catalog_models.json` (model API

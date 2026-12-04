@@ -1,0 +1,47 @@
+#!/bin/sh
+# Coriqo Shield standalone package: postinstall (runs as root, no prompts).
+#
+# The package has already placed:
+#   /Library/Application Support/Coriqo Shield/byoai-shield/   the program (no Python needed)
+#   /Library/LaunchAgents/com.coriqo.shield.plist              runs Shield for every user at login
+#   /Library/LaunchAgents/com.coriqo.shield.enrol.plist        enrols each user from MDM config at login
+# This script registers the browser helper for every user and starts Shield for whoever is
+# signed in now, so nobody has to log out. With no one signed in (a fresh MDM push) it stops
+# there; launchd starts Shield at the next login.
+set -u
+
+EXE="/Library/Application Support/Coriqo Shield/byoai-shield/byoai-shield"
+AGENTS="com.coriqo.shield com.coriqo.shield.enrol"
+
+chown -R root:wheel "/Library/Application Support/Coriqo Shield"
+for a in $AGENTS; do
+  chown root:wheel "/Library/LaunchAgents/$a.plist"
+  chmod 644 "/Library/LaunchAgents/$a.plist"
+done
+
+"$EXE" install-native-host --system || echo "Coriqo Shield: browser helper not registered"
+
+USER_NAME=$(stat -f %Su /dev/console)
+if [ -z "$USER_NAME" ] || [ "$USER_NAME" = "root" ] || [ "$USER_NAME" = "loginwindow" ]; then
+  echo "Coriqo Shield: no one is signed in; Shield starts at the next login."
+  exit 0
+fi
+USER_ID=$(id -u "$USER_NAME")
+USER_HOME=$(dscl . -read "/Users/$USER_NAME" NFSHomeDirectory | awk '{print $2}')
+
+# An earlier per-user install (the Python one) used the same launchd label. Stop it and
+# remove its login item, so the machine-wide one takes over. Its record is kept.
+launchctl bootout "gui/$USER_ID/com.coriqo.shield" 2>/dev/null || true
+rm -f "$USER_HOME/Library/LaunchAgents/com.coriqo.shield.plist"
+
+for a in $AGENTS; do
+  launchctl bootout "gui/$USER_ID/$a" 2>/dev/null || true
+  i=0
+  # bootout returns before the old job stops; retry the load for a few seconds.
+  until launchctl bootstrap "gui/$USER_ID" "/Library/LaunchAgents/$a.plist" 2>/dev/null; do
+    i=$((i + 1))
+    if [ $i -ge 20 ]; then echo "Coriqo Shield: could not start $a now; it starts at next login."; break; fi
+    sleep 0.5
+  done
+done
+exit 0
