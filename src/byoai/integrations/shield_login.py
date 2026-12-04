@@ -16,6 +16,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 LABEL = "com.coriqo.shield"          # launchd
@@ -154,7 +155,13 @@ def _macos(install: bool, ledger: str, port: int) -> int:
     ledger_path = _prepare(ledger)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(plistlib.dumps(build_plist(ledger_path, port)))
-    result = _run("launchctl", "bootstrap", domain, str(path))
+    # bootout returns before the old job has stopped; bootstrapping then fails with
+    # "5: Input/output error". Retry for a few seconds while it finishes.
+    for _ in range(20):
+        result = _run("launchctl", "bootstrap", domain, str(path))
+        if result.returncode == 0:
+            break
+        time.sleep(0.5)
     if result.returncode != 0:
         print(f"launchctl could not load the login item: {result.stderr.strip()}",
               file=sys.stderr)

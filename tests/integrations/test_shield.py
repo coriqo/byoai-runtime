@@ -602,6 +602,27 @@ def test_login_item_plist_is_low_priority_and_backs_off(tmp_path):
     assert plist["LowPriorityIO"] is True and plist["Nice"] > 0
 
 
+def test_login_item_retries_bootstrap_while_old_job_stops(tmp_path, monkeypatch):
+    """launchctl bootout returns before the old job stops; the first bootstrap then fails
+    with "5: Input/output error". Reinstalling over a running Shield must still work."""
+    import subprocess
+
+    from byoai.integrations import shield_login as SL
+    calls = []
+
+    def fake_run(*args):
+        calls.append(args[1])
+        failing = args[1] == "bootstrap" and calls.count("bootstrap") < 3
+        return subprocess.CompletedProcess(args, 5 if failing else 0, "",
+                                           "Bootstrap failed: 5: Input/output error" if failing else "")
+    monkeypatch.setattr(SL, "_run", fake_run)
+    monkeypatch.setattr(SL, "plist_path", lambda: tmp_path / "com.coriqo.shield.plist")
+    monkeypatch.setattr(SL, "_prepare", lambda ledger: tmp_path / "captures.jsonl")
+    monkeypatch.setattr(SL.time, "sleep", lambda s: None)
+    assert SL._macos(True, str(tmp_path / "captures.jsonl"), 17831) == 0
+    assert calls.count("bootstrap") == 3
+
+
 # ------------------------------------------------------------ hardening
 
 
