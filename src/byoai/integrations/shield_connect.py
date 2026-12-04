@@ -33,6 +33,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode, urlsplit
 
@@ -50,14 +51,62 @@ class ConnectError(Exception):
     """A step failed; the message is shown to the person as it is."""
 
 
-def coriqo_base(env: dict | None = None) -> str:
-    """Shield's Coriqo address: https, or http on this computer (development)."""
-    raw = ((os.environ if env is None else env).get("BYOAI_CORIQO_URL") or DEFAULT_BASE).strip().rstrip("/")
+def settings_path(data_dir) -> Path:
+    """Where the person's Coriqo address is kept (next to Shield's keys, survives reinstalls)."""
+    return Path(data_dir) / "coriqo.json"
+
+
+def saved_address(data_dir) -> str | None:
+    import json
+    try:
+        v = json.loads(settings_path(data_dir).read_text()).get("coriqo_url")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return v if isinstance(v, str) and v.strip() else None
+
+
+def save_address(data_dir, url: str | None) -> str:
+    """Keep the person's Coriqo address (checked first), or forget it (None/empty: the default).
+    Returns the address now in use."""
+    import json
+    path = settings_path(data_dir)
+    if not url or not url.strip():
+        path.unlink(missing_ok=True)
+        return DEFAULT_BASE
+    clean = check_address(url)
+    Path(data_dir).mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+    tmp.write_text(json.dumps({"coriqo_url": clean}))
+    os.replace(tmp, path)
+    return clean
+
+
+def address_source(env: dict | None = None, data_dir=None) -> str:
+    """Where the address in use comes from: "environment" (set by IT; not changeable from
+    the page), "setting" (the person's), or "default"."""
+    if ((os.environ if env is None else env).get("BYOAI_CORIQO_URL") or "").strip():
+        return "environment"
+    return "setting" if data_dir is not None and saved_address(data_dir) else "default"
+
+
+def coriqo_base(env: dict | None = None, data_dir=None) -> str:
+    """Shield's Coriqo address: BYOAI_CORIQO_URL (IT's setting) wins, then the person's
+    saved address, then https://app.coriqo.io."""
+    raw = ((os.environ if env is None else env).get("BYOAI_CORIQO_URL") or "").strip()
+    if not raw and data_dir is not None:
+        raw = saved_address(data_dir) or ""
+    return check_address(raw or DEFAULT_BASE)
+
+
+def check_address(raw: str) -> str:
+    """An https address, or http on this computer (development); just the origin."""
+    raw = raw.strip().rstrip("/")
     u = urlsplit(raw)
     local = u.hostname in ("localhost", "127.0.0.1", "::1")
     if u.scheme not in ("https", "http") or (u.scheme == "http" and not local) or not u.hostname \
             or u.username or u.password or u.path not in ("", "/") or u.query or u.fragment:
-        raise ConnectError("BYOAI_CORIQO_URL must be an https address (or http on this computer).")
+        raise ConnectError("The Coriqo address must start with https:// (or http://localhost for testing), "
+                           "with nothing after the host name.")
     return f"{u.scheme}://{u.netloc}"
 
 

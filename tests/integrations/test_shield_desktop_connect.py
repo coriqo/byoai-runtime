@@ -82,7 +82,7 @@ def test_sign_in_connects_this_computer_after_a_workspace_choice(tmp_path, coriq
     assert _get(base + usa)[0] == 400
     # connected: the page says so, and starting again is refused
     code, headers, page = _get(base + "/coriqo/connect")
-    assert code == 200 and "already connected" in page and "Location" not in headers
+    assert code == 200 and "connected to <b>Coriqo Msp, United States</b>" in page and "Location" not in headers
     assert _post(base, "/api/coriqo/connect", base)[0] == 409
 
 
@@ -183,3 +183,105 @@ def test_no_allowed_workspace_says_so_before_anything_is_signed(tmp_path, coriqo
     code, _, page = _get(f"{base}/coriqo/callback?code=goodcode&state={q['state']}")
     assert code == 400 and "BYOAI_CORIQO_LINK_WORKSPACES" in page
     assert not any(c.startswith("/v1/enroll") for c in coriqo.calls)
+
+
+# --- the address setting and Disconnect, on the same page -------------------------------------
+
+def test_the_person_can_set_the_coriqo_address_and_it_is_used(tmp_path, coriqo, monkeypatch):
+    monkeypatch.delenv("BYOAI_CORIQO_URL")              # nothing from IT
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    page = _get(base + "/coriqo/connect")[2]
+    assert "app.coriqo.io" in page and "Change" in page   # the default, changeable
+    req = urllib.request.Request(base + "/api/coriqo/address", method="POST",
+                                 data=json.dumps({"url": coriqo.base + "/"}).encode(),
+                                 headers={"Content-Type": "application/json", "Origin": base})
+    assert json.loads(urllib.request.urlopen(req, timeout=10).read())["url"] == coriqo.base
+    assert sc.saved_address(cfg.key_dir.parent) == coriqo.base
+    loc, _ = _start(base)                               # the sign-in now goes there
+    assert f"{loc.scheme}://{loc.netloc}" == coriqo.base
+    for bad in ("http://evil.test", "javascript:alert(1)", "https://a.test/x"):
+        req = urllib.request.Request(base + "/api/coriqo/address", method="POST",
+                                     data=json.dumps({"url": bad}).encode(),
+                                     headers={"Content-Type": "application/json", "Origin": base})
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=10)
+        assert e.value.code == 400, bad
+    # another site can't change it
+    assert _post(base, "/api/coriqo/address", "https://evil.test")[0] == 403
+    # empty: back to the default
+    req = urllib.request.Request(base + "/api/coriqo/address", method="POST", data=b'{"url": ""}',
+                                 headers={"Content-Type": "application/json", "Origin": base})
+    assert json.loads(urllib.request.urlopen(req, timeout=10).read())["url"] == sc.DEFAULT_BASE
+
+
+def test_its_settings_win_and_lock_the_address(tmp_path, coriqo):
+    base = _serve(make_cfg(tmp_path))                   # the fixture set BYOAI_CORIQO_URL (IT's setting)
+    page = _get(base + "/coriqo/connect")[2]
+    assert "Change" not in page
+    assert _post(base, "/api/coriqo/address", base)[0] == 403
+
+
+def _connect(base):
+    _, q = _start(base)
+    page = _get(f"{base}/coriqo/callback?code=goodcode&state={q['state']}")[2]
+    usa = next(link for link in re.findall(r'href="(/coriqo/connect/choose\\?[^"]+)"', page) if "usa" in link)
+    assert "Connected" in _get(base + usa.replace("&amp;", "&"))[2]
+
+
+def test_disconnect_then_connect_again(tmp_path, coriqo, monkeypatch):
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    _connect(base)
+    page = _get(base + "/coriqo/connect")[2]
+    assert "Coriqo Msp, United States" in page and "Disconnect from Coriqo" in page
+    assert _post(base, "/api/coriqo/disconnect", "https://evil.test")[0] == 403   # not from another site
+    code, body = _post(base, "/api/coriqo/disconnect", base)
+    assert code == 200 and body["disconnected"] == "coriqo_msp_usa"
+    assert load_enrollment_state(cfg.key_dir) is None
+    assert list(cfg.key_dir.glob("enrollment.json.disconnected-*"))        # kept, renamed
+    assert _post(base, "/api/coriqo/disconnect", base)[0] == 409          # nothing left to disconnect
+    assert "Sign in to Coriqo" in _get(base + "/coriqo/connect")[2]
+
+
+def test_no_disconnect_when_it_manages_the_connection(tmp_path, coriqo, monkeypatch):
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    monkeypatch.setenv("BYOAI_CORIQO_LINK_WORKSPACES", "coriqo_msp_usa")
+    _, q = _start(base)
+    assert "Connected" in _get(f"{base}/coriqo/callback?code=goodcode&state={q['state']}")[2]
+    page = _get(base + "/coriqo/connect")[2]
+    assert "managed by" in page and "Disconnect from Coriqo" not in page
+    code, body = _post(base, "/api/coriqo/disconnect", base)
+    assert code == 403 and "managed" in body["error"]
+    assert load_enrollment_state(cfg.key_dir) is not None
+
+
+def test_a_damaged_enrolment_can_still_be_disconnected(tmp_path, coriqo):
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    cfg.key_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.key_dir / "enrollment.json").write_text("{not json")
+    code, body = _post(base, "/api/coriqo/disconnect", base)
+    assert code == 200 and body["disconnected"] == ""
+    assert not (cfg.key_dir / "enrollment.json").exists()
+
+
+def test_a_saved_address_must_be_on_the_allowed_hosts(tmp_path, coriqo, monkeypatch):
+    monkeypatch.delenv("BYOAI_CORIQO_URL")
+    monkeypatch.setenv("BYOAI_CORIQO_LINK_HOSTS", "app.coriqo.io")
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    req = urllib.request.Request(base + "/api/coriqo/address", method="POST",
+                                 data=json.dumps({"url": "https://other.test"}).encode(),
+                                 headers={"Content-Type": "application/json", "Origin": base})
+    with pytest.raises(urllib.error.HTTPError) as e:
+        urllib.request.urlopen(req, timeout=10)
+    assert e.value.code == 400 and sc.saved_address(cfg.key_dir.parent) is None
+
+
+def test_windows_registry_enrolment_counts_as_managed(tmp_path, monkeypatch):
+    import byoai.integrations.shield as sh
+    from byoai.integrations import shield_enrol
+    monkeypatch.setattr(shield_enrol, "_read_registry", lambda: {"EnrolToken": "x"})
+    assert sh.coriqo_managed_reason(make_cfg(tmp_path)) == "your organisation's device management"

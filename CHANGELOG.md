@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Shield's Coriqo page (`/coriqo/connect`, the menu bar app's *Connect to Coriqo* / *Coriqo connection*): change the Coriqo address there (kept in `~/.byoai/shield/coriqo.json`; `BYOAI_CORIQO_URL` still wins and locks it), and *Disconnect from Coriqo* once connected (`POST /api/coriqo/disconnect`; the enrolment file is renamed, the record kept). Neither is offered when IT manages the connection (managed policy, MDM enrolment, or `BYOAI_CORIQO_LINK_WORKSPACES`).
+
+### Added
 - Shield connects to Coriqo by signing in, without the extension: `GET /coriqo/connect` shows a *Sign in to Coriqo* button (it starts with a JSON `POST /api/coriqo/connect` from Shield's own page only) and runs Coriqo's OAuth sign-in (PKCE, `devices:link`, loopback redirect `/coriqo/callback`), offers a workspace choice, then proves the device key and enrols. The menu bar app's *Connect to Coriqo* opens it. New setting `BYOAI_CORIQO_URL` (default `https://app.coriqo.io`). Needs Coriqo to list the loopback redirect on the Shield client.
 
 ### Added
