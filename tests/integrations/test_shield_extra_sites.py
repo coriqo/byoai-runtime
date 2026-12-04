@@ -242,4 +242,5 @@ def test_skip_is_ignored_while_a_sign_in_is_under_way_and_any_sign_in_clears_it(
     for handler in ("onOAuth", "onConnect"):  # the email-link sign-in (onSend/onConsume) is gone
         # wrapped directly, or through a no-argument arrow that calls it
         assert re.search(rf"working\(({handler}|\(\) => {handler}\(\))\)", js), handler
-    assert "remove(SKIP_KEY" in js[js.index("function setSession"):js.index("function clearSession")]
+    # setSession clears the skip marker (with the signed-out marker) when any sign-in lands.
+    assert re.search(r"remove\(\[SKIP_KEY\b", js[js.index("function setSession"):js.index("function clearSession")])
