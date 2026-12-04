@@ -27,12 +27,13 @@ if [ -z "$USER_NAME" ] || [ "$USER_NAME" = "root" ] || [ "$USER_NAME" = "loginwi
   exit 0
 fi
 USER_ID=$(id -u "$USER_NAME")
-USER_HOME=$(dscl . -read "/Users/$USER_NAME" NFSHomeDirectory | awk '{print $2}')
 
 # An earlier per-user install (the Python one) used the same launchd label. Stop it and
 # remove its login item, so the machine-wide one takes over. Its record is kept.
+# The removal runs as that user, never as root: the user controls every folder in their
+# home, so a link there could point root at /Library and delete the file just installed.
 launchctl bootout "gui/$USER_ID/com.coriqo.shield" 2>/dev/null || true
-rm -f "$USER_HOME/Library/LaunchAgents/com.coriqo.shield.plist"
+sudo -H -u "$USER_NAME" /bin/sh -c 'rm -f "$HOME/Library/LaunchAgents/com.coriqo.shield.plist"' 2>/dev/null || true
 
 for a in $AGENTS; do
   launchctl bootout "gui/$USER_ID/$a" 2>/dev/null || true
