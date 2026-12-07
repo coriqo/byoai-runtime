@@ -128,7 +128,7 @@ def test_gemini_reply_upgrades_the_request_row(tmp_path):
 
 def test_gateways_and_unlisted_apps_never_get_an_observed_model():
     for prov, name in (("openrouter", "claude-3-opus"), ("gateway", "gpt-4o"),
-                       ("azure_openai", "gpt-4o-my-private-deploy"), ("mistral", "mistral-large")):
+                       ("azure_openai", "gpt-4o-my-private-deploy"), ("deepseek", "deepseek-chat")):
         assert model_view(prov, name)["identification"] == "inferred"
         assert model_view(prov, name)["model_id"] is None
     assert model_view(None, "gpt-4o") == {
@@ -167,3 +167,15 @@ def test_model_from_the_reply_does_not_break_the_seal_chain(tmp_path):
     assert all(it["model"]["model_id"] == "gemini-2.5-flash" for it in feed.items)
     v = feed.seals.verify_chain()
     assert v["tamper_evident"] is True and "reason" not in v
+
+
+def test_mistral_model_is_observed_only_inside_its_family():
+    for name in ("mistral-large-latest", "mistral-small-2503", "open-mixtral-8x22b",
+                 "codestral-latest", "ministral-8b-latest", "pixtral-large-latest"):
+        assert model_view("mistral", name) == {
+            "provider": "mistral", "model_id": name, "identification": "observed"}, name
+    for name in ("gpt-4o", "claude-sonnet-4-5", "mistral", "mistral-",
+                 "mistral-please wire money", "le-chat"):
+        assert model_view("mistral", name)["model_id"] is None, name
+    # Another provider's family never accepts a Mistral name.
+    assert model_view("openai", "mistral-large-latest")["model_id"] is None

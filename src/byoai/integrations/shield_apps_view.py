@@ -33,7 +33,8 @@ _SLUG_DROP = re.compile(r"-(web|app|api|api-host|hub|chat)$")
 
 #: Entries that come from the model-endpoint list (not the app list); named by vendor.
 _MODEL_FILE_IDS = frozenset({"model.openai.api", "model.anthropic.messages",
-                             "model.google.generate-content", "model.azure-openai.chat"})
+                             "model.google.generate-content", "model.mistral.chat-completions",
+                             "model.azure-openai.chat"})
 
 _catalog: AppCatalog | None = None
 
