@@ -491,7 +491,8 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
     // No desktop app, and none expected: the in-page checks are the product here.
     set('ok', 'on', 'Protecting this browser', week7.checked ? 'Checks run on the page, before anything is sent.' : week())
     primary.hidden = true
-    el('desktop-line').hidden = false
+    // Only pitch the desktop app on a quiet popup, not under the stats.
+    el('desktop-line').hidden = !el('stats').hidden
   } else if (state === 'away') {
     // A Shield was set up here and has stopped answering: say so, calmly.
     set('wait', 'off', "Your Shield desktop app isn't answering",
@@ -546,10 +547,7 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
   } else if (app.discovered) {
     tab.textContent = globalThis.SHIELD_DISCOVERY.popupLine(app.discovered, app.discoveredReported)
   } else if (app.host) {
-    tab.textContent = `Shield doesn't watch this site (${app.host}).`
-  }
-  if (state === 'protecting' && !app.name && !app.enabledExtra) {
-    tab.append((app.host ? ' ' : '') + 'Shield covers ChatGPT and Claude, where personal details are replaced before a message leaves the page, and Gemini and Copilot, where it checks the message box when you send (best effort).')
+    tab.textContent = "Shield isn't active on this site."
   }
   if (!app.name && !app.enabledExtra && state !== 'off') {
     // The fastest way to see Shield work: open a chat it covers.
@@ -561,7 +559,8 @@ function render({ state, endpoint, verify, apps, mode, shorter, counts, log }, a
   if (app.outdated && app.outdated.length) {
     tab.append(` Shield may be out of date for ${app.outdated.join(' and ')}: chat traffic it does not recognise was seen.`)
   }
-  if (app.notedToday > 0) {
+  // The stats row already counts messages; don't repeat it in prose.
+  if (app.notedToday > 0 && el('stats').hidden) {
     tab.append(` ${app.notedToday} ${app.notedToday === 1 ? 'message' : 'messages'} noted today across all apps.`)
   }
 }
