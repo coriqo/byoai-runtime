@@ -107,6 +107,38 @@
       "expires_at": "2027-05-27T00:00:00Z"
     },
     {
+      "id": "model.mistral.chat-completions",
+      "type": "model_endpoint",
+      "match": {
+        "hosts": [
+          "api.mistral.ai"
+        ],
+        "paths": [
+          "/v1/chat/completions"
+        ],
+        "body_fields": [
+          "model"
+        ]
+      },
+      "vendor": "Mistral AI",
+      "technology": "Mistral chat completions API",
+      "confidence": "probable",
+      "evidence_required": [
+        "host_match",
+        "path_match"
+      ],
+      "false_positive_notes": "Only api.mistral.ai matches. Gateways that proxy Mistral models on other hosts are reported as unknown. A body without a model field leaves the model unknown. The chat app at chat.mistral.ai is a separate entry.",
+      "source": {
+        "name": "Mistral AI quickstart: first API request",
+        "url": "https://docs.mistral.ai/getting-started/quickstarts/developer/first-api-request",
+        "licence": "LicenseRef-Vendor-Public-Info"
+      },
+      "first_seen": "2026-11-27T00:00:00Z",
+      "last_verified": "2026-12-07T00:00:00Z",
+      "version": 2,
+      "expires_at": "2027-05-27T00:00:00Z"
+    },
+    {
       "id": "model.azure-openai.chat",
       "type": "model_endpoint",
       "match": {

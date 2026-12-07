@@ -49,7 +49,6 @@ SEED_IDS = frozenset(
         "app.openai.chatgpt-web", "app.anthropic.claude-web", "app.google.gemini-web",
         "app.microsoft.copilot-web", "app.perplexity.web", "app.perplexity.api-host",
         "app.mistral.le-chat-web", "app.deepseek.chat-web", "app.huggingface.hub",
-        "model.mistral.chat-completions",
         "model.deepseek.chat-completions", "model.huggingface.router-chat-completions",
         "app.google.ai-studio-web", "app.google.vertex-ai-api-host", "app.openrouter.api-host",
         "app.together.api-host", "app.xai.api-host",

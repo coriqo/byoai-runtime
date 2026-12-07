@@ -39,12 +39,13 @@ _MODEL_FIELDS: dict[str, tuple[tuple[str, str], ...]] = {
     "openai": (("model", "request_field"),),
     "anthropic": (("model", "request_field"),),
     "google": (("modelVersion", "response_field"), ("model", "request_field")),
+    "mistral": (("model", "request_field"),),
     # The deployments form has no model field: the deployment name in the path is
     # never read as a model.
     "azure_openai": (("model", "request_field"),),
 }
 _PROVIDERS = {"openai": "openai", "anthropic": "anthropic", "google": "google",
-              "azure openai": "azure_openai"}
+              "mistral ai": "mistral", "azure openai": "azure_openai"}
 
 
 #: Row ``deployment`` (how the model is reached) when it is not the vendor's own API.
@@ -350,7 +351,7 @@ _TAG_PROVIDER = {"gemini_api": "google", "azure_openai": "azure_openai"}
 def model_host_entry(host: Any = None, tag: Any = None) -> AppEntry | None:
     """Catalog entry for a model-API host (or collector tag) from ``shield_catalog_models.json``.
 
-    Lets the Applications view name OpenAI, Anthropic, Gemini API and Azure OpenAI hosts,
+    Lets the Applications view name OpenAI, Anthropic, Gemini API, Mistral and Azure OpenAI hosts,
     which live in the model list and not in the app list. Host matching is the model
     catalog's own (exact, or one label under a wildcard). Reports ``probable`` at most and
     carries no model: the host says who, never which model. Never raises.
@@ -527,6 +528,10 @@ _FAMILY: dict[str, re.Pattern[str]] = {
         rf"claude-([0-9]|opus|sonnet|haiku|instant){_T}{{0,40}}", re.I),
     "google": re.compile(
         rf"(models/)?(gemini-([0-9]|pro|ultra|flash|nano)|gemma-?[0-9]){_T}{{0,40}}", re.I),
+    # mistral-large-latest, open-mixtral-8x22b, codestral-2501, ministral-8b-latest ...
+    "mistral": re.compile(
+        rf"(open-)?(mistral|mixtral|codestral|pixtral|ministral|magistral|devstral|voxtral)"
+        rf"-{_T}{{1,40}}", re.I),
 }
 _PROVIDER_RE = re.compile(r"[a-z0-9_]{1,40}")
 

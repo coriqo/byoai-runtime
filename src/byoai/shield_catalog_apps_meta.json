@@ -2,7 +2,7 @@
   "schema_version": 1,
   "format": "coriqo.shield.catalog-meta",
   "file_version": 3,
-  "catalog_sha256": "13ddd5f04ce198d1c5839974f5beb28dd9290d4edd695cffe2cd7c22bdedbb6f",
+  "catalog_sha256": "7c41a54d3b24ccaded1097462546b62911ec737980e5c749b6448737a6e360f5",
   "entries": {
     "app.008agent-ai": {"category": "chatbot", "nature": "ai-enabled", "tier": "candidate", "origin": "tio"},
     "app.0ptikube-dev": {"category": "productivity_agents", "nature": "ai-enabled", "tier": "candidate", "origin": "tio"},
@@ -1154,7 +1154,6 @@
     "app.zawa-ai": {"category": "design", "nature": "ai-enabled", "tier": "candidate", "origin": "autotune"},
     "app.ziprecruiter-com": {"category": "hr_recruiting", "nature": "ai-enabled", "tier": "candidate", "origin": "autotune"},
     "model.deepseek.chat-completions": {"category": "model_hub", "nature": "ai-native", "tier": "listed", "origin": "seed"},
-    "model.huggingface.router-chat-completions": {"category": "model_hub", "nature": "ai-native", "tier": "listed", "origin": "seed"},
-    "model.mistral.chat-completions": {"category": "model_hub", "nature": "ai-native", "tier": "listed", "origin": "seed"}
+    "model.huggingface.router-chat-completions": {"category": "model_hub", "nature": "ai-native", "tier": "listed", "origin": "seed"}
   }
 }

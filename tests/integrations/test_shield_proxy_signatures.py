@@ -123,8 +123,8 @@ def test_private_azure_and_gateways_report_unknown(path):
 
 
 def test_openai_compatible_host_is_unknown_provider_but_tools_still_seen(proxy):
-    body = {"model": "mistral-large-latest", "messages": [{"role": "user", "content": "hi"}]}
-    flow = _Flow("api.mistral.ai", "/v1/chat/completions", json.dumps(body))
+    body = {"model": "deepseek-chat", "messages": [{"role": "user", "content": "hi"}]}
+    flow = _Flow("api.deepseek.com", "/v1/chat/completions", json.dumps(body))
     proxy.request(flow)
     flow.response = _Resp(json.dumps({"choices": [{"message": {"tool_calls": [
         {"id": "c1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}]}}]}))
@@ -292,3 +292,14 @@ def test_tool_flood_is_marked_truncated():
     tools = _tools(*(_use(f"t{i}") for i in range(40)))
     assert len(tools) == 32 and tools[:31] == [f"t{i}" for i in range(31)]
     assert tools[-1] == "tools_truncated"
+
+
+def test_mistral_api_names_provider_and_model(proxy):
+    # Third live pass: Mistral sends reached Coriqo with no provider or model.
+    body = {"model": "mistral-large-latest", "messages": [{"role": "user", "content": "hi"}]}
+    flow = _Flow("api.mistral.ai", "/v1/chat/completions", json.dumps(body))
+    proxy.request(flow)
+    flow.response = _Resp(json.dumps({"choices": [{"message": {"content": "ok"}}]}))
+    proxy.response(flow)
+    req, _ = _rows(proxy)
+    assert req["provider"] == "mistral" and req["model"] == "mistral-large-latest"

@@ -287,6 +287,7 @@ def test_path_glob_semantics(pattern, path, ok):
 def test_entry_expiring_after_load_stops_matching():
     doc = _models_doc()
     for s in doc["signatures"]:
+        s["last_verified"] = "2026-11-27T00:00:00Z"  # expiry must come after it
         s["expires_at"] = "2026-11-28T00:00:00Z"
     cat = load_catalog_text(json.dumps(doc), now="2026-11-27T12:00:00Z")
     assert cat.match("api.openai.com", "/v1/chat/completions", now="2026-11-27T13:00:00Z").rule_id
