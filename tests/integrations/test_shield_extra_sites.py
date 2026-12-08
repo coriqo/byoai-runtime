@@ -191,9 +191,15 @@ def test_sign_in_is_offered_but_never_started_by_the_extension_itself():
     assert rest.count("chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') })") == 1
     assert re.findall(r"getURL\([^)]*\)", rest) == ["getURL('')", "getURL('welcome.html')"]
     calls = [m.start() for m in re.finditer(r"handleJoinMessage\(", rest)]
-    assert len(calls) == 2  # its definition and the one listener call
+    assert len(calls) == 3  # its definition, the external listener, and Firefox's relay branch
     listener = rest.index("chrome.runtime.onMessageExternal.addListener(")
     assert listener < calls[1] < rest.index("\n})", listener)
+    # Firefox has no external messages: join-relay.js forwards the page's message as 'cs.join'. That
+    # branch takes it only from our own script in a tab's top frame, with the browser-reported origin.
+    branch = rest.index("if (msg?.type === 'cs.join') {")
+    gate = rest.index("if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0)", branch)
+    assert branch < gate < calls[2] < rest.index("\n  }\n", branch)
+    assert "handleJoinMessage(msg.msg, { origin })" in rest[branch:calls[2] + 40]
     # Inside it: the admin policy and the message verdict are real, live checks before the tab.
     assert join.count("login") == 1 and join.count("chrome.tabs.create") == 1
     # Each step is its own statement at the function's top level (two-space indent, whole line),
