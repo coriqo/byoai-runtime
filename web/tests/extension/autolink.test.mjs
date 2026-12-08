@@ -89,11 +89,13 @@ const linkedTo = (page, text) => page.waitForFunction((t) => document.getElement
   { timeout: 30_000, polling: 100 }, text)
 
 describe.skipIf(SKIP)('linking right after sign-in (real browser)', () => {
-  it('one workspace: linked with no Connect press', { timeout: 120_000 }, async () => {
+  it('one workspace: linked with no Connect press, then the tab closes itself', { timeout: 120_000 }, async () => {
     const { page, enrols, say } = await setup({ userinfo: ONE })
     await linkedTo(page, 'This computer is connected to Coriqo MSP, United States.')
       .catch(async (e) => { throw new Error(`${e.message}; the page said: "${await say()}"`) })
     expect(enrols()).toBe(1)
+    expect(await page.$eval('#closing', (n) => n.hidden)).toBe(false)
+    await new Promise((resolve, reject) => { page.once('close', resolve); setTimeout(() => reject(new Error('the tab did not close')), 15_000) })
   })
 
   it('several workspaces and no preference: asks, then links the one picked', { timeout: 120_000 }, async () => {
@@ -157,6 +159,7 @@ describe.skipIf(SKIP)('linking right after sign-in (real browser)', () => {
     const { page, worker, seen, say, shieldLinks } = await setup({ userinfo: ONE, enrolled: 'coriqo_msp_usa' })
     await linkedTo(page, 'This computer is connected to Coriqo MSP, United States.')
       .catch(async (e) => { throw new Error(`${e.message}; the page said: "${await say()}"`) })
+    await page.click('#stay-open') // connected after sign-in: the tab would close itself; keep it to look
     await new Promise((r) => setTimeout(r, 1500)) // room for any auto-link that should not happen
     expect(await page.$eval('#connect-card', (n) => n.hidden)).toBe(true)
     expect(await page.$eval('#linked-card', (n) => n.hidden)).toBe(false)

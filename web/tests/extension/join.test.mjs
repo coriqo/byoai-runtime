@@ -124,11 +124,12 @@ function mkRun({ pend, oauth, session, confirm = true, picked, after, policy = t
   const { store, chrome } = mkStore(pend ? { coriqo_pending_join: pend } : {})
   const calls = { oauth: 0, connect: 0 }
   globalThis.CoriqoLink = L
-  const fn = new Function('chrome', 'PENDING_JOIN_KEY', 'onOAuth', 'getSession', 'onConnect', 'confirmAutoConnect', 'document', 'getPolicy',
+  const fn = new Function('chrome', 'PENDING_JOIN_KEY', 'onOAuth', 'getSession', 'onConnect', 'confirmAutoConnect', 'document', 'getPolicy', 'closeSoonIfLinked',
     extract('login.js', 'runAfterJoin') + '; return runAfterJoin')(chrome, 'coriqo_pending_join',
     async () => { calls.oauth++; return oauth }, async () => session, async (t) => { calls.connect++; calls.tenant = t },
     async () => { after?.(); return confirm },
-    { querySelector: () => (picked === undefined ? null : { value: typeof picked === 'function' ? picked() : picked }) }, async () => ({ enabled: policy }))
+    { querySelector: () => (picked === undefined ? null : { value: typeof picked === 'function' ? picked() : picked }) }, async () => ({ enabled: policy }),
+    () => { calls.closeSoon = (calls.closeSoon || 0) + 1 })
   return { fn, calls, store }
 }
 const goodSession = (over = {}) => ({ via: 'oauth', at: Date.now() + 5, tenant_slug: 'acme_usa', tenants: ['acme_usa'], ...over })
@@ -349,8 +350,12 @@ describe('review fixes: a failed sign-in keeps the join, a used one cannot run t
   })
   it('the connected view can link again, and shows the device count the popup shows', () => {
     expect(read('login.html')).toMatch(/id="connect-again"/)
-    expect(read('login.js')).toMatch(/el\('connect-again'\)\.addEventListener\('click', \(\) => \{\n\s+el\('linked-card'\)\.hidden = true\n\s+el\('connect-card'\)\.hidden = false/)
+    expect(read('login.js')).toMatch(/el\('connect-again'\)\.addEventListener\('click', \(\) => \{\n\s+cancelClose\(\)\n\s+el\('linked-card'\)\.hidden = true\n\s+el\('connect-card'\)\.hidden = false/)
     expect(L.linkDevice({ device_index: 2, device_limit: 5 })).toBe('Device 2 of 5.')
+    // Connected after a sign-in here: the tab closes on its own, unless "Keep it open" is pressed.
+    expect(read('login.html')).toMatch(/id="stay-open"/)
+    expect(read('login.js')).toMatch(/await autoLink\(t\.tenant_slug, list\)\n\s+closeSoonIfLinked\(\)/)
+    expect(read('login.js')).toMatch(/chrome\.tabs\.remove\(tab\.id\)/)
     expect(L.linkDevice({ device_index: 2 })).toBe('Device 2.')
     expect(L.linkDevice({})).toBe('')
     expect(L.linkSummary({ tenant: 'acme_usa', device_index: 1, device_limit: 1 })).toBe('Connected to Coriqo: Acme, United States. Device 1 of 1.')
