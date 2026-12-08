@@ -1447,7 +1447,7 @@ function linkComputer(msg) {
     chrome, fetch: fetch.bind(globalThis), crypto, platform: navigator.platform,
     policyEnabled: async () => {
       let raw = {}
-      try { raw = (await chrome.storage.managed?.get(['coriqo_link', 'coriqo_api_base'])) || {} } catch { /* none */ }
+      try { raw = (await chrome.storage.managed?.get(null)) || {} } catch { /* none */ }
       return globalThis.CoriqoLink.linkPolicy(raw).enabled
     },
     checkServer: async () => {

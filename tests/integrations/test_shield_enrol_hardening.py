@@ -125,8 +125,14 @@ def test_an_unwritable_key_dir_is_not_reported_as_a_pin_refusal():
 
 
 def test_login_page_explains_a_refused_saved_address():
-    src = (__import__("pathlib").Path(__file__).parents[2] / "src/byoai/browser_extension/login.js").read_text()
-    assert src.count("bad_base' ? BAD_BASE_TEXT") + src.count("=== 'bad_base' ? BAD_BASE_TEXT") >= 4
+    ext = __import__("pathlib").Path(__file__).parents[2] / "src/byoai/browser_extension"
+    page = (ext / "login.js").read_text()
+    job = (ext / "link-job.js").read_text()  # the link itself runs in the service worker
+    # Joining and connecting on the page, and the link job (the address it is given, and a refusal mid-link).
+    assert "err?.message === 'bad_base' ? BAD_BASE_TEXT" in page
+    assert "try { base = await getApiBase() } catch { return fail(BAD_BASE_TEXT) }" in page
+    assert "try { base = L.checkBase(opts.base) } catch { return fail(BAD_BASE_TEXT) }" in job
+    assert "m === 'bad_base' ? BAD_BASE_TEXT" in job
 
 
 def test_workspace_pin_ignores_case(tmp_path, coriqo, monkeypatch):  # noqa: F811
