@@ -343,8 +343,9 @@ describe('review fixes: a failed sign-in keeps the join, a used one cannot run t
   })
   it('names the host Shield refused, from the failed link request', () => {
     const src = read('login.js')
-    expect(src).toMatch(/sentBase = base\n\s+const enrolled = await L\.linkLocalShield/)
-    expect(src).toMatch(/showHostHelp\(sentBase\)/)
+    expect(read('link-job.js')).toMatch(/sentBase = base\n\s+const enrolled = await L\.linkLocalShield/)
+    expect(read('link-job.js')).toMatch(/code: 'host_not_allowed', sentBase/)
+    expect(src).toMatch(/showHostHelp\(r\.sentBase\)/)
     expect(src).not.toMatch(/showHostHelp[^\n]*getApiBase/)
     expect(read('login.html')).toMatch(/<summary>For IT<\/summary>/)
   })

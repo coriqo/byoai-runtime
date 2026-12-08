@@ -7,7 +7,8 @@ import path from 'node:path'
 import { REPO, pythonPath } from './env.mjs'
 import { createHash, createPublicKey, verify as edVerify } from 'node:crypto'
 
-export function stubCoriqo(seen, clients, { userinfo = { sub: 'u1', email: 'a@b.test', tenants: ['coriqo_msp_usa', 'coriqo_msp_uk'] }, deviceLimit = 1 } = {}) {
+// `grantDelayMs`: the enrolment grant (POST /v1/enroll/self) answers only after this long, as a slow Coriqo would.
+export function stubCoriqo(seen, clients, { userinfo = { sub: 'u1', email: 'a@b.test', tenants: ['coriqo_msp_usa', 'coriqo_msp_uk'] }, deviceLimit = 1, grantDelayMs = 0 } = {}) {
   const refreshes = { n: 0, live: new Set(), used: [] }
   const challenges = new Map()
   const keys = []
@@ -18,7 +19,7 @@ export function stubCoriqo(seen, clients, { userinfo = { sub: 'u1', email: 'a@b.
     const url = new URL(req.url, 'http://x')
     let raw = ''
     req.on('data', (c) => (raw += c))
-    req.on('end', () => {
+    req.on('end', () => setTimeout(() => {
       seen.push(`${req.method} ${url.pathname}`)
       const json = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
       if (req.method === 'GET' && url.pathname === '/oauth/authorize') {
@@ -85,7 +86,7 @@ export function stubCoriqo(seen, clients, { userinfo = { sub: 'u1', email: 'a@b.
         return json(200, { device_id: 'dev_1', tenant_slug: 'coriqo_msp_usa' })
       }
       json(404, {})
-    })
+    }, req.method === 'POST' && url.pathname === '/v1/enroll/self' ? grantDelayMs : 0))
   })
   return Object.assign(server, { proofs, refreshes })
 }

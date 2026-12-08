@@ -186,6 +186,7 @@ describe('dashboard.html: Unknown AI tools spotted', () => {
     const f = fakeChrome({ local, managed, replies: { 'agent.checkServer': { state: 'unreachable' } } })
     globalThis.chrome = f.chrome
     run('coriqo-link.js')
+    run('link-job.js')
     run('shield-stats.js')
     run('dashboard.js')
     await settle()

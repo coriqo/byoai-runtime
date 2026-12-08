@@ -119,7 +119,7 @@ async function coriqoPolicy() {
 // Sign-in is optional and separate from capture; the popup only says where it stands and opens the page.
 async function renderCoriqo() {
   try {
-    const s = await chrome.storage.local.get(['coriqo_session', 'coriqo_link', 'coriqo_skipped', 'coriqo_link_pending'])
+    const s = await chrome.storage.local.get(['coriqo_session', 'coriqo_link', 'coriqo_skipped', 'coriqo_link_pending', globalThis.CoriqoLinkJob.JOB_KEY])
     const L = globalThis.CoriqoLink
     const btn = el('connect-coriqo')
     const line = el('coriqo-line')
@@ -138,6 +138,9 @@ async function renderCoriqo() {
     const ended = !got.session && (got.reason === 'ended' || (await chrome.storage.local.get(L.ENDED_KEY))[L.ENDED_KEY])
     if (s.coriqo_link && L.linkSummary(s.coriqo_link)) {
       line.textContent = L.linkSummary(s.coriqo_link)
+      btn.textContent = 'Manage'
+    } else if (s.coriqo_session && globalThis.CoriqoLinkJob.isRunning(s[globalThis.CoriqoLinkJob.JOB_KEY])) {
+      line.textContent = `Signed in${s.coriqo_session.email ? ` as ${s.coriqo_session.email}` : ''}. Connecting this computer…`
       btn.textContent = 'Manage'
     } else if (s.coriqo_session && s.coriqo_link_pending) {
       line.textContent = L.awaitingText(s.coriqo_link_pending.workspace)
@@ -579,6 +582,11 @@ function protection(appKey, mode) {
 }
 
 function wire() {
+  // A link the worker is finishing (the sign-in page may be closed): the line follows it.
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local') return
+    if (['coriqo_session', 'coriqo_link', 'coriqo_link_pending', globalThis.CoriqoLinkJob.JOB_KEY].some((k) => k in changes)) renderCoriqo()
+  })
   el('share-counts').addEventListener('change', async () => {
     await send({ type: 'agent.browserSetShare', on: el('share-counts').checked })
     renderShare()

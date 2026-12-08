@@ -33,7 +33,7 @@ const ROLLBACK_KEY = 'rollback'
 // The user's agreement to capture, given on the welcome page. Nothing is
 // queued, sent or counted until it exists; withdrawing it removes it again.
 const CONSENT_KEY = 'consent'
-importScripts('consent.js', 'managed-settings.js', 'coriqo-link.js')
+importScripts('consent.js', 'managed-settings.js', 'coriqo-link.js', 'link-job.js')
 importScripts('storage-gate.js')
 // Content scripts run inside AI sites: they get no direct access to chrome.storage.local, which holds the
 // Coriqo sign-in. What they need comes through 'cs.storage.*' messages, allowlisted in storage-gate.js.
@@ -931,6 +931,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
     handleRekor(msg).then((r) => reply?.(r), () => reply?.({ error: 'failed' }))
     return true
+  } else if (msg?.type === 'agent.linkComputer') {
+    // Link this computer to Coriqo here, not in the page, so it finishes after the sign-in page closes.
+    if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
+    linkComputer(msg).then((r) => reply?.(r), () => reply?.({ ok: false, code: 'fail', text: "Couldn't connect. Check your connection and try again." }))
+    return true
   } else if (typeof msg?.type === 'string' && msg.type.startsWith('agent.browser')) {
     // This browser's own Coriqo link: only the extension's pages may ask, never a content script.
     if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
@@ -1433,6 +1438,31 @@ async function browserSyncTick({ force = false } = {}) {
     }
     return outcome
   } catch { return 'retry' } finally { browserSyncBusy = false }
+}
+
+// The link job (link-job.js) with this worker's own pieces: the Shield check, the pairing secret and the
+// browser's own key. Only the workspace, the Coriqo address and the share box come from the page.
+function linkComputer(msg) {
+  return globalThis.CoriqoLinkJob.run({
+    chrome, fetch: fetch.bind(globalThis), crypto, platform: navigator.platform,
+    policyEnabled: async () => {
+      let raw = {}
+      try { raw = (await chrome.storage.managed?.get(['coriqo_link', 'coriqo_api_base'])) || {} } catch { /* none */ }
+      return globalThis.CoriqoLink.linkPolicy(raw).enabled
+    },
+    checkServer: async () => {
+      const endpoint = await getEndpoint()
+      const r = await checkServer(endpoint).catch(() => ({ state: 'unreachable' }))
+      if (r.state === 'ok' || r.state === 'paired') refreshPolicy(endpoint, { verified: true })
+      return { ...r, endpoint }
+    },
+    pairSecret: () => currentPairSecret().catch(() => null),
+    browser: (m) => handleBrowserLink(m),
+  }, {
+    base: typeof msg.base === 'string' ? msg.base : '',
+    tenant: typeof msg.tenant === 'string' && globalThis.CoriqoLink.isTenantSlug(msg.tenant) ? msg.tenant : undefined,
+    share: typeof msg.share === 'boolean' ? msg.share : undefined,
+  })
 }
 
 async function handleBrowserLink(msg) {
