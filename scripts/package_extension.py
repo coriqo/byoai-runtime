@@ -56,6 +56,12 @@ FIREFOX_ONLY = {"join-relay.js"}
 GECKO_ID ="shield@coriqo.io"
 # Firefox 128 is the first to run MV3 content scripts in the page's "MAIN" world.
 GECKO_MIN = "128.0"
+# What the add-on sends off this computer, as Mozilla asks every new add-on to declare
+# (https://mzl.la/firefox-builtin-data-consent). Nothing is required: checks run in the page, and
+# the Shield app it talks to runs on this computer. Only a person who links the browser to Coriqo
+# shares anything: daily counts per app (technical and interaction data) and, in broad mode, the
+# hosts of AI sites it spotted (website activity). Never message text, URLs or replies.
+GECKO_DATA_COLLECTION = {"required": ["none"], "optional": ["technicalAndInteraction", "websiteActivity"]}
 _IMPORT = re.compile(r"^importScripts\((.*?)\)\s*$", re.M)
 
 
@@ -85,7 +91,8 @@ def firefox_manifest(manifest: dict, scripts: list[str]) -> dict:
     if join_pages:
         m["content_scripts"] = [*m.get("content_scripts", []),
                                 {"matches": join_pages, "js": ["join-relay.js"], "run_at": "document_start"}]
-    m["browser_specific_settings"] = {"gecko": {"id": GECKO_ID, "strict_min_version": GECKO_MIN}}
+    m["browser_specific_settings"] = {"gecko": {"id": GECKO_ID, "strict_min_version": GECKO_MIN,
+                                                "data_collection_permissions": GECKO_DATA_COLLECTION}}
     return m
 
 
