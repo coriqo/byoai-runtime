@@ -129,6 +129,7 @@
     <h2>Connect to Coriqo (optional)</h2>
     <p>Capture and Coriqo are separate. If you have a Coriqo account, you can sign in and link this computer, so it
       is tracked in your workspace. Nothing is sent to Coriqo unless you do this, and signing in does not turn on capture.</p>
+    <p class="fine" id="coriqo-status" hidden></p>
     <p><button id="connect-coriqo">Sign in and connect this computer</button></p>
   </section>
 
@@ -158,6 +159,8 @@
   <p class="fine">This install is <code id="ext-origin"></code>. If Shield asks you to approve a browser
     extension, compare this with the address <code>byoai-shield approve-browser</code> lists before approving.</p>
 </main>
+<script src="coriqo-link.js"></script>
+<script src="link-job.js"></script>
 <script src="welcome.js"></script>
 </body>
 </html>

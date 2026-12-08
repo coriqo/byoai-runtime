@@ -29,11 +29,11 @@ afterEach(async () => {
 // Coriqo address off BYOAI_CORIQO_LINK_HOSTS (an unmanaged computer).
 // `enrolled`: Shield's data already holds an enrolment in that workspace (this computer was connected
 // before the extension's storage was emptied).
-async function setup({ userinfo, deviceLimit = 1, allowHost = true, enrolled = null, queueFull = false } = {}) {
+async function setup({ userinfo, deviceLimit = 1, allowHost = true, enrolled = null, queueFull = false, grantDelayMs = 0 } = {}) {
   const seen = []
   const ctx = {}
   live.push(ctx)
-  ctx.coriqo = stubCoriqo(seen, [], { userinfo, deviceLimit })
+  ctx.coriqo = stubCoriqo(seen, [], { userinfo, deviceLimit, grantDelayMs })
   await new Promise((r) => ctx.coriqo.listen(0, '127.0.0.1', r))
   const host = `127.0.0.1:${ctx.coriqo.address().port}`
   const port = 19200 + Math.floor(Math.random() * 600)
@@ -96,6 +96,22 @@ describe.skipIf(SKIP)('linking right after sign-in (real browser)', () => {
     expect(enrols()).toBe(1)
     expect(await page.$eval('#closing', (n) => n.hidden)).toBe(false)
     await new Promise((resolve, reject) => { page.once('close', resolve); setTimeout(() => reject(new Error('the tab did not close')), 15_000) })
+  })
+
+  it('closing the sign-in page mid-link: the link still finishes, and the welcome page says so', { timeout: 120_000 }, async () => {
+    const { page, worker, seen, enrols } = await setup({ userinfo: ONE, grantDelayMs: 3000 })
+    const welcome = await page.browser().newPage()
+    await welcome.goto(`chrome-extension://${EXT_ID}/welcome.html`)
+    // Coriqo is still deciding the grant: the job runs in the worker, and the other pages say "Connecting".
+    await welcome.waitForFunction(() => document.getElementById('connect-coriqo').textContent === 'Connecting…', { timeout: 10_000, polling: 100 })
+    expect(seen.filter((s) => s === 'POST /v1/enroll/self')).toEqual([]) // not answered yet
+    await page.close()
+    await welcome.waitForFunction(() => document.getElementById('coriqo-status').textContent
+      === 'Connected to Coriqo: Coriqo MSP, United States. Device 1 of 1.', { timeout: 30_000, polling: 100 })
+    expect(await welcome.$eval('#connect-coriqo', (b) => b.textContent)).toBe('Manage Coriqo connection')
+    expect(enrols()).toBe(1)
+    const job = await worker.evaluate(() => chrome.storage.local.get('coriqo_link_job').then((v) => v.coriqo_link_job))
+    expect(job.state).toBe('done')
   })
 
   it('several workspaces and no preference: asks, then links the one picked', { timeout: 120_000 }, async () => {

@@ -68,7 +68,6 @@ async function getSession({ needToken = false } = {}) {
   lastRenewal = await globalThis.CoriqoLink.extensionSession(globalThis.chrome, { needToken })
   return lastRenewal.session || null
 }
-const OFFLINE_TEXT = "Couldn't reach Coriqo to renew your sign-in. Check your connection and try again."
 
 globalThis.CoriqoLink?.closeStorageToContentScripts() // before anything here writes the sign-in (see coriqo-link.js)
 
@@ -356,15 +355,6 @@ function shieldFound(check, pinnedAny) {
   return !!pinnedAny || ['ok', 'paired'].includes(check?.state)
 }
 
-// Shield on this computer is enrolled already: keep that as the link record and show the connected card.
-async function showAlreadyLinked(link) {
-  await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: link }, r))
-  await globalThis.CoriqoLink.dropAccessToken(chrome.storage.local) // linked: only the refresh token is kept
-  setMsg('connect-msg', '')
-  el('connect').disabled = false
-  showLinked(link)
-}
-
 // After a link: the form gives way to where the computer stands and the next step.
 function showLinked(link) {
   const L = globalThis.CoriqoLink
@@ -433,179 +423,76 @@ function showHostState(st, ctx, fail) {
 
 // `forcedTenant` is set by the automatic join path: the computer is enrolled in the workspace that was
 // joined and checked, never in whatever the picker shows when the Shield answers.
+// The link itself runs in the service worker (link-job.js), so it finishes even if this page is closed;
+// this page shows its steps while open and turns its answer into the screen.
 async function onConnect(forcedTenant) {
-  const L = globalThis.CoriqoLink
   const btn = el('connect')
   btn.disabled = true
   el('limit-help').hidden = true
   el('it-help').hidden = true
   const fail = (text) => { setMsg('connect-msg', text, 'bad'); btn.disabled = false }
   if (!(await getPolicy()).enabled) return fail(OFF_TEXT)
-  let sentBase = ''
-  let waitCtx = null // what the wait for an administrator's Allow needs
   stopHostWait()
-  try {
-    setMsg('connect-msg', 'Checking Shield on this computer…')
-    const check = await sendBg({ type: 'agent.checkServer' })
-    // No Shield app on this computer, and none was ever paired: this browser links on its own key.
-    const pinnedAny = (await new Promise((r) => chrome.storage.local.get(PIN_KEY, (v) => r(v[PIN_KEY]))))
-    if (check?.state === 'unreachable' && !pinnedAny) return await connectBrowser(forcedTenant, fail)
-    if (!check || !['ok', 'paired'].includes(check.state)) {
-      return fail(check?.state === 'mismatch'
-        ? 'Another program answered where Shield should be. Open the popup and check the address.'
-        : 'Start Shield on this computer first (byoai-shield), then try again.')
-    }
-    const pinned = (await new Promise((r) => chrome.storage.local.get(PIN_KEY, (v) => r(v[PIN_KEY]))))
-    try {
-      await L.verifiedShieldKey({ fetchImpl: fetch, endpoint: check.endpoint, pinned, cryptoImpl: crypto })
-    } catch {
-      return fail("Couldn't confirm this computer's Shield key. Reopen the popup and pair again.")
-    }
+  let base
+  try { base = await getApiBase() } catch { return fail(BAD_BASE_TEXT) }
+  const session = await getSession()
+  const tenant = (typeof forcedTenant === 'string' && forcedTenant)
+    || document.querySelector('#tenants input[name=tenant]:checked')?.value || session?.tenant_slug
+  // The share choice is sent only for a browser linking on its own, and only as the person saw the box.
+  const share = el('share-row').hidden ? undefined : el('share-counts').checked
+  setMsg('connect-msg', globalThis.CoriqoLinkJob.STEP_TEXT.checking)
+  askingWorker = true
+  const r = await sendBg({ type: 'agent.linkComputer', base, tenant, share }).finally(() => { askingWorker = false })
+  return showLinkResult(r, fail)
+}
 
-    const session = await getSession({ needToken: true })
-    if (lastRenewal.stale) return fail(OFFLINE_TEXT)
-    if (!session?.access_token) {
-      // No token (an older link dropped it, or renewal ended): linking again needs a fresh sign-in.
-      await clearSession()
-      btn.disabled = false
-      showStep('request')
-      return setMsg('request-msg', 'Sign in again to connect this computer.', 'bad')
-    }
-    const base = await getApiBase()
-    const tenant = (typeof forcedTenant === 'string' && forcedTenant)
-      || document.querySelector('#tenants input[name=tenant]:checked')?.value || session.tenant_slug
-    setMsg('connect-msg', 'Asking Coriqo…')
-    const device = { publicKey: pinned, label: `${navigator.platform || 'computer'}`, platform: navigator.platform,
-      extensionVersion: chrome.runtime.getManifest().version }
-    // Prove the Shield holds the key: Coriqo gives a one-time nonce, the Shield signs it. A server
-    // that does not ask for a proof (older) is asked without one. An expired or used nonce is
-    // fetched again once.
-    // Shield signs and links only for the extension it paired with: its pairing secret, not an Origin.
-    const pairSecret = (await sendBg({ type: 'agent.pairSecret' }))?.secret
-    waitCtx = { endpoint: check.endpoint, pairSecret, base, tenant }
-    if (!pairSecret) {
-      return fail('Shield on this computer has not paired with this extension yet. Open the Shield extension\'s popup, '
-        + 'then try again. If it asks, run: byoai-shield approve-browser. Nothing was connected.')
-    }
-    // Shield already enrolled (this extension's storage was emptied): show it as connected, and ask
-    // Coriqo for nothing, so no device seat is used and no second link request is sent.
-    const already = await L.shieldEnrolment({ fetchImpl: fetch, endpoint: check.endpoint, pairSecret })
-    if (already?.enrolled) return showAlreadyLinked(L.enrolledLink(already.enrolled))
-    let grant
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const nonce = await L.requestProofNonce({ fetchImpl: fetch, base, accessToken: session.access_token, tenant })
-      const proof = nonce ? await L.requestDeviceProof({ fetchImpl: fetch, endpoint: check.endpoint, base, nonce, tenant, pinned, pairSecret }) : null
-      grant = await L.requestEnrolGrant({ fetchImpl: fetch, base, accessToken: session.access_token, tenant, device, proof })
-      if (grant.reason !== 'device_proof_invalid' || attempt === 1) break
-    }
-    if (!grant.ok) {
-      if (grant.reason === 'device_limit_reached') {
-        const of = grant.limit != null ? ` (${grant.count ?? grant.limit} of ${grant.limit} in use)` : ''
-        if (grant.upgradeUrl) { el('upgrade').href = grant.upgradeUrl; el('limit-help').hidden = false }
-        return fail(`Your plan's device limit is reached${of}. Nothing was connected.`)
-      }
-      if (grant.reason === 'device_proof_invalid' || grant.reason === 'device_proof_required') {
-        return fail("Coriqo couldn't confirm this computer's key. Reopen the popup, pair again, and retry. Nothing was connected.")
-      }
-      if (grant.reason === 'signed_out') {
-        await clearSession()
-        showStep('request')
-        return setMsg('request-msg', 'Your sign-in expired. Sign in again.', 'bad')
-      }
-      return fail(`Coriqo had a problem (${grant.status}). Try again shortly.`)
-    }
-    setMsg('connect-msg', 'Connecting…')
-    sentBase = base
-    const enrolled = await L.linkLocalShield({ fetchImpl: fetch, endpoint: check.endpoint, base, token: grant.token, pairSecret })
-    // The id Coriqo gave this computer (Shield's enrolment), for the link to its page.
-    const deviceId = typeof enrolled?.device_id === 'string' ? enrolled.device_id : undefined
-    await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: {
-      tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, at: Date.now() } }, r))
-    await L.dropAccessToken(chrome.storage.local) // linked: only the refresh token is kept from here on
+// The worker's answer to a link (see link-job.js for the codes).
+function showLinkResult(r, fail) {
+  const btn = el('connect')
+  if (r?.ok) {
     setMsg('connect-msg', '')
-    showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId })
     btn.disabled = false
-  } catch (err) {
-    const m = err?.message || ''
-    if (err?.hostState) return showHostState(err.hostState, waitCtx, fail)
-    if (err?.enrolled) return showAlreadyLinked(err.enrolled) // "already connected" is the connected card, never an error
-    if (m === 'signed_out') { // an expired token: forget it, and send the person back to sign in
-      await clearSession()
+    return showLinked(r.link)
+  }
+  switch (r?.code) {
+    case 'sign_in': // the worker cleared the sign-in: back to Sign in, with why
       btn.disabled = false
       showStep('request')
-      return setMsg('request-msg', 'Your sign-in expired. Sign in again.', 'bad')
-    }
-    if (m.startsWith('shield:') && m.includes('BYOAI_CORIQO_LINK_HOSTS')) {
-      showHostHelp(sentBase)
+      return setMsg('request-msg', r.text, 'bad')
+    case 'limit':
+      if (r.upgradeUrl) { el('upgrade').href = r.upgradeUrl; el('limit-help').hidden = false }
+      return fail(r.text)
+    case 'host':
+      return showHostState(r.hostState, r.waitCtx, fail)
+    case 'host_not_allowed':
+      showHostHelp(r.sentBase)
       return fail(HOST_NOT_ALLOWED)
-    }
-    fail(m === 'bad_base' ? BAD_BASE_TEXT
-      : m.startsWith('shield:') ? m.slice(7) : "Couldn't connect. Check your connection and try again.")
+    default:
+      return fail(r?.text || "Couldn't connect. Check your connection and try again.")
   }
 }
 
-// Link this browser by itself (no Shield app): the service worker holds the key and signs Coriqo's
-// nonce; this page holds the sign-in and asks for the one-time token; the worker redeems it. The
-// sign-in stays, renewed by the worker, so the person stays signed in.
-async function connectBrowser(forcedTenant, fail) {
-  const L = globalThis.CoriqoLink
-  const btn = el('connect')
-  const session = await getSession({ needToken: true })
-  if (lastRenewal.stale) return fail(OFFLINE_TEXT)
-  if (!session?.access_token) {
-    await clearSession()
-    btn.disabled = false
-    showStep('request')
-    return setMsg('request-msg', 'Sign in again to connect this computer.', 'bad')
-  }
-  const base = await getApiBase()
-  const tenant = (typeof forcedTenant === 'string' && forcedTenant)
-    || document.querySelector('#tenants input[name=tenant]:checked')?.value || session.tenant_slug
-  setMsg('connect-msg', 'Asking Coriqo…')
-  const key = await sendBg({ type: 'agent.browserKey' })
-  if (!key?.public_key_hex) return fail("Couldn't create this browser's key. Reload the extension and try again.")
-  const device = { publicKey: key.public_key_hex, label: `${navigator.platform || 'computer'} browser`, platform: navigator.platform,
-    extensionVersion: chrome.runtime.getManifest().version }
-  let grant
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const nonce = await L.requestProofNonce({ fetchImpl: fetch, base, accessToken: session.access_token, tenant })
-    // A browser link always carries the proof; a Coriqo without the nonce route cannot take one.
-    if (!nonce) return fail('This Coriqo server cannot link a browser without the Shield app yet. Nothing was connected.')
-    const signed = await sendBg({ type: 'agent.browserProof', nonce, tenant })
-    if (!signed?.signature || signed.public_key_hex !== key.public_key_hex) return fail("Couldn't sign with this browser's key. Try again.")
-    grant = await L.requestEnrolGrant({ fetchImpl: fetch, base, accessToken: session.access_token, tenant, device,
-      proof: { nonce, signature: signed.signature }, deviceKind: 'browser' })
-    if (grant.reason !== 'device_proof_invalid' || attempt === 1) break
-  }
-  if (!grant.ok) {
-    if (grant.reason === 'device_limit_reached') {
-      const of = grant.limit != null ? ` (${grant.count ?? grant.limit} of ${grant.limit} in use)` : ''
-      if (grant.upgradeUrl) { el('upgrade').href = grant.upgradeUrl; el('limit-help').hidden = false }
-      return fail(`Your plan's device limit is reached${of}. Nothing was connected.`)
+// While the worker links, its step shows here. A page opened mid-link (not the one that asked) also shows
+// how it ended: the connected card, or the worker's line with Connect back.
+let askingWorker = false
+function watchLinkJob() {
+  const J = globalThis.CoriqoLinkJob
+  chrome.storage.onChanged.addListener(async (changes, area) => {
+    if (area !== 'local' || !changes[J.JOB_KEY]) return
+    const job = changes[J.JOB_KEY].newValue
+    if (J.isRunning(job)) {
+      if (el('connect').disabled && J.STEP_TEXT[job.step]) setMsg('connect-msg', J.STEP_TEXT[job.step])
+      return
     }
-    if (grant.reason === 'device_proof_invalid' || grant.reason === 'device_proof_required') {
-      return fail("Coriqo couldn't confirm this browser's key. Try again. Nothing was connected.")
+    if (askingWorker || !el('step-done').classList.contains('active')) return // the asker shows the answer itself
+    if (job?.state === 'done') {
+      const link = (await chrome.storage.local.get(LINK_KEY))[LINK_KEY]
+      if (link) { setMsg('connect-msg', ''); el('connect').disabled = false; showLinked(link) }
+    } else if (job?.state === 'failed' && el('linked-card').hidden) {
+      setMsg('connect-msg', job.text || '', 'bad')
+      el('connect').disabled = false
     }
-    if (grant.reason === 'signed_out') {
-      await clearSession()
-      showStep('request')
-      return setMsg('request-msg', 'Your sign-in expired. Sign in again.', 'bad')
-    }
-    return fail(`Coriqo had a problem (${grant.status}). Try again shortly.`)
-  }
-  setMsg('connect-msg', 'Connecting…')
-  const share = el('share-row').hidden ? undefined : el('share-counts').checked
-  const done = await sendBg({ type: 'agent.browserRedeem', base, token: grant.token, tenant, share })
-  if (!done?.ok) return fail(`Couldn't finish connecting (${done?.error || 'no answer'}). Try again.`)
-  // The id Coriqo gave this browser (kept by background.js when it redeemed the token).
-  const browserDevice = (await chrome.storage.local.get('coriqo_browser_device'))?.coriqo_browser_device
-  const deviceId = typeof browserDevice?.device_id === 'string' ? browserDevice.device_id : undefined
-  await new Promise((r) => chrome.storage.local.set({ [LINK_KEY]: {
-    tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, kind: 'browser', at: Date.now() } }, r))
-  await L.dropAccessToken(chrome.storage.local) // linked: only the refresh token is kept from here on
-  setMsg('connect-msg', '')
-  showLinked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId })
-  btn.disabled = false
+  })
 }
 
 // The share box shows only for a browser that would link on its own (no Shield app answers, none
@@ -687,6 +574,7 @@ async function onSkip() {
 }
 
 async function init() {
+  watchLinkJob()
   el('skip').addEventListener('click', onSkip)
   document.addEventListener('keydown', (e) => {
     // Esc skips, but never while a sign-in is under way or on the later steps.
@@ -752,6 +640,12 @@ async function init() {
   const session = await getSession()
   if (session) {
     await showDone()
+    // Opened again while the worker is still linking: say so, and do not offer a second Connect meanwhile.
+    const job = (await chrome.storage.local.get(globalThis.CoriqoLinkJob.JOB_KEY))[globalThis.CoriqoLinkJob.JOB_KEY]
+    if (globalThis.CoriqoLinkJob.isRunning(job) && el('linked-card').hidden) {
+      el('connect').disabled = true
+      setMsg('connect-msg', globalThis.CoriqoLinkJob.STEP_TEXT[job.step] || 'Connecting…')
+    }
   } else {
     showStep('request')
     const ended = (await chrome.storage.local.get(globalThis.CoriqoLink.ENDED_KEY))[globalThis.CoriqoLink.ENDED_KEY]
