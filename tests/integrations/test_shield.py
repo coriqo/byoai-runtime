@@ -2131,6 +2131,45 @@ def test_install_native_host_registers_only_installed_browsers(tmp_path):
     assert not sn.opted_out(home / ".byoai" / "shield")
 
 
+def test_install_native_host_registers_firefox_by_addon_id(tmp_path):
+    from byoai.integrations import shield_native as sn
+    home = tmp_path / "home"
+    (home / "Library/Application Support/Firefox").mkdir(parents=True)
+    written = sn.install(home=home, platform="darwin", python="/usr/bin/python3", env={})
+    assert [p.parent.parent.name for p in written] == ["Mozilla"]
+    m = json.loads(written[0].read_text())
+    assert m["name"] == sn.HOST_NAME and m["allowed_extensions"] == ["shield@coriqo.io"]
+    assert "allowed_origins" not in m
+    assert sn.uninstall(home=home, platform="darwin") == written and not written[0].exists()
+
+
+def test_native_host_serves_firefox_only_for_the_official_addon(tmp_path):
+    from byoai.integrations import shield_native as sn
+    from byoai.integrations.shield_launcher import is_native_host_call
+    mpath = "/Users/x/Library/Application Support/Mozilla/NativeMessagingHosts/com.coriqo.shield.json"
+    assert sn.firefox_caller([mpath, "shield@coriqo.io"]) == "shield@coriqo.io"
+    assert sn.firefox_caller([mpath, "evil@example.com"]) == ""
+    assert sn.firefox_caller(["/tmp/other.json", "shield@coriqo.io"]) == ""
+    assert is_native_host_call(["byoai-shield", mpath, "shield@coriqo.io"])
+    assert not is_native_host_call(["byoai-shield", mpath, "evil@example.com"])
+    assert "ticket" in sn.handle({"type": "pair_ticket"}, "shield@coriqo.io", tmp_path)
+    assert sn.handle({"type": "pair_ticket"}, "evil@example.com", tmp_path) == {"error": "not_allowed"}
+    assert sn.handle({"type": "pair_ticket"}, "", tmp_path) == {"error": "not_allowed"}
+
+
+def test_firefox_extension_pairs_with_a_native_ticket_and_waits_without_one(tmp_path):
+    """Firefox's address is random per install: the host's ticket is what proves it."""
+    import byoai.integrations.shield as sh
+    from byoai.integrations import shield_native as sn
+    cfg = make_cfg(tmp_path)
+    ff = "moz-extension://9c4e1ba4-5fee-419a-900a-c2c9062d1951"
+    assert not sh.browser_may_pair_on_sight(cfg, ff, None)
+    assert not sh.browser_may_pair_on_sight(cfg, ff, "ab" * 32)        # a ticket never issued
+    t = sn.issue_ticket(cfg.key_dir)
+    assert sh.browser_may_pair_on_sight(cfg, ff, t)
+    assert not sh.browser_may_pair_on_sight(cfg, ff, t)                # used once
+
+
 def test_an_approval_pairs_once_expires_and_old_approvals_are_not_honoured(tmp_path, key_path, monkeypatch):
     """An approval names an address any extension can claim: it must not stand open."""
     import byoai.integrations.shield as sh

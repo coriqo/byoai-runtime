@@ -770,6 +770,15 @@ let accountEpoch = 0
 let rekorEpoch = 0
 
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (msg?.type === 'cs.join') {
+    // Firefox's stand-in for onMessageExternal (join-relay.js): our own script, in a tab's top frame.
+    // The origin is the tab's, as the browser reports it, never anything the page wrote.
+    if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0) { reply?.({ ok: false }); return false }
+    let origin = sender.origin
+    if (!origin) { try { origin = new URL(sender.url).origin } catch { origin = '' } }
+    handleJoinMessage(msg.msg, { origin }).then((ok) => reply?.({ ok }), () => reply?.({ ok: false }))
+    return true
+  }
   if (msg?.type === 'cs.storage.get' || msg?.type === 'cs.storage.set') {
     // Only our own scripts; the answer carries only that script's allowlisted keys (storage-gate.js).
     if (sender.id !== chrome.runtime.id) { reply?.({ error: 'not allowed' }); return false }

@@ -58,7 +58,9 @@ def test_per_user_launcher_execs_the_frozen_program(tmp_path):
 def test_system_install_writes_every_browser_manifest_and_removes_them(tmp_path):
     exe = "/Library/Application Support/Coriqo Shield/byoai-shield/byoai-shield"
     done = shield_native.install_system(exe=exe, platform="darwin", root=tmp_path)
-    assert len(done) == len(shield_native.SYSTEM_DIRS["darwin"])
+    assert len(done) == len(shield_native.SYSTEM_DIRS["darwin"]) + len(shield_native.FIREFOX_SYSTEM_DIRS["darwin"])
+    ff = json.loads((tmp_path / "Library/Application Support/Mozilla/NativeMessagingHosts/com.coriqo.shield.json").read_text())
+    assert ff["path"] == exe and ff["allowed_extensions"] == list(shield_native.FIREFOX_EXTENSION_IDS)
     m = json.loads((tmp_path / "Library/Google/Chrome/NativeMessagingHosts/com.coriqo.shield.json").read_text())
     assert m["path"] == exe and m["type"] == "stdio" and m["name"] == shield_native.HOST_NAME
     # Only the official IDs, whatever the installer's environment says.
@@ -82,11 +84,15 @@ def test_system_install_on_windows_points_hklm_keys_at_the_manifest(tmp_path):
     shield_native.install_system(exe=str(exe), platform="win32", reg_set=reg.__setitem__)
     manifest = tmp_path / "com.coriqo.shield.json"
     assert json.loads(manifest.read_text())["path"] == str(exe)
-    assert set(reg) == set(shield_native.WINDOWS_KEYS) and set(reg.values()) == {str(manifest)}
+    ff_manifest = tmp_path / "com.coriqo.shield.firefox.json"
+    assert json.loads(ff_manifest.read_text())["allowed_extensions"] == list(shield_native.FIREFOX_EXTENSION_IDS)
+    assert set(reg) == {*shield_native.WINDOWS_KEYS, shield_native.FIREFOX_WINDOWS_KEY}
+    assert {reg[k] for k in shield_native.WINDOWS_KEYS} == {str(manifest)}
+    assert reg[shield_native.FIREFOX_WINDOWS_KEY] == str(ff_manifest)
     assert any(k.startswith(r"SOFTWARE\Google\Chrome\NativeMessagingHosts") for k in reg)
     assert any(k.startswith(r"SOFTWARE\Microsoft\Edge\NativeMessagingHosts") for k in reg)
     shield_native.install_system(exe=str(exe), platform="win32", reg_set=reg.__setitem__, remove=True)
-    assert not manifest.exists() and set(reg.values()) == {None}
+    assert not manifest.exists() and not ff_manifest.exists() and set(reg.values()) == {None}
 
 
 def test_system_install_cli_rejects_unknown_arguments():
