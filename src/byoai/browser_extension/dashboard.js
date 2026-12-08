@@ -171,7 +171,8 @@ globalThis.CoriqoLink?.closeStorageToContentScripts() // before anything here wr
       let raw = {}
       try { raw = (await chrome.storage.managed?.get(null)) || {} } catch { /* none */ }
       coriqoOff = !L.linkPolicy(raw).enabled
-      const s = await chrome.storage.local.get(['coriqo_link', L.ENDED_KEY, L.PENDING_LINK_KEY])
+      const J = globalThis.CoriqoLinkJob
+      const s = await chrome.storage.local.get(['coriqo_link', L.ENDED_KEY, L.PENDING_LINK_KEY, J.JOB_KEY])
       const session = (await L.extensionSession()).session // renewed first when about to run out
       if (!coriqoOff) s.coriqo_link = (await L.adoptShieldLink().catch(() => null)) || s.coriqo_link // Shield enrolled, storage empty
       const summary = s.coriqo_link && L.linkSummary(s.coriqo_link)
@@ -183,6 +184,10 @@ globalThis.CoriqoLink?.closeStorageToContentScripts() // before anything here wr
         status.textContent = summary
         btn.textContent = 'Coriqo account'
         pill.textContent = 'Connected to Coriqo'
+      } else if (session && J.isRunning(s[J.JOB_KEY])) {
+        status.textContent = `Signed in${session.email ? ` as ${session.email}` : ''}. Connecting this browser…`
+        btn.textContent = 'Coriqo account'
+        pill.textContent = 'Signed in to Coriqo'
       } else if (session && s[L.PENDING_LINK_KEY]) {
         status.textContent = L.awaitingText(s[L.PENDING_LINK_KEY].workspace)
         btn.textContent = 'Coriqo account'
@@ -269,7 +274,7 @@ globalThis.CoriqoLink?.closeStorageToContentScripts() // before anything here wr
     if (area !== 'local') return
     if (S.KEY in changes || S.LOG_KEY in changes || 'consent' in changes) load()
     else if (DISC.STORE_KEY in changes || DISC.REPORT_KEYS.some((k) => k in changes)) renderSpotted()
-    if ('coriqo_session' in changes || 'coriqo_link' in changes || 'coriqo_link_pending' in changes) renderCoriqo()
+    if (['coriqo_session', 'coriqo_link', 'coriqo_link_pending', globalThis.CoriqoLinkJob.JOB_KEY].some((k) => k in changes)) renderCoriqo()
   })
   if (location.hash === '#timeline' || location.hash === '#coriqo') showTab(location.hash.slice(1))
   load()
