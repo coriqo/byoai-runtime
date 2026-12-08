@@ -123,7 +123,10 @@ async function onOAuth() {
       tenants: list, at: Date.now(), expires_at: t.expires_at, via: 'oauth' })
     setMsg('request-msg', '')
     await showDone()
-    if (autoLinkAfterSignIn) await autoLink(t.tenant_slug, list)
+    if (autoLinkAfterSignIn) {
+      await autoLink(t.tenant_slug, list)
+      closeSoonIfLinked()
+    }
     return true
   } catch (err) {
     const m = err?.message || ''
@@ -142,25 +145,56 @@ async function onOAuth() {
   }
 }
 
-// Signed in from this page and a paired Shield answers: connect this computer straight away, asking only
-// when there is a real choice. Several workspaces and Coriqo named none: the list opens and the pick
-// connects. Over the plan's devices, a pending or refused address, or anything else: onConnect says so and
-// leaves the Connect button. Already connected: showDone already shows it. Not for the join path, which
-// has its own cancellable connect.
+// Signed in from this page: connect this computer straight away, through the paired Shield app or, with
+// no Shield app here and none ever paired, as this browser on its own. Asks only when there is a real
+// choice. Several workspaces and Coriqo named none: the list opens and the pick connects. Over the plan's
+// devices, a pending or refused address, or anything else: onConnect says so and leaves the Connect
+// button. Already connected: showDone already shows it. Not for the join path, which has its own
+// cancellable connect.
 let autoLinkAfterSignIn = true
 async function autoLink(preferred, tenants) {
   // Connected already (stored, or Shield says it is enrolled): never a second link request.
   if (globalThis.CoriqoLink.isLinked(await globalThis.CoriqoLink.adoptShieldLink().catch(() => null))) return
   let check = null
   try { check = await sendBg({ type: 'agent.checkServer' }) } catch { return }
-  if (!['ok', 'paired'].includes(check?.state)) return // no Shield app answering as ours: the person decides
+  const pinnedAny = await new Promise((r) => chrome.storage.local.get(PIN_KEY, (v) => r(v?.[PIN_KEY])))
+  const shieldHere = ['ok', 'paired'].includes(check?.state)
+  const browserOnly = check?.state === 'unreachable' && !pinnedAny
+  // Something else answered where Shield should be, or a paired Shield is not answering: the person decides.
+  if (!shieldHere && !browserOnly) return
+  // A browser-only link sends the share choice: wait for the box to show its real (or managed) value.
+  if (browserOnly) await renderShare()
   if (tenants.length > 1 && !tenants.includes(preferred)) {
     el('tenant-field').open = true
     setMsg('connect-msg', 'Choose the workspace to connect this computer to.')
-    el('tenants').addEventListener('change', () => { onConnect() }, { once: true })
+    el('tenants').addEventListener('change', async () => { await onConnect(); closeSoonIfLinked() }, { once: true })
     return
   }
   await onConnect()
+}
+
+// Signed in and connected from this page: nothing is left to do here, so the tab closes after a short
+// pause that shows the connected card. "Keep it open" stops it; any later step on the page is unaffected.
+const AUTO_CLOSE_MS = 4000
+let closeTimer = null
+function closeSoonIfLinked() {
+  if (el('linked-card').hidden || closeTimer) return
+  el('closing').hidden = false
+  closeTimer = setTimeout(closeThisTab, AUTO_CLOSE_MS)
+}
+function cancelClose() {
+  clearTimeout(closeTimer); closeTimer = null
+  el('closing').hidden = true
+}
+// Chrome lets a page close only windows its script opened, and this tab was opened by the popup or the
+// welcome page: the extension removes its own tab instead (no permission needed), window.close as a fallback.
+async function closeThisTab() {
+  closeTimer = null
+  try {
+    const tab = await chrome.tabs.getCurrent()
+    if (tab?.id != null) return await chrome.tabs.remove(tab.id)
+  } catch { /* fall through */ }
+  try { window.close() } catch { /* stays open */ }
 }
 
 const PENDING_JOIN_KEY = 'coriqo_pending_join'
@@ -247,6 +281,7 @@ async function runAfterJoin() {
   if (again?.via !== 'oauth' || !(again.at >= startedAt) || again.tenant_slug !== pending.tenant || picked !== pending.tenant) return true
   if (!(await getPolicy()).enabled) return true
   await onConnect(pending.tenant)
+  closeSoonIfLinked()
   return true
 }
 
@@ -669,7 +704,9 @@ async function init() {
     try { window.close() } catch { /* stays open */ }
   })
   // Linked: the summary is informational; this brings back the form and the workspace picker.
+  el('stay-open').addEventListener('click', cancelClose)
   el('connect-again').addEventListener('click', () => {
+    cancelClose()
     el('linked-card').hidden = true
     el('connect-card').hidden = false
     el('page-title').textContent = 'Connect Shield to Coriqo'
@@ -682,6 +719,7 @@ async function init() {
   el('join-retry').addEventListener('click', working(() => onOAuth()))
 
   el('sign-out').addEventListener('click', async () => {
+    cancelClose()
     await clearSession()
     chrome.storage.local.remove(LINK_KEY)
     showStep('request')
