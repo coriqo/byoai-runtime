@@ -38,3 +38,20 @@ def test_store_build_keeps_host_permissions(tmp_path):
     src = json.loads((ROOT / "src/byoai/browser_extension/manifest.json").read_text())
     assert src["host_permissions"] == ["http://127.0.0.1/*", "http://localhost/*"]
     assert _manifest(pe.build(tmp_path))["host_permissions"] == src["host_permissions"]
+
+
+def test_firefox_build_declares_data_collection_and_drops_chrome_only_keys(tmp_path):
+    """Mozilla refuses a new add-on without browser_specific_settings.gecko.data_collection_permissions."""
+    zip_path = pe.build(tmp_path, firefox=True)
+    m = _manifest(zip_path)
+    gecko = m["browser_specific_settings"]["gecko"]
+    assert gecko["id"] == "shield@coriqo.io"
+    dc = gecko["data_collection_permissions"]
+    assert dc["required"] == ["none"] and "none" not in dc.get("optional", [])
+    for k in ("key", "minimum_chrome_version", "externally_connectable", "storage"):
+        assert k not in m
+    assert m["background"]["scripts"][-1] == "background.js"
+    with zipfile.ZipFile(zip_path) as zf:
+        assert "importScripts(" not in zf.read("background.js").decode()
+        assert "join-relay.js" in zf.namelist()
+    assert "join-relay.js" not in zipfile.ZipFile(pe.build(tmp_path / "chrome")).namelist()
