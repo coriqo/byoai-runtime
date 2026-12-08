@@ -16,9 +16,14 @@ INSTALL_HINT = (
 
 
 def is_native_host_call(argv: list[str]) -> bool:
-    """Chrome starts a native messaging host with the caller's origin as an argument.
+    """Chrome starts a native messaging host with the caller's origin as an argument (Firefox
+    with its manifest's path and the add-on ID).
     The standalone build is one program, so this is how it knows to act as the host."""
-    return any(a.startswith("chrome-extension://") for a in argv[1:])
+    if any(a.startswith("chrome-extension://") for a in argv[1:]):
+        return True
+    # Firefox passes the host manifest's path and the add-on ID instead of an origin.
+    from byoai.integrations.shield_native import firefox_caller
+    return bool(firefox_caller(argv[1:]))
 
 
 def main() -> None:

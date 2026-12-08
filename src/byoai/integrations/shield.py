@@ -2928,11 +2928,16 @@ def browser_may_pair_on_sight(cfg: ShieldConfig, origin: str, ticket: object) ->
     Chrome only lets those extensions reach. The ticket is spent only for such an ID."""
     if not origin.startswith(EXTENSION_SCHEMES):
         return False
+    from byoai.integrations.shield_native import consume_ticket
+    if origin.startswith("moz-extension://") and ticket:
+        # Firefox gives each install a random address, so none can be official by name. Firefox
+        # lets only the official add-on ID (the host manifest's allowed_extensions) start the
+        # host, so its ticket is the proof; without one this waits for the user like any other.
+        return consume_ticket(cfg.key_dir, ticket) or _use_approval(cfg, origin)
     if not _official_or_pinned(origin):
         return _use_approval(cfg, origin)
     # An official or admin-pinned ID pairs only through the native host: its address is the
     # one a rogue extension would copy, so no approval ever stands in for the ticket.
-    from byoai.integrations.shield_native import consume_ticket
     return consume_ticket(cfg.key_dir, ticket)
 
 

@@ -47,6 +47,11 @@ MAX_MESSAGE = 4096
 
 _TICKET_RE_LEN = 64
 
+#: The Firefox build's add-on ID (``browser_specific_settings.gecko.id``). Firefox starts a host
+#: as ``<host> <path to its manifest> <add-on id>`` and lets only the IDs in the manifest's
+#: ``allowed_extensions`` reach it; its ``moz-extension://`` address is random per install.
+FIREFOX_EXTENSION_IDS = ("shield@coriqo.io",)
+
 
 def tickets_path(key_dir: Path) -> Path:
     return Path(key_dir) / "browser_native_tickets.json"
@@ -178,12 +183,23 @@ def _write_message(stream: BinaryIO, msg: dict) -> None:
     stream.flush()
 
 
+def firefox_caller(argv: list[str]) -> str:
+    """The add-on ID when Firefox started the host (``<manifest path> <add-on id>``), else ""."""
+    if len(argv) >= 2 and argv[0].endswith(f"{HOST_NAME}.json") and argv[1] in FIREFOX_EXTENSION_IDS:
+        return argv[1]
+    return ""
+
+
 def handle(msg: dict | None, caller: str, key_dir: Path, env: Mapping[str, str] | None = None) -> dict:
     """One request from the extension. ``caller`` is the origin Chrome passed on the
-    command line; Chrome has already checked it against the manifest, and it is checked
-    again here so a host manifest edited by hand cannot widen who gets tickets."""
-    ext_id = caller.split("://", 1)[1].strip("/") if caller.startswith("chrome-extension://") else ""
-    if not ext_id or ext_id not in allowed_extension_ids(env):
+    command line, or the add-on ID Firefox passed; the browser has already checked it
+    against the manifest, and it is checked again here so a host manifest edited by hand
+    cannot widen who gets tickets."""
+    if caller.startswith("chrome-extension://"):
+        ok = caller.split("://", 1)[1].strip("/") in allowed_extension_ids(env)
+    else:
+        ok = caller in FIREFOX_EXTENSION_IDS
+    if not caller or not ok:
         return {"error": "not_allowed"}
     if not msg or msg.get("type") != "pair_ticket":
         return {"error": "bad_request"}
@@ -191,7 +207,7 @@ def handle(msg: dict | None, caller: str, key_dir: Path, env: Mapping[str, str] 
 
 
 def run_host(argv: list[str], stdin: BinaryIO, stdout: BinaryIO, key_dir: Path) -> int:
-    caller = next((a for a in argv if a.startswith("chrome-extension://")), "")
+    caller = next((a for a in argv if a.startswith("chrome-extension://")), "") or firefox_caller(argv)
     _write_message(stdout, handle(_read_message(stdin), caller, key_dir))
     return 0
 
@@ -229,6 +245,27 @@ def _browser_dirs(home: Path, platform: str) -> list[Path]:
                  "BraveSoftware/Brave-Browser", "vivaldi"]
         return [base / n / "NativeMessagingHosts" for n in names]
     return []
+
+
+def _firefox_dirs(home: Path, platform: str) -> list[tuple[Path, Path]]:
+    """Where Firefox looks for native messaging host manifests (per user), each with the
+    folder that exists only once Firefox has run for this user."""
+    if platform == "darwin":
+        support = home / "Library" / "Application Support"
+        return [(support / "Mozilla" / "NativeMessagingHosts", support / "Firefox")]
+    if platform.startswith("linux"):
+        return [(home / ".mozilla" / "native-messaging-hosts", home / ".mozilla" / "firefox")]
+    return []
+
+
+def firefox_host_manifest(exe: str) -> dict:
+    return {
+        "name": HOST_NAME,
+        "description": "Coriqo Shield: proves the official extension to the local Shield",
+        "path": exe,
+        "type": "stdio",
+        "allowed_extensions": list(FIREFOX_EXTENSION_IDS),
+    }
 
 
 def install(home: Path | None = None, platform: str | None = None, python: str | None = None,
@@ -270,6 +307,14 @@ def install(home: Path | None = None, platform: str | None = None, python: str |
         p = d / f"{HOST_NAME}.json"
         _write_if_changed(p, json.dumps(manifest, indent=2) + "\n")
         written.append(p)
+    ff_text = json.dumps(firefox_host_manifest(str(launcher)), indent=2) + "\n"
+    for d, profiles in _firefox_dirs(home, platform):
+        if not profiles.exists():  # Firefox is not installed for this user
+            continue
+        d.mkdir(parents=True, exist_ok=True)
+        p = d / f"{HOST_NAME}.json"
+        _write_if_changed(p, ff_text)
+        written.append(p)
     return written
 
 
@@ -283,7 +328,7 @@ def uninstall(home: Path | None = None, platform: str | None = None,
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / OPT_OUT_FILE).write_text("removed by byoai-shield install-native-host --uninstall\n")
     removed = []
-    for d in _browser_dirs(home, platform):
+    for d in [*_browser_dirs(home, platform), *(d for d, _ in _firefox_dirs(home, platform))]:
         p = d / f"{HOST_NAME}.json"
         if p.exists():
             p.unlink()
@@ -304,6 +349,12 @@ SYSTEM_DIRS = {
               "/etc/opt/edge/native-messaging-hosts",
               "/etc/chromium/native-messaging-hosts"],
 }
+#: Machine-wide Firefox host manifests.
+FIREFOX_SYSTEM_DIRS = {
+    "darwin": ["/Library/Application Support/Mozilla/NativeMessagingHosts"],
+    "linux": ["/usr/lib/mozilla/native-messaging-hosts"],
+}
+FIREFOX_WINDOWS_KEY = rf"SOFTWARE\Mozilla\NativeMessagingHosts\{HOST_NAME}"
 #: Windows: HKLM keys whose default value is the manifest's path.
 WINDOWS_KEYS = [rf"SOFTWARE\Google\Chrome\NativeMessagingHosts\{HOST_NAME}",
                 rf"SOFTWARE\Microsoft\Edge\NativeMessagingHosts\{HOST_NAME}",
@@ -341,22 +392,26 @@ def install_system(exe: str | None = None, platform: str | None = None, root: Pa
     exe = sys.executable if exe is None else exe
     platform = sys.platform if platform is None else platform
     text = json.dumps(host_manifest(exe), indent=2) + "\n"
+    ff_text = json.dumps(firefox_host_manifest(exe), indent=2) + "\n"
     done: list[str] = []
     if platform == "win32":
         reg_set = reg_set or _winreg_set
         manifest = Path(exe).with_name(f"{HOST_NAME}.json")
-        if remove:
-            manifest.unlink(missing_ok=True)
-        else:
-            _write_if_changed(manifest, text)
-        for key in WINDOWS_KEYS:
-            reg_set(key, None if remove else str(manifest))
+        ff_manifest = Path(exe).with_name(f"{HOST_NAME}.firefox.json")
+        for path, body in ((manifest, text), (ff_manifest, ff_text)):
+            if remove:
+                path.unlink(missing_ok=True)
+            else:
+                _write_if_changed(path, body)
+        for key, path in [*((k, manifest) for k in WINDOWS_KEYS), (FIREFOX_WINDOWS_KEY, ff_manifest)]:
+            reg_set(key, None if remove else str(path))
             done.append("HKLM\\" + key)
         return done
-    dirs = SYSTEM_DIRS.get("linux" if platform.startswith("linux") else platform)
+    plat = "linux" if platform.startswith("linux") else platform
+    dirs = SYSTEM_DIRS.get(plat)
     if dirs is None:
         raise SystemExit(f"install-native-host --system does not support {platform}.")
-    for d in dirs:
+    for d, body in [*((d, text) for d in dirs), *((d, ff_text) for d in FIREFOX_SYSTEM_DIRS.get(plat, []))]:
         p = root / d.lstrip("/") / f"{HOST_NAME}.json"
         if remove:
             if p.exists():
@@ -364,7 +419,7 @@ def install_system(exe: str | None = None, platform: str | None = None, root: Pa
                 done.append(str(p))
             continue
         p.parent.mkdir(parents=True, exist_ok=True)
-        _write_if_changed(p, text)
+        _write_if_changed(p, body)
         p.chmod(0o644)
         done.append(str(p))
     return done
@@ -397,7 +452,7 @@ def run_install(argv: Iterable[str], out=None) -> int:
         return 0
     done = install()
     if not done:
-        print("No Chromium browser profile found for this user. Install Chrome (or Edge, Brave) and run this again.",
+        print("No Chromium or Firefox profile found for this user. Install Chrome (or Edge, Brave, Firefox) and run this again.",
               file=out)
         return 1
     for p in done:
