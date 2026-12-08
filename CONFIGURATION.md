@@ -2571,7 +2571,10 @@ The Shield-side gate `BYOAI_CORIQO_LINK_HOSTS` still applies on top of these.
    or the https address of a client metadata document, which some authorization
    servers require; anything else is refused, and the value is trusted
    configuration: only the extension itself writes it), redirect
-   `https://<extension id>.chromiumapp.org/`. `GET /oauth/authorize` (with
+   `https://<extension id>.chromiumapp.org/` in Chrome, and in the Firefox build
+   (add-on ID `shield@coriqo.io`, the SHA-1 of that ID in hex)
+   `https://5eef0310c05f9803a2546645eace4bd8a1cff4cf.extensions.allizom.org/`;
+   the client metadata document must list both. `GET /oauth/authorize` (with
    `scope=devices:link`, the only scope it asks for), then
    `POST /oauth/token` (form fields `grant_type`, `client_id`, `redirect_uri`,
    `code`, `code_verifier`), answering `{access_token, ...}`. The token reply
