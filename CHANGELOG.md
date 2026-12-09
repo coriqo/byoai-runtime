@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Extension: a link that is "Awaiting approval" for the Coriqo address now waits in the service worker instead of the sign-in page. It checks every half minute for up to a day and connects as soon as the address is allowed, with a "You're all set" notification, even after the page is closed. Before, closing the page stopped the wait, although the popup still said "You'll be connected as soon as they do". Only the address, workspace and share choice are kept (`coriqo_link_wait`), never the pairing secret.
 - Extension sign-in: a browser with no Shield app (and none ever paired) now connects itself to Coriqo right after sign-in, as a computer with Shield already did, instead of waiting for Connect. Once connected after a sign-in, the sign-in tab closes itself after a few seconds ("Keep it open" stops it).
 - Extension: linking this computer to Coriqo now runs in the service worker (`link-job.js`, message `agent.linkComputer`), so closing the sign-in page mid-link no longer stops it. Its progress is kept in `coriqo_link_job`; the popup, dashboard and welcome page show "Connecting…" while it runs and the connected state when it ends. The welcome page's Coriqo button now follows the sign-in instead of always saying "Sign in and connect this computer".
 

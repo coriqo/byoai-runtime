@@ -1187,6 +1187,7 @@ chrome.alarms?.onAlarm?.addListener((alarm) => {
   else if (alarm.name === 'shield-retry') flush()
   else if (alarm.name === BROWSER_SYNC_ALARM) browserSyncTick()
   else if (alarm.name === REKOR_ALARM) rekorTick()
+  else if (alarm.name === LINK_WAIT_ALARM) linkWaitTick()
 })
 
 // Request rows whose text_hmac is still being asked for (see agent.capture).
@@ -1494,7 +1495,25 @@ async function browserSyncTick({ force = false } = {}) {
 // The link job (link-job.js) with this worker's own pieces: the Shield check, the pairing secret and the
 // browser's own key. Only the workspace, the Coriqo address and the share box come from the page.
 function linkComputer(msg) {
-  return globalThis.CoriqoLinkJob.run({
+  return runLinkJob(msg).then(async (r) => {
+    // Awaiting approval for the Coriqo address: wait here, not in the page, so it links whenever they allow it.
+    if (r?.code === 'host' && r.hostState?.state === 'pending') await startLinkWait(msg)
+    else await stopLinkWait()
+    return r
+  })
+}
+function runLinkJob(msg) {
+  return globalThis.CoriqoLinkJob.run(linkDeps(), linkOpts(msg))
+}
+function linkOpts(msg) {
+  return {
+    base: typeof msg.base === 'string' ? msg.base : '',
+    tenant: typeof msg.tenant === 'string' && globalThis.CoriqoLink.isTenantSlug(msg.tenant) ? msg.tenant : undefined,
+    share: typeof msg.share === 'boolean' ? msg.share : undefined,
+  }
+}
+function linkDeps() {
+  return {
     chrome, fetch: fetch.bind(globalThis), crypto, platform: navigator.platform,
     policyEnabled: async () => {
       let raw = {}
@@ -1509,11 +1528,48 @@ function linkComputer(msg) {
     },
     pairSecret: () => currentPairSecret().catch(() => null),
     browser: (m) => handleBrowserLink(m),
-  }, {
-    base: typeof msg.base === 'string' ? msg.base : '',
-    tenant: typeof msg.tenant === 'string' && globalThis.CoriqoLink.isTenantSlug(msg.tenant) ? msg.tenant : undefined,
-    share: typeof msg.share === 'boolean' ? msg.share : undefined,
-  })
+  }
+}
+
+// A link waiting for this computer's administrator to allow the Coriqo address (CoriqoLinkJob.waitNext): an alarm
+// every half minute (the shortest) checks again, so it links whenever they allow it, page open or not.
+const LINK_WAIT_ALARM = 'coriqo-link-wait'
+async function startLinkWait(msg) {
+  const J = globalThis.CoriqoLinkJob
+  const L = globalThis.CoriqoLink
+  const opts = linkOpts(msg)
+  const prior = (await chrome.storage.local.get(J.WAIT_KEY))[J.WAIT_KEY]
+  await chrome.storage.local.set({ [J.WAIT_KEY]: J.waitRecord(opts, prior), [L.PENDING_LINK_KEY]: { workspace: opts.tenant || null, at: Date.now() } })
+  chrome.alarms?.create(LINK_WAIT_ALARM, { periodInMinutes: 0.5 })
+}
+async function stopLinkWait() {
+  chrome.alarms?.clear(LINK_WAIT_ALARM)
+  await chrome.storage.local.remove([globalThis.CoriqoLinkJob.WAIT_KEY, globalThis.CoriqoLink.PENDING_LINK_KEY])
+}
+let linkWaitBusy = false
+async function linkWaitTick() {
+  if (linkWaitBusy) return
+  linkWaitBusy = true
+  try {
+    const J = globalThis.CoriqoLinkJob
+    const next = await J.waitNext(linkDeps())
+    if (next.action === 'stop') return await stopLinkWait()
+    if (next.action === 'denied' || next.action === 'managed') {
+      await stopLinkWait()
+      return await chrome.storage.local.set({ [J.JOB_KEY]: { state: 'failed', code: 'host', text: next.text, tenant: next.wait.tenant || null, at: Date.now() } })
+    }
+    if (next.action !== 'link') return
+    const r = await linkComputer({ base: next.wait.base, tenant: next.wait.tenant, share: next.wait.share })
+    // Allowed while no one was watching: say so, the way the join page's close does.
+    if (r?.ok) {
+      try {
+        chrome.notifications?.create(JOIN_DONE_NOTE, {
+          type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: "You're all set",
+          message: `Your administrator allowed it: this computer is connected to ${globalThis.CoriqoLink.workspaceName(r.link?.tenant || next.wait.tenant)}.`,
+        })
+      } catch { /* no notification: the extension still shows Connected */ }
+    }
+  } catch { /* the next tick asks again */ } finally { linkWaitBusy = false }
 }
 
 async function handleBrowserLink(msg) {

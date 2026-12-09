@@ -191,7 +191,34 @@
     return current
   }
 
-  const api = { run, link, isRunning, JOB_KEY, STEP_TEXT, STALE_MS }
+  // A link waiting for this computer's administrator to allow the Coriqo address ('host', pending). The worker
+  // keeps it with an alarm so it outlives the sign-in page: WAIT_KEY holds only the address, workspace and share
+  // choice, never the pairing secret. waitNext says what one alarm tick should do:
+  //   'stop'    nothing left to wait for: linked some other way, signed out, or waited WAIT_MAX_MS
+  //   'link'    the address is allowed now: run the link
+  //   'denied' / 'managed'   the answer is no: record it (`text`) and stop
+  //   'keep'    still pending, or Shield is not answering right now: ask again next tick
+  const WAIT_KEY = 'coriqo_link_wait' // { base, tenant, share, until }
+  const WAIT_MAX_MS = 24 * 60 * 60 * 1000
+  function waitRecord(opts, prior, now = Date.now()) {
+    return { base: String(opts.base || ''), tenant: opts.tenant || undefined, share: typeof opts.share === 'boolean' ? opts.share : undefined,
+      until: prior?.until > now ? prior.until : now + WAIT_MAX_MS }
+  }
+  async function waitNext(deps, now = Date.now()) {
+    const L = root.CoriqoLink
+    const s = await deps.chrome.storage.local.get([WAIT_KEY, LINK_KEY, SESSION_KEYS[0]])
+    const wait = s[WAIT_KEY]
+    if (!wait || !s[SESSION_KEYS[0]] || L.isLinked(s[LINK_KEY]) || !(wait.until > now)) return { action: 'stop' }
+    const pairSecret = await deps.pairSecret()
+    if (!pairSecret) return { action: 'keep', wait }
+    const { endpoint } = await deps.checkServer()
+    const state = await L.linkHostState({ fetchImpl: deps.fetch, endpoint, base: wait.base, pairSecret })
+    if (state === 'allowed') return { action: 'link', wait }
+    if (state === 'denied' || state === 'managed') return { action: state, wait, text: L.hostStateText({ state }) }
+    return { action: 'keep', wait }
+  }
+
+  const api = { run, link, isRunning, waitRecord, waitNext, JOB_KEY, WAIT_KEY, WAIT_MAX_MS, STEP_TEXT, STALE_MS }
   root.CoriqoLinkJob = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)
