@@ -205,6 +205,34 @@ class PublishState:
     sync_failures: int = 0
     sync_next_attempt_at: float = 0.0
     sync_last_error: str | None = None
+    # -- monitoring seat -------------------------------------------------------
+    #: Coriqo's word on whether this computer holds a licensed monitoring seat:
+    #: "on", "off", or None (an older Coriqo that never says). While "off" the
+    #: computer is local-only: the seal chain keeps sealing here, any managed
+    #: policy already applied stays applied, and nothing but the policy poll
+    #: (which is how it learns monitoring was turned on) is sent to Coriqo.
+    monitoring: str | None = None
+    #: When ``monitoring`` last changed (epoch seconds; 0 = never).
+    monitoring_changed_at: float = 0.0
+
+
+#: Coriqo's refusal of an activity batch from a computer without a monitoring seat.
+NOT_LICENSED = "monitoring_not_licensed"
+
+
+def _not_licensed(exc: ShipError) -> bool:
+    """A 402 whose body names ``monitoring_not_licensed`` (top level or FastAPI's ``detail``)."""
+    if exc.status_code != 402 or not exc.body:
+        return False
+    try:
+        body = json.loads(exc.body)
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    detail = body.get("detail")
+    return body.get("error") == NOT_LICENSED or (
+        isinstance(detail, dict) and detail.get("error") == NOT_LICENSED)
 
 
 class Publisher:
@@ -346,6 +374,8 @@ class Publisher:
         s = self.state
         if self.enrolment() is None:
             return False
+        if self.unmonitored():
+            return False  # local-only: the chain keeps sealing here, nothing is sent
         now = self._now()
         if now < s.next_attempt_at:
             return False  # backing off
@@ -392,6 +422,8 @@ class Publisher:
             return False
         if self.enrolment() is None:
             return False
+        if self.unmonitored():
+            return False  # no seat: nothing is collected, so nothing from now is owed later
         with self._lock:
             s = self.state
             policy = self._policy()
@@ -647,6 +679,12 @@ class Publisher:
 
     def _sync_failed(self, now: float, exc: ShipError) -> None:
         s = self.state
+        if _not_licensed(exc):
+            # No monitoring seat: pause (never a backoff or an error), and
+            # forget what was waiting, so nothing from before monitoring starts
+            # again is ever sent.
+            self._set_monitoring("off")
+            return
         if exc.status_code == 422:
             # Coriqo's closed schema refused the batch. Retrying the same bytes
             # can never work: drop it, and record its range in the gap so the
@@ -763,6 +801,17 @@ class Publisher:
                 self.state.policy_last_error = "Couldn't reach Coriqo for policy; keeping the current one."
                 self._save()
                 return
+            monitoring = resp.get("monitoring") if isinstance(resp, dict) else None
+            if monitoring == "off":
+                # No seat: local-only. A policy applied before stays applied
+                # (stale but safe); no new one is asked for or applied.
+                self.state.policy_last_error = None
+                self._set_monitoring("off")
+                return
+            if monitoring == "on" or self.state.monitoring == "off":
+                # Said so, or (an older answer without the field) any policy
+                # answer to a paused device means it is served again.
+                self._set_monitoring("on")
             if not resp.get("changed"):
                 self.state.policy_last_error = None
                 self._save()
@@ -787,7 +836,30 @@ class Publisher:
             self._save()
 
     def policy_status(self) -> dict:
-        return {"error": self.state.policy_last_error}
+        return {"error": self.state.policy_last_error, "monitoring": self.state.monitoring}
+
+    # -- monitoring seat ----------------------------------------------------
+    def unmonitored(self) -> bool:
+        """Coriqo said this computer has no monitoring seat (local-only)."""
+        return self.state.monitoring == "off"
+
+    def _set_monitoring(self, value: str) -> None:
+        """Record Coriqo's monitoring answer. Turning off drops every queued
+        event, gap and in-flight batch and stops sharing; turning back on
+        starts sharing from this moment (``sync_since``), so nothing from the
+        unmonitored time is ever sent. Saved either way."""
+        s = self.state
+        was = s.monitoring
+        s.monitoring = value
+        if value != was:
+            s.monitoring_changed_at = self._now()
+        if value == "off" or (value == "on" and was == "off"):
+            s.sync_outbox, s.sync_gap, s.sync_inflight = [], None, None
+            s.sync_failures, s.sync_next_attempt_at, s.sync_last_error = 0, 0.0, None
+            s.sync_since = 0.0 if value == "off" else self._now()
+            # The checkpoint outbox is left as it is: it may already be stored
+            # by Coriqo, so it is resent unchanged once monitoring is back.
+        self._save()
 
     def _build_entry(self) -> dict:
         """A new outbox entry: the current seal, numbered and signed so
@@ -829,6 +901,8 @@ class Publisher:
             enrolment = self.enrolment()
             if enrolment is None:
                 raise ValueError("This Mac isn't connected to Coriqo yet")
+            if self.unmonitored():
+                return self.status()  # local-only: "Send now" sends nothing either
             if self.state.outbox is None and not self.has_new() and self.state.last_entry:
                 # Heartbeat: the accepted entry again, byte for byte.
                 entry = self.state.last_entry
@@ -950,6 +1024,7 @@ class Publisher:
             "every_hours": self.every_s / 3600,
             "last_error": s.last_error,
             "needs_attention": s.needs_attention,
+            "monitoring": s.monitoring,
             "sync": self._sync_status(e is not None),
         }
 

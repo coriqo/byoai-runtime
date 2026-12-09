@@ -40,6 +40,10 @@ class FakeCoriqo:
         self.policy_have_version: int | None = None
         self.policy_fail = False
         self.policy_requests: list[dict] = []
+        #: Coriqo's monitoring seat word on the policy answer ("on"/"off"), None = omitted.
+        self.policy_monitoring: str | None = None
+        #: Body of a refused events answer (events_status != 200).
+        self.events_error: dict = {"error": "x"}
         #: GET /api/v1/checkpoints/public-keys — the already-enrolled path.
         self.public_keys: list[dict] = []
         self.public_keys_requests = 0
@@ -70,7 +74,7 @@ class FakeCoriqo:
         if request.url.path == "/v1/shield/events":
             body = json.loads(gzip.decompress(request.content))
             if self.events_status != 200:
-                return httpx.Response(self.events_status, json={"error": "x"})
+                return httpx.Response(self.events_status, json=self.events_error)
             self.events.append(body)
             self.order.append("events")
             if self.lose_reply:
@@ -81,9 +85,12 @@ class FakeCoriqo:
             if self.policy_fail:
                 return httpx.Response(500, json={"detail": "nope"})
             self.policy_requests.append(json.loads(gzip.decompress(request.content)))
+            seat = {"monitoring": self.policy_monitoring} if self.policy_monitoring else {}
+            if self.policy_monitoring == "off":
+                return httpx.Response(200, json={"changed": False, "version": None, **seat})
             if self.policy_changed:
-                return httpx.Response(200, json={"changed": True, "envelope": self.policy_envelope})
-            return httpx.Response(200, json={"changed": False, "version": self.policy_have_version})
+                return httpx.Response(200, json={"changed": True, "envelope": self.policy_envelope, **seat})
+            return httpx.Response(200, json={"changed": False, "version": self.policy_have_version, **seat})
         if request.url.path == "/api/v1/checkpoints/public-keys":
             self.public_keys_requests += 1
             if self.public_keys_down:
@@ -1459,3 +1466,95 @@ def test_a_held_message_that_leaves_the_feed_is_still_sent(sync):
     pub.tick()
     sent = [e for b in coriqo.events for e in b.get("events", [])]
     assert [e["provider"] for e in sent] == ["google"]
+
+
+# -- monitoring seats: a computer without one is local-only ------------------
+
+def test_a_402_not_licensed_pauses_sync_and_drops_what_was_waiting(sync):
+    pub, coriqo, clock, policy, add = sync
+    coriqo.events_status = 402
+    coriqo.events_error = {"error": "monitoring_not_licensed"}
+    add(2)
+    pub.tick()
+    st = pub.status()
+    assert st["monitoring"] == "off" and pub.policy_status()["monitoring"] == "off"
+    assert st["sync"]["pending"] == 0 and st["sync"]["last_error"] is None
+    assert pub.state.sync_next_attempt_at == 0     # a pause, not a backoff
+    # Paused (and Coriqo's policy answer agrees): nothing is collected, sent or
+    # sealed out, but the chain keeps sealing here.
+    coriqo.policy_monitoring = "off"
+    sent_cp = len(coriqo.batches)
+    height = pub.seals.height
+    add(3)
+    clock.t += 7 * 3600
+    pub.tick()
+    pub.publish_now()
+    assert len(coriqo.batches) == sent_cp and pub.seals.height == height + 3
+    assert pub.state.sync_outbox == [] and len(coriqo.events) == 0
+
+
+def test_a_402_in_fastapi_detail_shape_is_also_a_pause(sync):
+    pub, coriqo, clock, policy, add = sync
+    coriqo.events_status = 402
+    coriqo.events_error = {"detail": {"error": "monitoring_not_licensed"}}
+    add(1)
+    pub.tick()
+    assert pub.status()["monitoring"] == "off"
+
+
+def test_any_other_402_is_still_a_retry(sync):
+    pub, coriqo, clock, policy, add = sync
+    coriqo.events_status = 402
+    coriqo.events_error = {"error": "payment_required"}
+    add(1)
+    pub.tick()
+    assert pub.status()["monitoring"] is None and pub.status()["sync"]["pending"] == 1
+
+
+def test_policy_monitoring_off_pauses_and_keeps_the_applied_policy(sync, tmp_path):
+    pub, coriqo, clock, policy, add = sync
+    pub.managed_policy_path = tmp_path / "managed.json"
+    key = _server_key()
+    pub.state.policy_key_id, pub.state.policy_public_key = "coriqo-v1", _pub_hex(key)
+    coriqo.policy_changed, coriqo.policy_envelope = True, _policy_envelope(key)
+    pub.poll_policy(force=True)
+    applied = load_managed_policy(pub.managed_policy_path)
+    assert applied and pub.status()["monitoring"] is None
+    coriqo.policy_monitoring = "off"
+    clock.t += 601
+    pub.poll_policy()
+    assert pub.status()["monitoring"] == "off"
+    assert load_managed_policy(pub.managed_policy_path) == applied   # the last signed policy stays
+    assert pub.policy_status() == {"error": None, "monitoring": "off"}
+
+
+def test_monitoring_on_again_starts_from_that_moment_with_no_backlog(sync):
+    pub, coriqo, clock, policy, add = sync
+    coriqo.policy_monitoring = "off"
+    pub.tick()
+    add(3)                                   # while not monitored
+    clock.t += 3600
+    pub.tick()
+    assert coriqo.events == [] and coriqo.batches == []
+    coriqo.policy_monitoring = "on"
+    clock.t += 601
+    pub.tick()                               # the poll resumes; nothing from before is owed
+    assert pub.status()["monitoring"] == "on"
+    clock.t += 120
+    add(1)
+    pub.tick()
+    assert [len(b["events"]) for b in coriqo.events] == [1]
+    assert coriqo.batches                    # checkpoints flow again
+
+
+def test_an_answer_without_the_field_resumes_a_paused_computer(sync):
+    pub, coriqo, clock, policy, add = sync
+    coriqo.events_status = 402
+    coriqo.events_error = {"error": "monitoring_not_licensed"}
+    add(1)
+    pub.tick()
+    assert pub.status()["monitoring"] == "off"
+    coriqo.events_status = 200
+    clock.t += 601
+    pub.tick()
+    assert pub.status()["monitoring"] == "on"

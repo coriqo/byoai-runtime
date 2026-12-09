@@ -8,10 +8,12 @@
  * worker redeems). Nothing here touches the page: every outcome is a plain result the page turns into
  * its own screen.
  *
- * Result: { ok: true, link } when this computer is connected (or already was), else
+ * Result: { ok: true, link } when this computer is connected (or already was). A Coriqo with monitoring seats
+ * may connect it without one: then also `monitoring: 'off'` and `text` (neutral, not an error: it is protected
+ * here and reports nothing), and the link record carries `monitoring`, `can_upgrade`, `upgrade_url`. Else
  * { ok: false, code, text, ... } where code is one of
  *   'sign_in'    the sign-in is gone (cleared here); the page goes back to Sign in with `text`
- *   'limit'      over the plan's devices (`upgradeUrl` when Coriqo gave one)
+ *   'limit'      over the plan's devices (`upgradeUrl` when Coriqo gave one; only an older Coriqo says this)
  *   'host'       Shield has not been allowed this Coriqo address (`hostState`, `waitCtx` to wait for it)
  *   'host_not_allowed'  Shield refused the address outright (`sentBase` names it)
  *   'fail'       anything else, said in `text`
@@ -53,8 +55,19 @@
     const fail = (text, extra = {}) => ({ ok: false, code: 'fail', text, ...extra })
     const linked = async (link) => {
       await local.set({ [LINK_KEY]: link })
+      // A fresh link's own word on monitoring replaces any earlier one (none from an older Coriqo).
+      if (link.monitoring === 'on' || link.monitoring === 'off') await local.set({ [L.MONITORING_KEY]: { state: link.monitoring, at: Date.now() } })
+      else if (!link.connected) await local.remove(L.MONITORING_KEY) // Shield's own enrolment keeps Shield's word
       await L.dropAccessToken(local) // linked: only the refresh token is kept from here on
+      if (link.monitoring === 'off') return { ok: true, link, monitoring: 'off', text: L.linkedNotMonitoredText(link.tenant) }
       return { ok: true, link }
+    }
+    // What Coriqo said about the seat, kept on the link record (only what it gave).
+    const seat = (grant) => {
+      if (!grant.monitoring) return {}
+      const out = { monitoring: grant.monitoring }
+      if (grant.canUpgrade && grant.upgradeUrl) { out.can_upgrade = true; out.upgrade_url = grant.upgradeUrl }
+      return out
     }
 
     if (!(await deps.policyEnabled())) return fail(OFF_TEXT)
@@ -115,7 +128,7 @@
       const enrolled = await L.linkLocalShield({ fetchImpl: deps.fetch, endpoint: check.endpoint, base, token: grant.token, pairSecret })
       // The id Coriqo gave this computer (Shield's enrolment), for the link to its page.
       const deviceId = typeof enrolled?.device_id === 'string' ? enrolled.device_id : undefined
-      return await linked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, at: Date.now() })
+      return await linked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, ...seat(grant), at: Date.now() })
     } catch (err) {
       const m = err?.message || ''
       if (err?.hostState) return { ok: false, code: 'host', hostState: err.hostState, waitCtx, text: '' }
@@ -170,7 +183,7 @@
       // The id Coriqo gave this browser (kept by the worker when it redeemed the token).
       const browserDevice = (await local.get('coriqo_browser_device'))?.coriqo_browser_device
       const deviceId = typeof browserDevice?.device_id === 'string' ? browserDevice.device_id : undefined
-      return await linked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, kind: 'browser', at: Date.now() })
+      return await linked({ tenant, device_index: grant.deviceIndex, device_limit: grant.deviceLimit, device_id: deviceId, kind: 'browser', ...seat(grant), at: Date.now() })
     }
   }
 
@@ -183,7 +196,7 @@
     current = (async () => {
       let r
       try { r = await link(deps, opts) } catch { r = { ok: false, code: 'fail', text: "Couldn't connect. Check your connection and try again." } }
-      const end = r.ok ? { state: 'done', tenant: r.link?.tenant || opts.tenant || null, at: Date.now() }
+      const end = r.ok ? { state: 'done', tenant: r.link?.tenant || opts.tenant || null, at: Date.now(), ...(r.monitoring ? { monitoring: r.monitoring } : {}) }
         : { state: 'failed', code: r.code, text: r.text || '', tenant: opts.tenant || null, at: Date.now() }
       try { await local.set({ [JOB_KEY]: end }) } catch { /* the answer still goes back */ }
       return r

@@ -369,6 +369,14 @@ function showLinked(link) {
     : 'This computer is connected to Coriqo.'
   el('linked-device').textContent = L.linkDevice(link)
   el('linked-device').hidden = !L.linkDevice(link)
+  // Connected without a monitoring seat: said plainly, as a connection, never as an error.
+  const off = link.monitoring === 'off'
+  if (off) el('linked-text').textContent = L.linkedNotMonitoredText(link.tenant)
+  const n = off ? L.monitoringNotice(link, null) : null
+  el('linked-monitoring').hidden = !n
+  el('linked-monitoring-ask').textContent = n?.ask || ''
+  el('linked-upgrade').hidden = !n?.upgradeUrl
+  if (n?.upgradeUrl) el('linked-upgrade').href = n.upgradeUrl
   el('linked-card').hidden = false
   el('connect-card').hidden = true
   el('page-title').textContent = 'Shield is connected'

@@ -461,11 +461,12 @@ class ShieldConsoleAPI:
 
         managed = managed_summary(load_managed_policy(self.cfg.managed_policy_path))
         try:
-            pol_error = self.publisher.policy_status().get("error")
+            pol = self.publisher.policy_status()
+            pol_error, monitoring = pol.get("error"), pol.get("monitoring")
         except Exception:  # noqa: BLE001 - a missing publisher must not blank the page
-            pol_error = None
+            pol_error, monitoring = None, None
         if managed is not None:
-            managed = {**managed, "error": pol_error}
+            managed = {**managed, "error": pol_error, "monitoring": monitoring}
 
         # Invariant 4: the sharing disclosure exists whenever a recipient is
         # named OR the level is above seal — a level above seal is disclosed

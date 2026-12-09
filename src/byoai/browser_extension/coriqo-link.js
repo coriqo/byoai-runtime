@@ -317,9 +317,20 @@
     return parseIdentity(b)
   }
 
+  // Only an https link is shown as a link; anything else is dropped (null).
+  function httpsUrl(v) {
+    try {
+      const u = new URL(v)
+      return u.protocol === 'https:' ? u.toString() : null
+    } catch { return null }
+  }
+
   // Ask Coriqo for a one-time enrolment token for this device. A refusal for
   // the device count is a normal answer, not an error: it comes back as
   // `{ ok: false, reason: 'device_limit_reached', ... }` and is never retried.
+  // A Coriqo with monitoring seats never refuses for the count: every computer may link, and the answer says
+  // whether this one is monitored (`monitoring` 'on'|'off', null from an older Coriqo), with the seats and,
+  // for someone who may buy more (`canUpgrade`), where to (`upgradeUrl`). The 402/409 branch stays for older servers.
   // `deviceKind: 'browser'` is the extension on its own (its own key, no desktop Shield); Coriqo then
   // requires the proof and keeps the device to its policy and daily counts.
   async function requestEnrolGrant({ fetchImpl, base, accessToken, tenant, device, proof, deviceKind }) {
@@ -358,17 +369,11 @@
       let body = {}
       try { body = await res.json() } catch { /* keep the generic refusal */ }
       const d = body?.detail && typeof body.detail === 'object' ? body.detail : body
-      let upgradeUrl = null
-      try {
-        // Only an https link is shown as a link; anything else is dropped.
-        const u = new URL(d.upgrade_url)
-        if (u.protocol === 'https:') upgradeUrl = u.toString()
-      } catch { /* none */ }
       return {
         ok: false, reason: 'device_limit_reached',
         limit: Number.isInteger(d.limit) ? d.limit : null,
         count: Number.isInteger(d.count) ? d.count : null,
-        upgradeUrl,
+        upgradeUrl: httpsUrl(d.upgrade_url),
       }
     }
     if (!res.ok) return { ok: false, reason: 'server', status: res.status }
@@ -379,6 +384,11 @@
       deviceIndex: Number.isInteger(body.device_index) ? body.device_index : null,
       deviceLimit: Number.isInteger(body.device_limit) ? body.device_limit : null,
       billingState: typeof body.billing_state === 'string' ? body.billing_state : null,
+      monitoring: MONITORING.includes(body.monitoring) ? body.monitoring : null,
+      seatsUsed: Number.isInteger(body.seats_used) ? body.seats_used : null,
+      seatsLicensed: Number.isInteger(body.seats_licensed) ? body.seats_licensed : null,
+      canUpgrade: body.can_upgrade === true,
+      upgradeUrl: httpsUrl(body.upgrade_url),
     }
   }
 
@@ -624,11 +634,44 @@
     const device = linkDevice(link)
     return `Connected to Coriqo${link.tenant ? `: ${workspaceName(link.tenant)}` : ''}.${device ? ` ${device}` : ''}`
   }
-  // "Device 2 of 5." when Coriqo gave the count, else ''.
+  // "Device 2 of 5." when Coriqo gave the count, else ''. A computer that is not monitored holds no seat: ''.
   function linkDevice(link) {
+    if (link?.monitoring === 'off') return ''
     return Number.isInteger(link?.device_index)
       ? `Device ${link.device_index}${Number.isInteger(link.device_limit) ? ` of ${link.device_limit}` : ''}.` : ''
   }
+  // ---- monitoring seats ----------------------------------------------------------------------------
+  // Linking is free; monitoring (reporting to Coriqo, the managed policy) is licensed per computer. A computer
+  // without a seat is protected here with its own settings and reports nothing. MONITORING_KEY holds the latest
+  // word ({ state: 'on'|'off', at, resumed_at? }, written by the worker); the link record keeps the link's answer.
+  const MONITORING = ['on', 'off']
+  const MONITORING_KEY = 'coriqo_monitoring'
+  const RESUMED_SHOW_MS = 3 * 24 * 60 * 60 * 1000
+  const ASK_ADMIN_TEXT = 'Ask your Coriqo admin to turn on monitoring.'
+  const wsOrCoriqo = (tenant) => (tenant ? workspaceName(tenant) : 'Coriqo')
+  // The link result's sentence for a computer connected without a seat: neutral, never an error.
+  function linkedNotMonitoredText(tenant) {
+    return `Connected to ${wsOrCoriqo(tenant)}. This computer is protected here; your organization hasn't turned on `
+      + 'monitoring for it yet, so nothing is reported to Coriqo.'
+  }
+  // What the popup says about monitoring, or null when there is nothing to say (monitored, unknown, not linked):
+  //   { kind: 'off', text, ask, upgradeUrl }   not monitored: `ask` for members, `upgradeUrl` only when Coriqo
+  //                                            said this person can buy (can_upgrade) and gave an https link
+  //   { kind: 'on', text }                     monitoring came on in the last 3 days
+  function monitoringNotice(link, mon, now = Date.now()) {
+    if (!isLinked(link)) return null
+    const state = MONITORING.includes(mon?.state) ? mon.state : (MONITORING.includes(link.monitoring) ? link.monitoring : null)
+    const ws = wsOrCoriqo(link.tenant)
+    if (state === 'off') {
+      const upgradeUrl = link.can_upgrade === true ? httpsUrl(link.upgrade_url) : null
+      return { kind: 'off', text: `Protected on this computer only. Not monitored by ${ws}.`, ask: upgradeUrl ? '' : ASK_ADMIN_TEXT, upgradeUrl }
+    }
+    if (state === 'on' && Number.isFinite(mon?.resumed_at) && now - mon.resumed_at >= 0 && now - mon.resumed_at < RESUMED_SHOW_MS) {
+      return { kind: 'on', text: `Monitoring is now on. Only what happens from now on is reported to ${ws}.` }
+    }
+    return null
+  }
+
   // This computer's page in Coriqo, in the workspace the person signed in to. Coriqo's sign-in page
   // opens on that workspace (`tenant`) and goes on to `next`; someone already signed in to it goes
   // straight there. With the device Coriqo gave this computer, its own page; before it is
@@ -764,7 +807,7 @@
   }
 
   const api = { dashboardUrl, linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, acceptJoinClose, JOIN_CLOSE,CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, refreshTokens, usableSession, extensionSession, renewAt, dropAccessToken, closeStorageToContentScripts, SESSION_KEY, ENDED_KEY, SIGN_IN_ENDED_TEXT, RENEW_MARGIN_MS, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
-    requestEnrolGrant, requestProofNonce, shieldEnrolment, adoptShieldLink, enrolledLink, isLinked, linkHostState, hostStateText, hostStateItText, awaitingText, AWAITING, PENDING_LINK_KEY, requestDeviceProof, linkLocalShield, verifiedShieldKey }
+    requestEnrolGrant, requestProofNonce, httpsUrl, MONITORING_KEY, ASK_ADMIN_TEXT, linkedNotMonitoredText, monitoringNotice, shieldEnrolment, adoptShieldLink, enrolledLink, isLinked, linkHostState, hostStateText, hostStateItText, awaitingText, AWAITING, PENDING_LINK_KEY, requestDeviceProof, linkLocalShield, verifiedShieldKey }
   root.CoriqoLink = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

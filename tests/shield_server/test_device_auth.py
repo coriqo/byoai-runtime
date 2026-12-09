@@ -124,7 +124,7 @@ async def test_absent_sent_at_is_accepted(async_client, store):
     payload, headers = signed_headers(priv, device_id, body)
     r = await async_client.post("/v1/shield/policy", content=payload, headers=headers)
     assert r.status_code == 200
-    assert r.json() == {"changed": False, "version": None}
+    assert r.json() == {"changed": False, "version": None, "monitoring": "on"}
 
 
 async def test_reenrol_same_key_is_idempotent(async_client, store):

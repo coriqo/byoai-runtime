@@ -363,32 +363,37 @@ function extract(src, name) {
   if (s < 0) throw new Error(name)
   return src.slice(s, src.indexOf('\n}\n', s) + 2)
 }
-async function tick({ pinned, shieldUp = false, share, managed, consent = true, device = DEVICE, state = {}, mode = 'proxy', discovered }) {
+async function tick({ pinned, shieldUp = false, share, managed, consent = true, device = DEVICE, state = {}, mode = 'proxy', discovered, answers = [], extraStore = {}, opts = { force: true } }) {
   const bgSrc = read('background.js')
   const consts = bgSrc.slice(bgSrc.indexOf('const BROWSER_DEVICE_KEY'), bgSrc.indexOf('async function managedBrowserSync'))
-  const code = consts + ['managedBrowserSync', 'shieldAnswers', 'desktopShieldPresent', 'browserSyncTick'].map((n) => extract(bgSrc, n)).join('\n')
+  const code = consts + ['managedBrowserSync', 'shieldAnswers', 'desktopShieldPresent', 'noteMonitoring', 'browserSyncTick', 'browserSyncRound']
+    .map((n) => extract(bgSrc, n)).join('\n')
     + `\nconst RECEIPT_KEY = ${/const RECEIPT_KEY = ('[^']+')/.exec(bgSrc)[1]}`
+    + '\nlet accountEpoch = 0\nconst receiptDeps = () => ({ get: async () => [] })'
     + '\nlet browserSyncBusy = false\nreturn browserSyncTick'
   const store = { coriqo_browser_device: device, coriqo_browser_share: share, coriqo_browser_state: state, local_counts: LOCAL, pinned_shield: pinned,
-    ai_discovered: discovered }
+    ai_discovered: discovered, ...extraStore }
   const coriqoCalls = []
   const bodies = []
   const fetchImpl = async (url, init) => {
     if (String(url).startsWith('http://127.0.0.1')) { if (shieldUp) return { status: 200, ok: true }; throw new TypeError('refused') }
     coriqoCalls.push(url)
     bodies.push(JSON.parse(init.body))
-    return { status: 200, ok: true, json: async () => ({}) }
+    const a = answers.shift() ?? { status: 200, body: {} }
+    return { status: a.status, ok: a.status >= 200 && a.status < 300, json: async () => a.body }
   }
   const chrome = { storage: {
-    local: { get: async (keys) => Object.fromEntries([].concat(keys).map((k) => [k, store[k]])), set: async (o) => { Object.assign(store, o) } },
+    local: { get: async (keys) => Object.fromEntries([].concat(keys).map((k) => [k, store[k]])), set: async (o) => { Object.assign(store, o) },
+      remove: async (keys) => { for (const k of [].concat(keys)) delete store[k] } },
     managed: { get: async () => (managed ? { coriqo_browser_sync: managed } : {}) },
   } }
   const key = await vectorKey()
-  const g = { BrowserSync: S, BrowserKey: { sign: signWith(key) }, ShieldReceipts: RECEIPTS, ShieldAccountStore: ACCOUNT_STORE, RekorAnchor: REKOR }
+  const g = { BrowserSync: S, BrowserKey: { sign: signWith(key) }, ShieldReceipts: RECEIPTS, ShieldAccountStore: ACCOUNT_STORE, RekorAnchor: REKOR,
+    CoriqoLink: { MONITORING_KEY: 'coriqo_monitoring' } }
   const fn = new Function('chrome', 'fetch', 'globalThis', 'crypto', 'restore', 'consentOn', 'STATS', 'PIN_KEY', 'getEndpoint', 'RULE_TIERS', 'DISC', 'discoveryMode', code)(
     chrome, fetchImpl, g, webcrypto, async () => {}, consent, { KEY: 'local_counts' }, 'pinned_shield',
     async () => 'http://127.0.0.1:17831/api/browser', TIERS, DISC, async () => mode)
-  const outcome = await fn({ force: true })
+  const outcome = await fn(opts)
   return { outcome, coriqoCalls, store, bodies }
 }
 
@@ -425,5 +430,35 @@ describe('service worker uploader gating', () => {
     expect((await tick({ state: { stopped: 'admin_off' } })).coriqoCalls).toEqual([])
     expect((await tick({ state: { stopped: 'disconnected' } })).coriqoCalls).toEqual([])
     expect((await tick({ device: null })).coriqoCalls).toEqual([])
+  })
+})
+
+describe('service worker without a monitoring seat', () => {
+  const OFF = { status: 200, body: { changed: false, version: null, monitoring: 'off' } }
+  it('pauses on monitoring "off", records it for the popup, and sends no counts', async () => {
+    const r = await tick({ answers: [OFF] })
+    expect(r.outcome).toBe('not_licensed')
+    expect(r.coriqoCalls).toEqual(['https://app.coriqo.io/v1/shield/policy'])
+    expect(r.store.coriqo_browser_state).toMatchObject({ paused: 'not_licensed', monitoring: 'off' })
+    expect(r.store.coriqo_monitoring).toMatchObject({ state: 'off' })
+  })
+  it('on again: resumes, then sends only what grows from that moment, and says monitoring is now on', async () => {
+    const paused = (await tick({ answers: [OFF] })).store
+    const state = { ...paused.coriqo_browser_state, policy_checked_at: 0 }
+    const r = await tick({ state, extraStore: { coriqo_monitoring: paused.coriqo_monitoring },
+      answers: [{ status: 200, body: { changed: false, monitoring: 'on' } }] })
+    // One policy question, then a fresh round: nothing grew since the reset baseline, so nothing is uploaded.
+    expect(r.coriqoCalls).toEqual(['https://app.coriqo.io/v1/shield/policy'])
+    expect(r.outcome).toBe('nothing')
+    expect(r.store.coriqo_browser_state).toMatchObject({ paused: null, monitoring: 'on' })
+    expect(r.store.coriqo_monitoring).toMatchObject({ state: 'on' })
+    expect(Number.isFinite(r.store.coriqo_monitoring.resumed_at)).toBe(true)
+  })
+  it('the popup re-check asks again a minute after the last answer, not sooner', async () => {
+    const paused = (await tick({ answers: [OFF] })).store.coriqo_browser_state
+    const soon = await tick({ state: paused, opts: { force: true, recheck: true } })
+    expect(soon.coriqoCalls).toEqual([])
+    const later = await tick({ state: { ...paused, policy_checked_at: Date.now() - 61_000 }, answers: [OFF], opts: { force: true, recheck: true } })
+    expect(later.coriqoCalls).toEqual(['https://app.coriqo.io/v1/shield/policy'])
   })
 })

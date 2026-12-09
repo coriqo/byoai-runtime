@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Coriqo Shield monitoring seats: linking a computer is free; monitoring it (reporting to Coriqo, the managed policy) is licensed per computer. A computer linked without a seat is local-only: it keeps checking and redacting with its own settings and sends nothing.
+  - Extension: the enrol answer's `monitoring`, `seats_used`, `seats_licensed`, `upgrade_url` and `can_upgrade` are read (`CoriqoLink.requestEnrolGrant`); the 402/409 `device_limit_reached` answer of older servers is still understood. A link without a seat is a success, not an error: "Connected to <workspace>. This computer is protected here; your organization hasn't turned on monitoring for it yet, so nothing is reported to Coriqo." The popup shows a neutral line, "Protected on this computer only. Not monitored by <workspace>.", with "Ask your Coriqo admin to turn on monitoring", or a *Turn on monitoring* link only when Coriqo says the person can buy. Opening the popup while not monitored asks Coriqo again (at most once a minute).
+  - Extension (browser on its own): a policy answer `monitoring: "off"` or an events 402 `monitoring_not_licensed` pauses sharing (`BrowserSync.classify` → `not_licensed`, not a stop: it is not in `STOPS`). While paused only the policy is asked, every 6 hours. When it answers again, sharing starts from that moment: the `sent` baseline is reset, receipts made meanwhile fold into one gap, account rows read meanwhile are dropped, and the popup says "Monitoring is now on" for three days. The latest answer is kept in `coriqo_monitoring`.
+  - Shield app: `poll_policy` and the activity sync pause the same way (`Publisher.unmonitored()`): no events, gaps or checkpoints are sent and the queue is dropped; the local seal chain keeps sealing and a managed policy already applied stays applied. Monitoring on again starts sharing from that moment. `GET /api/policy` exposes `managed.monitoring` (`on`, `off` or null), and the Shield status and console carry it too.
+  - Self-hosted Shield server: `POST /v1/shield/policy` answers `monitoring: "on"` (it has no seat licensing).
+
+### Changed
+- Extension sign-in page: the note under *Connect this computer* now says connecting is free and that the organisation decides which computers it monitors, instead of "Your plan may charge for each extra computer".
+
 ### Fixed
 - Extension: a link that is "Awaiting approval" for the Coriqo address now waits in the service worker instead of the sign-in page. It checks every half minute for up to a day and connects as soon as the address is allowed, with a "You're all set" notification, even after the page is closed. Before, closing the page stopped the wait, although the popup still said "You'll be connected as soon as they do". Only the address, workspace and share choice are kept (`coriqo_link_wait`), never the pairing secret.
 - Extension sign-in: a browser with no Shield app (and none ever paired) now connects itself to Coriqo right after sign-in, as a computer with Shield already did, instead of waiting for Connect. Once connected after a sign-in, the sign-in tab closes itself after a few seconds ("Keep it open" stops it).

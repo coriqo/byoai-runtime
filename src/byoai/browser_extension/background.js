@@ -141,6 +141,8 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
     const res = await fetch(`${endpoint.replace(/\/api\/browser$/, '')}/api/policy`, { cache: 'no-store' })
     if (!res.ok) return
     const p = await res.json()
+    // Shield's word on this computer's monitoring seat (managed.monitoring), for the popup's line.
+    noteMonitoring(p?.managed?.monitoring)
     const apps = {}
     for (const app of POLICY_APPS) if (typeof p?.apps?.[app] === 'boolean') apps[app] = p.apps[app]
     const actions = {}
@@ -1437,8 +1439,32 @@ async function ensureBrowserSyncAlarm() {
   } catch { /* the next start tries again */ }
 }
 
+/*
+ * Whether Coriqo monitors this computer (a licensed seat), for the popup: { state: 'on'|'off', at, resumed_at? }.
+ * Written from the link answer (link-job.js), the browser's own policy rounds (browser-sync.js), and Shield's
+ * managed.monitoring when a Shield app is here. `resumed_at` marks off -> on, so the popup can say monitoring is
+ * now on. Anything but 'on'/'off' (an older Coriqo that never says) changes nothing.
+ */
+async function noteMonitoring(next) {
+  if (next !== 'on' && next !== 'off') return
+  try {
+    const K = globalThis.CoriqoLink.MONITORING_KEY
+    const was = (await chrome.storage.local.get(K))[K] || null
+    if (was?.state === next) return
+    const rec = { state: next, at: Date.now() }
+    if (next === 'on' && was?.state === 'off') rec.resumed_at = Date.now()
+    await chrome.storage.local.set({ [K]: rec })
+  } catch { /* the popup falls back to the link record */ }
+}
+
+// A round, and when it ended with monitoring back on ('resumed'), a fresh one that sends from that moment.
+async function browserSyncTick(opts = {}) {
+  const outcome = await browserSyncRound(opts)
+  return outcome === 'resumed' ? browserSyncRound({ force: true }) : outcome
+}
+
 let browserSyncBusy = false
-async function browserSyncTick({ force = false } = {}) {
+async function browserSyncRound({ force = false, recheck = false } = {}) {
   if (browserSyncBusy) return null
   browserSyncBusy = true
   try {
@@ -1469,11 +1495,21 @@ async function browserSyncTick({ force = false } = {}) {
       receipts: { all: store[globalThis.ShieldReceipts.KEY], acked: store[RECEIPT_KEY], signedBytes: globalThis.ShieldReceipts.signedBytes }, localCounts: store[STATS.KEY], tiers: RULE_TIERS,
       accountStore: store[globalThis.ShieldAccountStore.KEY], validateAccount: globalThis.ShieldAccountStore.validate,
       anchors: { all: store[globalThis.RekorAnchor.ANCHORS_KEY], ackedAt: state.anchors_acked_at },
-      now: Date.now(), save,
+      now: Date.now(), save, recheck,
     })
     // Toggled or disconnected while the request was out: that choice wins over this answer.
     if (!(await stillCurrent())) return 'off'
+    if (outcome === 'resumed') {
+      // Monitoring is on again: like sharing turned back on, nothing from the unmonitored time is sent. Receipts
+      // made meanwhile fold into one gap (the chain continues), and account rows read meanwhile are dropped.
+      accountEpoch++
+      await chrome.storage.local.remove([globalThis.ShieldAccountStore.KEY])
+      try { await globalThis.ShieldReceipts.foldUnsent(store[RECEIPT_KEY], receiptDeps()) } catch { /* a record, not a dependency */ }
+      next.last_attempt_at = 0
+    }
     await save(next)
+    if (outcome === 'not_licensed') await noteMonitoring('off')
+    else if (next.monitoring === 'on') await noteMonitoring('on')
     // Then, on its own, the spotted sites (browser-sync.js discoveredOnce): its outcome never touches the counts' state.
     if (broad) {
       try {
@@ -1583,7 +1619,19 @@ async function handleBrowserLink(msg) {
     case 'agent.browserLinkStatus': {
       const shield = !!store[PIN_KEY] || await shieldAnswers()
       return { shield, device: device ? { tenant: device.tenant } : null, share: S.sharePolicy(managed, store[BROWSER_SHARE_KEY]),
-        stopped: state.stopped || null, lastOkAt: state.last_ok_at || null, lastError: state.last_error || null }
+        stopped: state.stopped || null, lastOkAt: state.last_ok_at || null, lastError: state.last_error || null,
+        paused: state.paused || null }
+    }
+    case 'agent.browserMonitoringRecheck': {
+      // The popup opened while this computer is not monitored: ask Coriqo again now (at most once a minute),
+      // through Shield when it is here (it polls Coriqo itself), else this browser's own policy round.
+      const K = globalThis.CoriqoLink.MONITORING_KEY
+      const before = (await chrome.storage.local.get(K))[K]
+      if (before?.state === 'off') {
+        if (await desktopShieldPresent()) await refreshPolicy(await getEndpoint())
+        else await browserSyncTick({ force: true, recheck: true })
+      }
+      return { ok: true, monitoring: ((await chrome.storage.local.get(K))[K] || {}).state || null }
     }
     case 'agent.browserKey': {
       // Only for a browser with no desktop Shield: with one, the Shield's key is the device key.
