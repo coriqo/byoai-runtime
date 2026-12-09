@@ -89,11 +89,15 @@ function sendBg(msg) {
 }
 
 // Resolves true only once a session was stored; every other outcome is false.
-async function onOAuth() {
-  if (!(await getPolicy()).enabled) { setMsg('request-msg', OFF_TEXT, 'bad'); return false }
-  chrome.storage.local.remove(SKIP_KEY)
+// silent: no window. Coriqo answers at once when someone is signed in there (it allows its own extension's link
+// request without a click), so a person whose sign-in here ended is simply signed back in. Anything Coriqo would
+// have to show (its sign-in page) ends the attempt after SILENT_MS, quietly: the caller then offers Sign in.
+const SILENT_MS = 6000
+async function onOAuth({ silent = false } = {}) {
+  if (!(await getPolicy()).enabled) { if (!silent) setMsg('request-msg', OFF_TEXT, 'bad'); return false }
+  if (!silent) chrome.storage.local.remove(SKIP_KEY)
   el('oauth-start').disabled = true
-  setMsg('request-msg', 'Opening Coriqo…')
+  setMsg('request-msg', silent ? 'Signing you back in to Coriqo…' : 'Opening Coriqo…')
   try {
     const L = globalThis.CoriqoLink
     const base = await getApiBase()
@@ -106,7 +110,9 @@ async function onOAuth() {
     // region and Coriqo picks. The workspace list after sign-in is still there to change it.
     const tenantHint = [linked?.tenant, (await chrome.storage.local.get(SESSION_KEY))[SESSION_KEY]?.tenant_slug].find((t) => typeof t === 'string' && L.isTenantSlug(t))
     const url = L.buildAuthorizeUrl({ base, clientId, redirectUri, challenge: pkce.challenge, state: pkce.state, tenant: tenantHint, region: regionHint })
-    const returned = await chrome.identity.launchWebAuthFlow({ url, interactive: true })
+    const returned = await chrome.identity.launchWebAuthFlow(silent
+      ? { url, interactive: false, abortOnLoadForNonInteractive: false, timeoutMsForNonInteractive: SILENT_MS }
+      : { url, interactive: true })
     const code = L.parseRedirect(returned, { redirectUri, state: pkce.state })
     const t = await L.exchangeCode({ fetchImpl: fetch, base, clientId, redirectUri, code, verifier: pkce.verifier })
     const list = t.tenants.length ? t.tenants : (t.tenant_slug ? [t.tenant_slug] : [])
@@ -128,6 +134,7 @@ async function onOAuth() {
     }
     return true
   } catch (err) {
+    if (silent) { setMsg('request-msg', ''); return false } // the caller offers Sign in
     const m = err?.message || ''
     setMsg('request-msg',
       m === 'denied' || /canceled|cancelled|did not approve/i.test(m) ? 'Sign-in was cancelled.'
@@ -648,8 +655,16 @@ async function init() {
     }
   } else {
     showStep('request')
-    const ended = (await chrome.storage.local.get(globalThis.CoriqoLink.ENDED_KEY))[globalThis.CoriqoLink.ENDED_KEY]
-    if (ended) setMsg('request-msg', globalThis.CoriqoLink.SIGN_IN_ENDED_TEXT, 'bad')
+    // Signed in here before and it ended (Coriqo refused a renewal): sign back in without a window while Coriqo
+    // still has an active session. If it has none, the note is reset and the page simply offers Sign in.
+    const L = globalThis.CoriqoLink
+    const ended = (await chrome.storage.local.get(L.ENDED_KEY))[L.ENDED_KEY]
+    if (ended) {
+      busy = true
+      let back = false
+      try { back = await onOAuth({ silent: true }) } finally { busy = false }
+      if (!back) await chrome.storage.local.remove(L.ENDED_KEY)
+    }
   }
 }
 
