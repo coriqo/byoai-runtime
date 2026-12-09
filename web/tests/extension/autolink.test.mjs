@@ -155,6 +155,35 @@ describe.skipIf(SKIP)('linking right after sign-in (real browser)', () => {
     expect(enrols()).toBe(1)
   })
 
+  it('the page closed while awaiting approval: the worker keeps waiting and links once allowed', { timeout: 120_000 }, async () => {
+    const { page, worker, enrols, say, dataDir, host } = await setup({ userinfo: ONE, allowHost: false })
+    await page.waitForFunction(() => /^Awaiting approval/.test(document.getElementById('connect-msg').textContent), { timeout: 30_000, polling: 100 })
+      .catch(async (e) => { throw new Error(`${e.message}; the page said: "${await say()}"`) })
+    const wait = await worker.evaluate(async () => ({
+      kept: (await chrome.storage.local.get('coriqo_link_wait')).coriqo_link_wait,
+      alarm: await chrome.alarms.get('coriqo-link-wait'),
+    }))
+    expect(wait.kept.tenant).toBe('coriqo_msp_usa')
+    expect(wait.kept.until).toBeGreaterThan(Date.now() + 23 * 60 * 60 * 1000) // a day, not the page's half hour
+    expect(JSON.stringify(wait.kept)).not.toMatch(/secret/i) // the pairing secret is read again, never kept here
+    expect(wait.alarm?.periodInMinutes).toBe(0.5)
+    await page.close() // nobody is watching from here on
+    await worker.evaluate(() => linkWaitTick()) // still pending: nothing sent
+    expect(enrols()).toBe(0)
+    execFileSync(pythonPath(), ['-c', 'import sys; from byoai.integrations.shield import main; sys.argv=["byoai-shield", "link-host", "allow", sys.argv[1]]; main()', host],
+      { env: { ...process.env, HOME: dataDir }, encoding: 'utf8' })
+    await worker.evaluate(() => linkWaitTick()) // what the next half-minute alarm does
+    const after = await worker.evaluate(async () => ({
+      link: (await chrome.storage.local.get('coriqo_link')).coriqo_link,
+      left: await chrome.storage.local.get(['coriqo_link_wait', 'coriqo_link_pending']),
+      alarm: await chrome.alarms.get('coriqo-link-wait'),
+    }))
+    expect(after.link?.tenant).toBe('coriqo_msp_usa')
+    expect(after.left).toEqual({})
+    expect(after.alarm).toBeUndefined()
+    expect(enrols()).toBe(1)
+  })
+
   it('too many requests waiting: one plain line, Shield\'s answer under For IT, nothing connected', { timeout: 120_000 }, async () => {
     const { page, enrols, say, host } = await setup({ userinfo: ONE, allowHost: false, queueFull: true })
     await page.waitForFunction(() => document.getElementById('connect-msg').textContent

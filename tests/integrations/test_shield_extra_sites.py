@@ -212,7 +212,9 @@ def test_sign_in_is_offered_but_never_started_by_the_extension_itself():
     # no other tab, window or extension URL is built anywhere else.
     assert len(re.findall(r"\.(?:tabs|windows)\.(?:create|update)\(", rest)) == 1
     assert rest.count("chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') })") == 1
-    assert re.findall(r"getURL\([^)]*\)", rest) == ["getURL('')", "getURL('welcome.html')"]
+    # The one other extension URL: the icon of the "You're all set" notice when a link that waited for the
+    # administrator's approval finishes (linkWaitTick); an image, never a page.
+    assert sorted(re.findall(r"getURL\([^)]*\)", rest)) == ["getURL('')", "getURL('icons/icon128.png')", "getURL('welcome.html')"]
     calls = [m.start() for m in re.finditer(r"handleJoinMessage\(", rest)]
     assert len(calls) == 3  # its definition, the external listener, and Firefox's relay branch
     listener = rest.index("chrome.runtime.onMessageExternal.addListener(")
