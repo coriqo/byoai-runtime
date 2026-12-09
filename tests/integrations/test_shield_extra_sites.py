@@ -176,6 +176,29 @@ def test_sign_in_is_offered_but_never_started_by_the_extension_itself():
     start = code.index("async function handleJoinOnce(msg, sender, L) {")
     end = code.index("\n}\n", start) + 3
     join, rest = code[start:end], code[:start] + code[end:]
+    # The second exception: closing Coriqo's own join tab once this computer is linked (handleJoinClose),
+    # and the click on its "You're all set" notification. Cut out here and checked on their own below.
+    cstart = rest.index("async function handleJoinClose(msg, sender) {")
+    cend = rest.index("\n}\n", cstart) + 3
+    closer, rest = rest[cstart:cend], rest[:cstart] + rest[cend:]
+    nstart = rest.index("chrome.notifications?.onClicked?.addListener((id) => {")
+    nend = rest.index("\n})\n", nstart) + 4
+    note, rest = rest[nstart:nend], rest[:nstart] + rest[nend:]
+    # It reads the link only to let acceptJoinClose decide, closes only the asking tab, opens nothing.
+    assert closer.count("coriqo_link") == 2 and "link: s.coriqo_link })" in closer
+    assert "const v = L.acceptJoinClose({ msg, senderOrigin: sender.origin, senderTabId: sender.tab?.id" in closer
+    assert "\n  if (!v.ok) return { ok: false, retry: v.retry }\n" in closer
+    assert re.findall(r"chrome\.tabs\.\w+\(", closer) == ["chrome.tabs.remove("]
+    assert "chrome.tabs.remove(sender.tab.id)" in closer
+    assert closer.index("if (!v.ok)") < closer.index("chrome.tabs.remove(")
+    assert re.findall(r"getURL\([^)]*\)", closer) == ["getURL('icons/icon128.png')"]
+    assert "login" not in closer.lower() and "coriqo_session" not in closer
+    # The notification opens the dashboard only when the person clicks that one notification.
+    assert "if (id !== JOIN_DONE_NOTE) return" in note
+    assert re.findall(r"getURL\([^)]*\)", note) == ["getURL('dashboard.html')"]
+    assert len(re.findall(r"\.(?:tabs|windows)\.(?:create|update)\(", note)) == 1
+    # The close handler is reached only from the external listener and Firefox's relay branch.
+    assert len(re.findall(r"handleJoinClose\(", rest)) == 2
     # Nothing outside the join hand-off names the sign-in page (however it is spelled together),
     # reads the Coriqo link settings, or calls the hand-off.
     assert "login" not in rest.lower()
@@ -199,7 +222,7 @@ def test_sign_in_is_offered_but_never_started_by_the_extension_itself():
     branch = rest.index("if (msg?.type === 'cs.join') {")
     gate = rest.index("if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0)", branch)
     assert branch < gate < calls[2] < rest.index("\n  }\n", branch)
-    assert "handleJoinMessage(msg.msg, { origin })" in rest[branch:calls[2] + 40]
+    assert "handleJoinMessage(msg.msg, { origin, tab: sender.tab })" in rest[branch:calls[2] + 60]
     # Inside it: the admin policy and the message verdict are real, live checks before the tab.
     assert join.count("login") == 1 and join.count("chrome.tabs.create") == 1
     # Each step is its own statement at the function's top level (two-space indent, whole line),

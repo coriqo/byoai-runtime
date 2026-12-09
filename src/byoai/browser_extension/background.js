@@ -678,11 +678,49 @@ async function handleJoinOnce(msg, sender, L) {
   if (was?.tenant && was.tenant !== verdict.tenant) return false
   // One hand-off at a time: but if the sign-in tab never ran (closed before it loaded), let the page try again after a minute.
   if (was?.accepted === true && Date.now() - (was.accepted_at || 0) < 60_000) return false
-  await chrome.storage.local.set({ coriqo_pending_join: { ...was, accepted: true, accepted_at: Date.now(), connect: verdict.connect, tenant: verdict.tenant } })
+  await chrome.storage.local.set({
+    coriqo_pending_join: { ...was, accepted: true, accepted_at: Date.now(), connect: verdict.connect, tenant: verdict.tenant },
+    // The tab that finished the join, so that tab alone may later ask to be closed (handleJoinClose).
+    ...(Number.isInteger(sender.tab?.id) && verdict.connect
+      ? { [JOIN_TAB_KEY]: { tab: sender.tab.id, origin: sender.origin, state: msg.state, tenant: verdict.tenant, at: Date.now() } } : {}),
+  })
   chrome.tabs.create({ url: chrome.runtime.getURL('login.html?auto=1') })
   return true
 }
+
+// Coriqo's join page, once it sees this computer registered, asks for its own tab to be closed: the person's
+// work is in their browser, the way a sign-in window closes itself when done. The extension says so in a system
+// notification (clicking it opens the dashboard) and closes that one tab. Nothing else can be closed this way:
+// the request must come from the very tab that finished the join, see CoriqoLink.acceptJoinClose.
+const JOIN_TAB_KEY = 'coriqo_join_tab'
+const JOIN_DONE_NOTE = 'coriqo-join-done'
+async function handleJoinClose(msg, sender) {
+  const L = globalThis.CoriqoLink
+  const s = await chrome.storage.local.get([JOIN_TAB_KEY, 'coriqo_link'])
+  const v = L.acceptJoinClose({ msg, senderOrigin: sender.origin, senderTabId: sender.tab?.id, record: s[JOIN_TAB_KEY], link: s.coriqo_link })
+  if (!v.ok) return { ok: false, retry: v.retry }
+  await chrome.storage.local.remove(JOIN_TAB_KEY) // once
+  try {
+    chrome.notifications?.create(JOIN_DONE_NOTE, {
+      type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon128.png'), title: "You're all set",
+      message: `This computer is connected to ${L.workspaceName(v.tenant)}. Shield is on and keeps you signed in.`,
+    })
+  } catch { /* no notification: the extension still shows Connected */ }
+  // A moment for the page to answer before its tab goes.
+  setTimeout(() => { chrome.tabs.remove(sender.tab.id).catch(() => {}) }, 300)
+  return { ok: true }
+}
+chrome.notifications?.onClicked?.addListener((id) => {
+  if (id !== JOIN_DONE_NOTE) return
+  chrome.notifications.clear(id)
+  chrome.tabs.create({ url: chrome.runtime.getURL('dashboard.html') })
+})
+
 chrome.runtime.onMessageExternal.addListener((msg, sender, reply) => {
+  if (msg?.type === globalThis.CoriqoLink.JOIN_CLOSE) {
+    handleJoinClose(msg, sender).then((r) => reply?.(r), () => reply?.({ ok: false }))
+    return true
+  }
   handleJoinMessage(msg, sender).then((ok) => reply?.({ ok }), () => reply?.({ ok: false }))
   return true
 })
@@ -776,7 +814,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (sender.id !== chrome.runtime.id || !sender.tab || sender.frameId !== 0) { reply?.({ ok: false }); return false }
     let origin = sender.origin
     if (!origin) { try { origin = new URL(sender.url).origin } catch { origin = '' } }
-    handleJoinMessage(msg.msg, { origin }).then((ok) => reply?.({ ok }), () => reply?.({ ok: false }))
+    if (msg.msg?.type === globalThis.CoriqoLink.JOIN_CLOSE) {
+      handleJoinClose(msg.msg, { origin, tab: sender.tab }).then((r) => reply?.(r), () => reply?.({ ok: false }))
+      return true
+    }
+    handleJoinMessage(msg.msg, { origin, tab: sender.tab }).then((ok) => reply?.({ ok }), () => reply?.({ ok: false }))
     return true
   }
   if (msg?.type === 'cs.storage.get' || msg?.type === 'cs.storage.set') {

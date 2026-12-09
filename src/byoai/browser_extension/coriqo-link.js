@@ -665,6 +665,20 @@
   function isPendingJoinFresh(pending, now = Date.now()) {
     return !!pending && Number.isFinite(pending.at) && now >= pending.at && now - pending.at <= JOIN_TTL_MS
   }
+  // May Coriqo's join page have its own tab closed now? Only the tab that finished a join this extension
+  // accepted (`record`, kept by the background: tab id, origin, state, workspace, when), from that same tab and
+  // origin within the hour, naming the same state and workspace, and only once this computer is linked to that
+  // workspace. `retry` says the request was right but the link has not landed yet.
+  const JOIN_CLOSE = 'coriqo.join.close'
+  function acceptJoinClose({ msg, senderOrigin, senderTabId, record, link, now = Date.now() }) {
+    const no = { ok: false, retry: false }
+    if (!msg || msg.type !== JOIN_CLOSE || !isPendingJoinFresh(record, now)) return no
+    if (!Number.isInteger(senderTabId) || senderTabId !== record.tab || senderOrigin !== record.origin) return no
+    if (typeof msg.state !== 'string' || !STATE_RE.test(msg.state) || msg.state !== record.state) return no
+    if (typeof msg.tenant !== 'string' || msg.tenant !== record.tenant) return no
+    if (!isLinked(link) || link.tenant !== record.tenant) return { ok: false, retry: true }
+    return { ok: true, retry: false, tenant: record.tenant }
+  }
   function acceptJoinMessage({ msg, senderOrigin, base, pending, now = Date.now() }) {
     const no = { ok: false, connect: false }
     if (!isPendingJoinFresh(pending, now)) return no
@@ -739,7 +753,7 @@
     } catch { return null } finally { clearTimeout(timer) }
   }
 
-  const api = { dashboardUrl, linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, refreshTokens, usableSession, extensionSession, renewAt, dropAccessToken, closeStorageToContentScripts, SESSION_KEY, ENDED_KEY, SIGN_IN_ENDED_TEXT, RENEW_MARGIN_MS, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
+  const api = { dashboardUrl, linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, acceptJoinClose, JOIN_CLOSE,CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, refreshTokens, usableSession, extensionSession, renewAt, dropAccessToken, closeStorageToContentScripts, SESSION_KEY, ENDED_KEY, SIGN_IN_ENDED_TEXT, RENEW_MARGIN_MS, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
     requestEnrolGrant, requestProofNonce, shieldEnrolment, adoptShieldLink, enrolledLink, isLinked, linkHostState, hostStateText, hostStateItText, awaitingText, AWAITING, PENDING_LINK_KEY, requestDeviceProof, linkLocalShield, verifiedShieldKey }
   root.CoriqoLink = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api

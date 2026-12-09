@@ -84,8 +84,9 @@ describe('manifest and service worker', () => {
     expect(schema.properties.shield_port).toMatchObject({ type: 'integer', minimum: 1024, maximum: 65535 })
   })
   it('adds no permission (managed storage needs none)', () => {
-    // nativeMessaging is the pairing proof (shield_native), not managed storage.
-    expect(manifest.permissions).toEqual(['storage', 'nativeMessaging', 'activeTab', 'alarms', 'scripting', 'identity'])
+    // nativeMessaging is the pairing proof (shield_native), not managed storage; notifications is the
+    // "You're all set" note after a join (background.js handleJoinClose).
+    expect(manifest.permissions).toEqual(['storage', 'nativeMessaging', 'activeTab', 'alarms', 'scripting', 'identity', 'notifications'])
     expect(manifest.host_permissions).toEqual(['http://127.0.0.1/*', 'http://localhost/*'])
   })
 
