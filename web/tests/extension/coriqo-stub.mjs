@@ -8,7 +8,7 @@ import { REPO, pythonPath } from './env.mjs'
 import { createHash, createPublicKey, verify as edVerify } from 'node:crypto'
 
 // `grantDelayMs`: the enrolment grant (POST /v1/enroll/self) answers only after this long, as a slow Coriqo would.
-export function stubCoriqo(seen, clients, { userinfo = { sub: 'u1', email: 'a@b.test', tenants: ['coriqo_msp_usa', 'coriqo_msp_uk'] }, deviceLimit = 1, grantDelayMs = 0 } = {}) {
+export function stubCoriqo(seen, clients, { userinfo = { sub: 'u1', email: 'a@b.test', tenants: ['coriqo_msp_usa', 'coriqo_msp_uk'] }, deviceLimit = 1, grantDelayMs = 0, roleRequired = false } = {}) {
   const refreshes = { n: 0, live: new Set(), used: [] }
   const challenges = new Map()
   const keys = []
@@ -64,6 +64,7 @@ export function stubCoriqo(seen, clients, { userinfo = { sub: 'u1', email: 'a@b.
       }
       if (url.pathname === '/v1/enroll/self') {
         if (req.headers.authorization !== 'Bearer at_1') return json(401, {})
+        if (roleRequired) return json(403, { error: 'role_required', detail: 'Linking a computer needs the shield:manage role in this workspace.' })
         const b = JSON.parse(raw)
         // the device must prove it holds the key: a signature over the agreed bytes, with a one-time nonce
         const hex = Buffer.from(b.device_public_key, 'base64').toString('hex')

@@ -29,11 +29,11 @@ afterEach(async () => {
 // Coriqo address off BYOAI_CORIQO_LINK_HOSTS (an unmanaged computer).
 // `enrolled`: Shield's data already holds an enrolment in that workspace (this computer was connected
 // before the extension's storage was emptied).
-async function setup({ userinfo, deviceLimit = 1, allowHost = true, enrolled = null, queueFull = false, grantDelayMs = 0 } = {}) {
+async function setup({ userinfo, deviceLimit = 1, allowHost = true, enrolled = null, queueFull = false, grantDelayMs = 0, roleRequired = false } = {}) {
   const seen = []
   const ctx = {}
   live.push(ctx)
-  ctx.coriqo = stubCoriqo(seen, [], { userinfo, deviceLimit, grantDelayMs })
+  ctx.coriqo = stubCoriqo(seen, [], { userinfo, deviceLimit, grantDelayMs, roleRequired })
   await new Promise((r) => ctx.coriqo.listen(0, '127.0.0.1', r))
   const host = `127.0.0.1:${ctx.coriqo.address().port}`
   const port = 19200 + Math.floor(Math.random() * 600)
@@ -131,6 +131,14 @@ describe.skipIf(SKIP)('linking right after sign-in (real browser)', () => {
     expect(enrols()).toBe(0)
     expect(await page.$eval('#connect', (b) => b.disabled)).toBe(false)
     expect(await page.$eval('#limit-help', (n) => n.hidden)).toBe(false)
+  })
+
+  it('a role that may not link: says why and keeps the sign-in', { timeout: 120_000 }, async () => {
+    const { page, enrols, say } = await setup({ userinfo: ONE, roleRequired: true })
+    await page.waitForFunction(() => /needs the shield:manage role/.test(document.getElementById('connect-msg').textContent), { timeout: 30_000, polling: 100 })
+      .catch(async (e) => { throw new Error(`${e.message}; the page said: "${await say()}"`) })
+    expect(enrols()).toBe(0)
+    expect(await page.evaluate(() => new Promise((r) => chrome.storage.local.get('coriqo_session', (v) => r(v.coriqo_session?.via === 'oauth'))))).toBe(true)
   })
 
   it('an address not allowed yet waits, and links once the person here allows it', { timeout: 120_000 }, async () => {
