@@ -134,6 +134,9 @@
       }
       if (grant.reason === 'device_proof_invalid' || grant.reason === 'device_proof_required') return fail(proofText)
       if (grant.reason === 'signed_out') return await signIn('Your sign-in expired. Sign in again.')
+      if (grant.reason === 'role_required') {
+        return fail(`${grant.detail || "Your role in this workspace can't link computers. Ask an administrator."} Nothing was connected.`)
+      }
       return fail(`Coriqo had a problem (${grant.status}). Try again shortly.`)
     }
 

@@ -345,6 +345,14 @@
       const d = b?.detail && typeof b.detail === 'object' ? b.detail : b
       if (d?.error === 'device_proof_invalid' || d?.error === 'device_proof_required') return { ok: false, reason: d.error }
     }
+    // A good sign-in whose role may not link in this workspace: Coriqo names it, and the sign-in is kept.
+    if (res.status === 403) {
+      let b = {}
+      try { b = await res.json() } catch { /* a bare 403 is a sign-in refusal */ }
+      if (b?.error === 'role_required') {
+        return { ok: false, reason: 'role_required', detail: typeof b.detail === 'string' ? b.detail.slice(0, 300) : '' }
+      }
+    }
     if (res.status === 401 || res.status === 403) return { ok: false, reason: 'signed_out' }
     if (res.status === 402 || res.status === 409) {
       let body = {}
