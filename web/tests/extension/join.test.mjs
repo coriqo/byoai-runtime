@@ -14,7 +14,7 @@ const msg = { type: 'coriqo.join.finished', connect: true, state: STATE, tenant:
 const pending = { region: 'usa', state: STATE, at: NOW - 60_000 }
 const acc = (o = {}) => L.acceptJoinMessage({ msg, senderOrigin: BASE, base: BASE, pending, now: NOW, ...o })
 
-async function bg({ managed, pending, twice = false, burst = 0, msgOverride }) {
+async function bg({ managed, pending, twice = false, burst = 0, msgOverride, sender = { origin: BASE } }) {
   const store = { coriqo_pending_join: pending }
   const calls = { tabs: 0 }
   const tick = () => new Promise((r) => setTimeout(r, 1))
@@ -26,12 +26,12 @@ async function bg({ managed, pending, twice = false, burst = 0, msgOverride }) {
     runtime: { getManifest: () => ({}), getURL: (x) => x },
     tabs: { create: () => { calls.tabs++ } },
   }
-  const fn = new Function('chrome', 'globalThis', extract('background.js', 'handleJoinMessage') + extract('background.js', 'handleJoinOnce') + '; return handleJoinMessage')(chrome, { CoriqoLink: L })
+  const fn = new Function('chrome', 'globalThis', extract('background.js', 'handleJoinMessage') + extract('background.js', 'handleJoinOnce') + "; const JOIN_TAB_KEY = 'coriqo_join_tab'; return handleJoinMessage")(chrome, { CoriqoLink: L })
   if (burst) {
     const ok = await Promise.all(Array.from({ length: burst }, () => fn(msgOverride || msg, { origin: BASE })))
     return { ok, store, calls }
   }
-  let ok = await fn(msgOverride || msg, { origin: BASE })
+  let ok = await fn(msgOverride || msg, sender)
   if (twice) ok = [ok, await fn(msgOverride || msg, { origin: BASE })]
   return { ok, store, calls }
 }
@@ -600,5 +600,79 @@ describe('skip for now never leaves a dead page', () => {
     expect(js).toMatch(/getURL\('welcome\.html'\)/)
     const html = read('login.html')
     expect(html).toMatch(/<section class="step" id="step-skipped">[\s\S]*id="sample"[\s\S]*chatgpt\.com[\s\S]*claude\.ai[\s\S]*id="turn-on"[\s\S]*<\/section>/)
+  })
+})
+
+// Closing Coriqo's join tab once this computer is linked: only that tab, only for that join.
+describe('join tab close', () => {
+  const TAB = 41
+  const record = { tab: TAB, origin: BASE, state: STATE, tenant: 'acme_msp', at: NOW - 60_000 }
+  const close = { type: 'coriqo.join.close', state: STATE, tenant: 'acme_msp' }
+  const linked = { tenant: 'acme_msp', device_index: 1 }
+  const ok = (o = {}) => L.acceptJoinClose({ msg: close, senderOrigin: BASE, senderTabId: TAB, record, link: linked, now: NOW, ...o })
+
+  it('accepts the tab that finished the join once the computer is linked there', () => {
+    expect(ok()).toEqual({ ok: true, retry: false, tenant: 'acme_msp' })
+  })
+  it('asks to try again while the link has not landed, or landed elsewhere', () => {
+    expect(ok({ link: null })).toEqual({ ok: false, retry: true })
+    expect(ok({ link: { tenant: 'other_ws' } })).toEqual({ ok: false, retry: true })
+  })
+  it('refuses any other tab, origin, state, workspace, message or a stale join', () => {
+    for (const o of [{ senderTabId: 42 }, { senderTabId: undefined }, { senderOrigin: 'https://evil.example' },
+      { msg: { ...close, state: 'cd'.repeat(32) } }, { msg: { ...close, tenant: 'other_ws' } },
+      { msg: { ...close, type: 'coriqo.join.finished' } }, { record: null },
+      { record: { ...record, at: NOW - 3_600_001 } }]) {
+      expect(ok(o)).toEqual({ ok: false, retry: false })
+    }
+  })
+
+  async function closer(store, sender) {
+    const calls = { removed: [], notes: [], removedKeys: [] }
+    const chrome = {
+      storage: { local: {
+        get: async () => ({ ...store }),
+        remove: async (k) => { calls.removedKeys.push(k); delete store[k] },
+      } },
+      runtime: { getURL: (x) => x },
+      notifications: { create: (id, o) => calls.notes.push([id, o]) },
+      tabs: { remove: async (id) => { calls.removed.push(id) } },
+    }
+    const src = extract('background.js', 'handleJoinClose')
+    const fn = new Function('chrome', 'globalThis', 'setTimeout', `const JOIN_TAB_KEY = 'coriqo_join_tab'; const JOIN_DONE_NOTE = 'coriqo-join-done';${src}; return handleJoinClose`)(
+      chrome, { CoriqoLink: L }, (f) => f())
+    return { r: await fn(close, sender), calls }
+  }
+  it('notifies and closes only the sender tab, once', async () => {
+    const store = { coriqo_join_tab: { ...record, at: Date.now() - 1000 }, coriqo_link: linked }
+    const { r, calls } = await closer(store, { origin: BASE, tab: { id: TAB } })
+    expect(r).toEqual({ ok: true })
+    expect(calls.removed).toEqual([TAB])
+    expect(calls.notes[0][0]).toBe('coriqo-join-done')
+    expect(calls.notes[0][1].title).toBe("You're all set")
+    expect(store.coriqo_join_tab).toBeUndefined()
+    const again = await closer(store, { origin: BASE, tab: { id: TAB } })
+    expect(again.r.ok).toBe(false)
+    expect(again.calls.removed).toEqual([])
+  })
+  it('closes nothing for another tab', async () => {
+    const store = { coriqo_join_tab: { ...record, at: Date.now() - 1000 }, coriqo_link: linked }
+    const { r, calls } = await closer(store, { origin: BASE, tab: { id: 99 } })
+    expect(r.ok).toBe(false)
+    expect(calls.removed).toEqual([])
+    expect(calls.notes).toEqual([])
+  })
+})
+
+describe('join tab record', () => {
+  const live = () => ({ region: 'usa', state: STATE, at: Date.now() - 1000 })
+  it('remembers the tab that finished a join with connect, and no tab without one', async () => {
+    const on = await bg({ managed: {}, pending: live(), sender: { origin: BASE, tab: { id: 7 } } })
+    expect(on.ok).toBe(true)
+    expect(on.store.coriqo_join_tab).toMatchObject({ tab: 7, origin: BASE, state: STATE, tenant: 'acme_msp' })
+    const off = await bg({ managed: {}, pending: live(), sender: { origin: BASE, tab: { id: 7 } }, msgOverride: { ...msg, connect: false } })
+    expect(off.store.coriqo_join_tab).toBeUndefined()
+    const none = await bg({ managed: {}, pending: live() })
+    expect(none.store.coriqo_join_tab).toBeUndefined()
   })
 })
