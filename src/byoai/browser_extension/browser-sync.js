@@ -76,6 +76,15 @@
     return new TextEncoder().encode(`${LINK_PROOF_CONTEXT}\n${nonce}\n${tenantSlug}\n${publicKeyHex}`)
   }
 
+  /* The exact bytes Coriqo verifies for a release from workspace `fromSlug` (POST /v1/enroll/self/release). */
+  const RELEASE_CONTEXT = 'coriqo-shield-release-v1'
+  function releaseMessage(nonce, fromSlug, publicKeyHex) {
+    if (typeof nonce !== 'string' || !/^[\x21-\x7e]{1,256}$/.test(nonce)) throw new Error('bad_nonce')
+    if (typeof fromSlug !== 'string' || !TENANT.test(fromSlug)) throw new Error('bad_tenant')
+    if (typeof publicKeyHex !== 'string' || !HEX_KEY.test(publicKeyHex)) throw new Error('bad_key')
+    return new TextEncoder().encode(`${RELEASE_CONTEXT}\n${nonce}\n${fromSlug}\n${publicKeyHex}`)
+  }
+
   /* { <rule name>: <contract tier> } from the shipped ruleset (shield-rules.js). */
   function tierMap(rules) {
     const out = {}
@@ -539,7 +548,7 @@
     return { device_id: id, tenant_slug: typeof b.tenant_slug === 'string' ? b.tenant_slug : null }
   }
 
-  const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
+  const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, releaseMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
     snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, anchorBatch, accountRows,
     discoveredBatch, markDiscoveredSent, discoveredBody, discoveredOnce, POLICY_PATH, EVENTS_PATH, STOPS, RECHECK_MS, RECHECK_MIN_MS }
   root.BrowserSync = api

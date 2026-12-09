@@ -392,6 +392,62 @@
     }
   }
 
+  // ---- moving this computer to another workspace -----------------------------------------------------
+  // Linked to A, connecting to B: A gives up its place first. Both requests use B's sign-in (Bearer, X-Tenant-Slug B)
+  // and name A (`from_slug`); the device signs releaseMessage (browser-sync.js) over a 60-second, single-use nonce.
+  // After a release the key is revoked in A, so going back to A later needs a new key (background.js).
+  async function requestReleaseNonce({ fetchImpl, base, accessToken, tenant, fromSlug }) {
+    const res = await fetchImpl(new URL('/v1/enroll/self/release/nonce', checkBase(base)).toString(), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${accessToken}`, 'x-tenant-slug': tenant },
+      body: JSON.stringify({ from_slug: fromSlug }),
+    })
+    if (res.status === 401 || res.status === 403) throw new Error('signed_out')
+    if (!res.ok) throw new Error(`http:${res.status}`)
+    const b = await res.json()
+    if (typeof b?.nonce !== 'string' || !b.nonce || b.nonce.length > 256) throw new Error('bad_nonce')
+    return b.nonce
+  }
+  // Coriqo's answer to a release, as one word:
+  //   released      A gave up its place (`fromWorkspace`, `deviceIndex` when given): link in B
+  //   not_held      A's place had already lapsed: link in B
+  //   not_linked    404, this computer is not linked in A: nothing to release, link in B
+  //   held_by_someone_else   409, another person linked it in A: A's admin must remove it; do not link
+  //   device_proof_invalid / device_proof_required   400
+  //   retry         503 device_proof_unavailable (or any 5xx)
+  //   signed_out    401/403, B's sign-in is not valid
+  //   server        anything else (`status`)
+  async function requestRelease({ fetchImpl, base, accessToken, tenant, fromSlug, publicKeyHex, nonce, signatureHex }) {
+    const res = await fetchImpl(new URL('/v1/enroll/self/release', checkBase(base)).toString(), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${accessToken}`, 'x-tenant-slug': tenant },
+      body: JSON.stringify({ from_slug: fromSlug, device_public_key: publicKeyHex, device_nonce: nonce, device_proof: signatureHex }),
+    })
+    let b = {}
+    try { b = (await res.json()) || {} } catch { /* a bare status */ }
+    const d = b?.detail && typeof b.detail === 'object' ? b.detail : b
+    if (res.ok) {
+      if (d?.released === true) {
+        return { ok: true, outcome: 'released', fromWorkspace: typeof d.from_workspace === 'string' ? d.from_workspace : fromSlug,
+          deviceIndex: Number.isInteger(d.device_index) ? d.device_index : null }
+      }
+      return { ok: true, outcome: 'not_held' }
+    }
+    if (res.status === 404) return { ok: true, outcome: 'not_linked' }
+    if (res.status === 409 && d?.error === 'held_by_someone_else') return { ok: false, reason: 'held_by_someone_else' }
+    if (res.status === 400 && (d?.error === 'device_proof_invalid' || d?.error === 'device_proof_required')) return { ok: false, reason: d.error }
+    if (res.status === 401 || res.status === 403) return { ok: false, reason: 'signed_out' }
+    if (res.status >= 500) return { ok: false, reason: 'retry', status: res.status }
+    return { ok: false, reason: 'server', status: res.status }
+  }
+  function moveQuestion(from, to) {
+    return `Move this computer from ${wsOrCoriqo(from)} to ${wsOrCoriqo(to)}?`
+  }
+  function heldText(from) {
+    return `Someone else connected this computer to ${wsOrCoriqo(from)}. An administrator of ${wsOrCoriqo(from)} must remove it `
+      + 'there before it can move. Nothing was connected.'
+  }
+
   // Coriqo's one-time nonce for the device proof. Older servers do not have it:
   // 404/405 means "no proof asked for", anything else wrong is a refusal to continue.
   async function requestProofNonce({ fetchImpl, base, accessToken, tenant }) {
@@ -807,7 +863,7 @@
   }
 
   const api = { dashboardUrl, linkDevice, workspaceName, parseJoinOffer, parseJoinWorkspace, parseJoinOptions, fetchJoinOffer, JOIN_TTL_MS, isPendingJoinFresh, makeJoinState, JOIN_REGIONS, joinUrl, acceptJoinMessage, JOIN_FINISHED, acceptJoinClose, JOIN_CLOSE,CLIENT_ID, DEFAULT_BASE, linkPolicy, resolveBase, sessionExpired, refreshTokens, usableSession, extensionSession, renewAt, dropAccessToken, closeStorageToContentScripts, SESSION_KEY, ENDED_KEY, SIGN_IN_ENDED_TEXT, RENEW_MARGIN_MS, exactHttpsOrigin, linkSummary, checkClientId, tenantLabel, detectRegion, pickTenant, isTenantSlug, checkBase, makePkce, buildAuthorizeUrl, parseRedirect, exchangeCode,
-    requestEnrolGrant, requestProofNonce, httpsUrl, MONITORING_KEY, ASK_ADMIN_TEXT, linkedNotMonitoredText, monitoringNotice, shieldEnrolment, adoptShieldLink, enrolledLink, isLinked, linkHostState, hostStateText, hostStateItText, awaitingText, AWAITING, PENDING_LINK_KEY, requestDeviceProof, linkLocalShield, verifiedShieldKey }
+    requestEnrolGrant, requestProofNonce, requestReleaseNonce, requestRelease, moveQuestion, heldText, httpsUrl, MONITORING_KEY, ASK_ADMIN_TEXT, linkedNotMonitoredText, monitoringNotice, shieldEnrolment, adoptShieldLink, enrolledLink, isLinked, linkHostState, hostStateText, hostStateItText, awaitingText, AWAITING, PENDING_LINK_KEY, requestDeviceProof, linkLocalShield, verifiedShieldKey }
   root.CoriqoLink = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

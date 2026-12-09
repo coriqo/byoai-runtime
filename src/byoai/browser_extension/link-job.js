@@ -13,6 +13,9 @@
  * here and reports nothing), and the link record carries `monitoring`, `can_upgrade`, `upgrade_url`. Else
  * { ok: false, code, text, ... } where code is one of
  *   'sign_in'    the sign-in is gone (cleared here); the page goes back to Sign in with `text`
+ *   'move'       this browser is linked to another workspace (`from`, `to`): the page asks "Move this computer from
+ *                <A> to <B>?" (`text`) and, on yes, runs the link again with `move: true`
+ *   'held'       moving refused: someone else linked this computer in `from`; that workspace's admin must remove it
  *   'limit'      over the plan's devices (`upgradeUrl` when Coriqo gave one; only an older Coriqo says this)
  *   'host'       Shield has not been allowed this Coriqo address (`hostState`, `waitCtx` to wait for it)
  *   'host_not_allowed'  Shield refused the address outright (`sentBase` names it)
@@ -44,8 +47,9 @@
    * deps: { chrome, fetch, crypto, policyEnabled(), checkServer(), pairSecret(), browser(msg) }
    *   checkServer() -> { state, endpoint }; pairSecret() -> string|null;
    *   browser(msg) -> the worker's agent.browserKey / browserProof / browserRedeem answer.
-   * opts: { base, tenant, share }: the Coriqo address the page resolved, the workspace picked there
-   *   (or the session's), and the share box as the person saw it (undefined when not shown).
+   * opts: { base, tenant, share, move }: the Coriqo address the page resolved, the workspace picked there
+   *   (or the session's), the share box as the person saw it (undefined when not shown), and whether the
+   *   person agreed to move this computer from the workspace it is linked to.
    */
   async function link(deps, opts) {
     const L = root.CoriqoLink
@@ -153,6 +157,33 @@
       return fail(`Coriqo had a problem (${grant.status}). Try again shortly.`)
     }
 
+    // The release from `from` (CoriqoLink.requestRelease), signed with this browser's key. null: go on and link.
+    // A 503 or an expired proof is tried once more. After a release the worker forgets the old key (revoked
+    // there), so this workspace gets a fresh one, and so does a later move back.
+    async function release(session, tenant, from) {
+      const ask = { fetchImpl: deps.fetch, base, accessToken: session.access_token, tenant, fromSlug: from }
+      let rel
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const nonce = await L.requestReleaseNonce(ask)
+        const signed = await deps.browser({ type: 'agent.browserReleaseProof', nonce, from })
+        if (!signed?.signature_hex || !signed.public_key_hex) return fail("Couldn't sign with this browser's key. Try again. Nothing was moved.")
+        rel = await L.requestRelease({ ...ask, publicKeyHex: signed.public_key_hex, nonce, signatureHex: signed.signature_hex })
+        if (!['retry', 'device_proof_invalid'].includes(rel.reason)) break
+      }
+      if (rel.ok) {
+        if (rel.outcome !== 'not_linked') await deps.browser({ type: 'agent.browserReleased', from })
+        await local.remove(LINK_KEY)
+        return null
+      }
+      if (rel.reason === 'held_by_someone_else') return { ok: false, code: 'held', from, to: tenant, text: L.heldText(from) }
+      if (rel.reason === 'signed_out') return await signIn('Your sign-in expired. Sign in again.')
+      if (rel.reason === 'device_proof_invalid' || rel.reason === 'device_proof_required') {
+        return fail("Coriqo couldn't confirm this browser's key. Try again. Nothing was moved.")
+      }
+      if (rel.reason === 'retry') return fail("Coriqo couldn't check this browser's key just now. Try again shortly. Nothing was moved.")
+      return fail(`Coriqo had a problem (${rel.status}). Try again shortly. Nothing was moved.`)
+    }
+
     // This browser on its own (no Shield app): the worker's key signs Coriqo's nonce and redeems the token.
     async function linkBrowser() {
       const got = await L.extensionSession(deps.chrome, { needToken: true })
@@ -160,6 +191,14 @@
       const session = got.session
       if (!session?.access_token) return await signIn('Sign in again to connect this computer.')
       const tenant = opts.tenant || session.tenant_slug
+      // Linked to another workspace: ask first, then that workspace gives up its place before this one is asked.
+      const from = await linkedElsewhereIn(tenant, deps)
+      if (from) {
+        if (opts.move !== true) return { ok: false, code: 'move', from, to: tenant, text: L.moveQuestion(from, tenant) }
+        await step('asking')
+        const refused = await release(session, tenant, from)
+        if (refused) return refused
+      }
       await step('asking')
       const key = await deps.browser({ type: 'agent.browserKey' })
       if (!key?.public_key_hex) return fail("Couldn't create this browser's key. Reload the extension and try again.")
@@ -187,6 +226,14 @@
     }
   }
 
+  // The workspace this browser on its own is linked to, when it is not `tenant` and Coriqo has not removed it.
+  async function linkedElsewhereIn(tenant, deps) {
+    const s = await deps.chrome.storage.local.get([LINK_KEY, 'coriqo_browser_device', 'coriqo_browser_state'])
+    if (s.coriqo_browser_state?.stopped === 'disconnected') return null // removed there: a fresh key links anew
+    const from = s[LINK_KEY]?.tenant || s.coriqo_browser_device?.tenant
+    return root.CoriqoLink.isTenantSlug(from) && from !== tenant ? from : null
+  }
+
   // One link at a time: a second ask while one runs gets the same answer. The job's end is recorded, so a
   // page opened later (or the popup) can say how it went.
   let current = null
@@ -197,7 +244,8 @@
       let r
       try { r = await link(deps, opts) } catch { r = { ok: false, code: 'fail', text: "Couldn't connect. Check your connection and try again." } }
       const end = r.ok ? { state: 'done', tenant: r.link?.tenant || opts.tenant || null, at: Date.now(), ...(r.monitoring ? { monitoring: r.monitoring } : {}) }
-        : { state: 'failed', code: r.code, text: r.text || '', tenant: opts.tenant || null, at: Date.now() }
+        : r.code === 'move' ? { state: 'ask', code: 'move', from: r.from, to: r.to, text: r.text, tenant: r.to || null, at: Date.now() }
+          : { state: 'failed', code: r.code, text: r.text || '', tenant: opts.tenant || null, at: Date.now() }
       try { await local.set({ [JOB_KEY]: end }) } catch { /* the answer still goes back */ }
       return r
     })().finally(() => { current = null })

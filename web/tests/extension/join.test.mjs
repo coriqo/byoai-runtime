@@ -287,7 +287,7 @@ describe('E4 stale flags and the admin off switch', () => {
 describe('Y1 the connect itself enrols in the joined workspace', () => {
   it('onConnect prefers the workspace it is given over the picker', () => {
     const src = extract('login.js', 'onConnect')
-    expect(src).toMatch(/async function onConnect\(forcedTenant\)/)
+    expect(src).toMatch(/async function onConnect\(forcedTenant(, \{ move = false \} = \{\})?\)/)
     expect(src.indexOf('forcedTenant')).toBeLessThan(src.indexOf("#tenants input[name=tenant]:checked"))
   })
   it('the manual button calls onConnect with no workspace, never the click event', () => {

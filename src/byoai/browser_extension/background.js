@@ -1546,6 +1546,7 @@ function linkOpts(msg) {
     base: typeof msg.base === 'string' ? msg.base : '',
     tenant: typeof msg.tenant === 'string' && globalThis.CoriqoLink.isTenantSlug(msg.tenant) ? msg.tenant : undefined,
     share: typeof msg.share === 'boolean' ? msg.share : undefined,
+    move: msg.move === true,
   }
 }
 function linkDeps() {
@@ -1647,6 +1648,25 @@ async function handleBrowserLink(msg) {
       if (await desktopShieldPresent()) return { error: 'shield_present' }
       const hex = await K.publicKeyHex()
       return { public_key_hex: hex, signature: await K.sign(S.proofMessage(msg.nonce, msg.tenant, hex)) }
+    }
+    case 'agent.browserReleaseProof': {
+      // Moving this browser from workspace `from` (link-job.js): sign Coriqo's release message with this browser's
+      // key. Hex, as the release route takes it.
+      if (await desktopShieldPresent()) return { error: 'shield_present' }
+      if (!device) return { error: 'not_linked' }
+      const hex = await K.publicKeyHex()
+      const sig = await K.sign(S.releaseMessage(msg.nonce, msg.from, hex))
+      const raw = atob(String(sig).replace(/^ed25519:/, ''))
+      return { public_key_hex: hex, signature_hex: Array.from(raw, (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('') }
+    }
+    case 'agent.browserReleased': {
+      // The old workspace gave up its place and revoked this key there: forget the key and the device, so the new
+      // workspace (and any later move back) gets a fresh key, and nothing more is sent under the old link.
+      if (await desktopShieldPresent()) return { error: 'shield_present' }
+      await K.forget()
+      await chrome.storage.local.remove([BROWSER_DEVICE_KEY, BROWSER_STATE_KEY, globalThis.CoriqoLink.MONITORING_KEY])
+      await ensureBrowserSyncAlarm()
+      return { ok: true }
     }
     case 'agent.browserRedeem': {
       if (await desktopShieldPresent()) return { error: 'shield_present' }

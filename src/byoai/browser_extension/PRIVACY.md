@@ -504,6 +504,18 @@ and the popup says so. If Coriqo removes this browser, the popup says
 *Disconnected* and nothing more is sent. With the Shield app on the computer,
 the extension never sends counts: Shield links and shares under its own policy.
 
+### Moving this browser to another workspace
+
+If this browser is connected on its own to one workspace and you connect it to
+another, the sign-in page first asks *Move this computer from <A> to <B>?*.
+Nothing is sent before you press *Move*. Then the extension asks Coriqo, with
+your sign-in for the new workspace, to release this computer from the old one:
+it sends the old workspace's name, this browser's public key, and a signature
+by this browser's key over a one-time code, that name and the key (nothing
+else is signed). Once released, the old key is deleted from this browser and a
+new one is made for the new workspace. If someone else connected this computer
+in the old workspace, nothing is released or connected.
+
 ### When your organisation does not monitor this computer
 
 Connecting a computer is free; monitoring it (reporting to Coriqo and the
