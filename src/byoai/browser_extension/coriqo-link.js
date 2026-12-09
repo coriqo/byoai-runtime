@@ -150,7 +150,9 @@
   const ENDED_KEY = 'coriqo_session_ended' // why renewal stopped, for one plain line on the next page shown
   const RENEW_MARGIN_MS = 2 * 60 * 1000 // renew this long before the access token runs out
   const RENEW_LOCK = 'coriqo-session-renew'
-  const SIGN_IN_ENDED_TEXT = 'Your Coriqo sign-in ended. Sign in again.'
+  // Shown by the popup and dashboard after a refused renewal. Not an error: Sign in opens the sign-in page, which signs
+  // the person straight back in while Coriqo has an active session (login.js onOAuth silent).
+  const SIGN_IN_ENDED_TEXT = 'Signed out of Coriqo. Sign in to pick up where you left off.'
   let renewing = null // this page's renewal in flight (across pages and the worker: navigator.locks)
 
   // Swap a refresh token for new tokens at the token endpoint of `base`. A refusal (invalid_grant and

@@ -24,6 +24,8 @@ export function stubCoriqo(seen, clients, { userinfo = { sub: 'u1', email: 'a@b.
       const json = (code, body) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)) }
       if (req.method === 'GET' && url.pathname === '/oauth/authorize') {
         if (url.searchParams.get('scope') !== 'devices:link') return json(400, { error: 'invalid_scope' })
+        // Nobody signed in to Coriqo: its sign-in page shows and stays (a silent sign-in cannot finish).
+        if (server.signedOut) { res.writeHead(200, { 'content-type': 'text/html' }); return res.end('<h1>Sign in to Coriqo</h1>') }
         clients.push(url.searchParams.get('client_id'))
         const code = 'c' + challenges.size
         challenges.set(code, url.searchParams.get('code_challenge'))
@@ -88,7 +90,8 @@ export function stubCoriqo(seen, clients, { userinfo = { sub: 'u1', email: 'a@b.
       json(404, {})
     }, req.method === 'POST' && url.pathname === '/v1/enroll/self' ? grantDelayMs : 0))
   })
-  return Object.assign(server, { proofs, refreshes })
+  // `signedOut`: set true to make /oauth/authorize show a sign-in page instead of answering at once.
+  return Object.assign(server, { proofs, refreshes, signedOut: false })
 }
 
 // Pairing needs the native host's one-time ticket (shield_native): register it for one test profile only,

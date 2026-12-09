@@ -160,7 +160,7 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     await page.close()
   })
 
-  it('a renewal Coriqo refuses signs out and says so in one line', { timeout: 30_000 }, async () => {
+  it('a renewal Coriqo refuses signs straight back in while Coriqo has an active session', { timeout: 30_000 }, async () => {
     const worker = await (await browser.waitForTarget((t) => t.type() === 'service_worker', { timeout: 15_000 })).worker()
     await worker.evaluate(async () => {
       const s = (await chrome.storage.local.get('coriqo_session')).coriqo_session
@@ -168,9 +168,36 @@ describe.skipIf(SKIP)('extension sign-in and link (real browser)', () => {
     })
     const page = await browser.newPage()
     await page.goto(`chrome-extension://${EXT_ID}/login.html`)
-    await page.waitForFunction(() => /Your Coriqo sign-in ended\. Sign in again\./.test(document.getElementById('request-msg').textContent), { timeout: 10_000, polling: 100 })
-    expect(await worker.evaluate(() => chrome.storage.local.get('coriqo_session').then((v) => v.coriqo_session ?? null))).toBeNull()
+    // No window: the silent sign-in gets a new session, and the ended note is gone.
+    await page.waitForFunction(() => document.getElementById('step-done').classList.contains('active'), { timeout: 15_000, polling: 100 })
+    const after = await worker.evaluate(() => chrome.storage.local.get(['coriqo_session', 'coriqo_session_ended']))
+    expect(after.coriqo_session?.refresh_token).toBeTruthy()
+    expect(after.coriqo_session.refresh_token).not.toBe('rt_dead')
+    expect(after.coriqo_session_ended).toBeUndefined()
+    expect((await browser.pages()).filter((p) => p.url().includes('/oauth/authorize')).length).toBe(0)
     await page.close()
+  })
+
+  it('with nobody signed in to Coriqo, a refused renewal resets quietly to Sign in', { timeout: 40_000 }, async () => {
+    const worker = await (await browser.waitForTarget((t) => t.type() === 'service_worker', { timeout: 15_000 })).worker()
+    await worker.evaluate(async () => {
+      const s = (await chrome.storage.local.get('coriqo_session')).coriqo_session
+      await chrome.storage.local.set({ coriqo_session: { ...s, refresh_token: 'rt_dead', expires_at: Date.now() - 1000 } })
+    })
+    coriqo.signedOut = true
+    try {
+      const page = await browser.newPage()
+      await page.goto(`chrome-extension://${EXT_ID}/login.html`)
+      await page.waitForFunction(() => /Signing you back in/.test(document.getElementById('request-msg').textContent), { timeout: 10_000, polling: 100 })
+      // The silent attempt gives up, then the page offers Sign in with no error and the note is reset.
+      await page.waitForFunction(() => document.getElementById('request-msg').textContent === '' && !document.getElementById('oauth-start').disabled,
+        { timeout: 15_000, polling: 100 })
+      expect(await page.$eval('#step-request', (n) => n.classList.contains('active'))).toBe(true)
+      const after = await worker.evaluate(() => chrome.storage.local.get(['coriqo_session', 'coriqo_session_ended']))
+      expect(after.coriqo_session ?? null).toBeNull()
+      expect(after.coriqo_session_ended).toBeUndefined()
+      await page.close()
+    } finally { coriqo.signedOut = false }
   })
 
   it('an expired session is signed out and removed', { timeout: 30_000 }, async () => {
