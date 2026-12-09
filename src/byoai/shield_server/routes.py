@@ -181,13 +181,15 @@ def build_device_router(cfg: ShieldServerConfig, ingest: IngestStore, store: Ser
                                          or isinstance(have_version, bool)):
             raise HTTPException(status_code=400, detail="have_version must be an integer.")
 
+        # A self-hosted server has no seat licensing: every enrolled device is
+        # monitored, and says so the way Coriqo's seat-aware answer does.
         row = policy_mod.resolve_effective(store, device_id=device_id)
         if row is None:
-            return {"changed": False, "version": None}
+            return {"changed": False, "version": None, "monitoring": "on"}
         version = row.document.get("version")
         if have_version is not None and have_version == version:
-            return {"changed": False, "version": version}
-        return {"changed": True, "envelope": policy_mod.as_envelope(row)}
+            return {"changed": False, "version": version, "monitoring": "on"}
+        return {"changed": True, "envelope": policy_mod.as_envelope(row), "monitoring": "on"}
 
     @router.get("/api/v1/checkpoints/public-keys")
     async def public_keys() -> dict[str, Any]:

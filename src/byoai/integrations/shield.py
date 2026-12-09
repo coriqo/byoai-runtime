@@ -3603,12 +3603,18 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 out = {**load_policy(cfg), "covered_apps": list(COVERED_APPS),
                        "input_only_apps": list(INPUT_ONLY_APPS)}
                 summary = managed_summary(load_managed_policy(cfg.managed_policy_path))
-                pol_error = publisher.policy_status().get("error")
-                if summary or pol_error:
+                pol = publisher.policy_status()
+                pol_error = pol.get("error")
+                # Coriqo's monitoring seat for this computer: "on", "off"
+                # (local-only: nothing is sent, the last managed policy stays),
+                # or None when Coriqo never said.
+                monitoring = pol.get("monitoring")
+                if summary or pol_error or monitoring:
                     out["managed"] = {
                         **(summary or {"by": None, "version": None,
                                        "locked": [], "fetched_at": None}),
                         "error": pol_error,
+                        "monitoring": monitoring,
                     }
                 level = sync_level(out)
                 by = (summary or {}).get("by")

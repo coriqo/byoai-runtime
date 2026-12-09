@@ -159,8 +159,10 @@ async function onOAuth({ silent = false } = {}) {
 // cancellable connect.
 let autoLinkAfterSignIn = true
 async function autoLink(preferred, tenants) {
-  // Connected already (stored, or Shield says it is enrolled): never a second link request.
-  if (globalThis.CoriqoLink.isLinked(await globalThis.CoriqoLink.adoptShieldLink().catch(() => null))) return
+  // Connected already (stored, or Shield says it is enrolled): never a second link request, unless this account
+  // cannot use that workspace at all (signed in to another one): then the link job asks to move it.
+  const linked = await globalThis.CoriqoLink.adoptShieldLink().catch(() => null)
+  if (globalThis.CoriqoLink.isLinked(linked) && !(linked.tenant && !tenants.includes(linked.tenant) && linked.kind === 'browser')) return
   let check = null
   try { check = await sendBg({ type: 'agent.checkServer' }) } catch { return }
   const pinnedAny = await new Promise((r) => chrome.storage.local.get(PIN_KEY, (v) => r(v?.[PIN_KEY])))
@@ -369,6 +371,14 @@ function showLinked(link) {
     : 'This computer is connected to Coriqo.'
   el('linked-device').textContent = L.linkDevice(link)
   el('linked-device').hidden = !L.linkDevice(link)
+  // Connected without a monitoring seat: said plainly, as a connection, never as an error.
+  const off = link.monitoring === 'off'
+  if (off) el('linked-text').textContent = L.linkedNotMonitoredText(link.tenant)
+  const n = off ? L.monitoringNotice(link, null) : null
+  el('linked-monitoring').hidden = !n
+  el('linked-monitoring-ask').textContent = n?.ask || ''
+  el('linked-upgrade').hidden = !n?.upgradeUrl
+  if (n?.upgradeUrl) el('linked-upgrade').href = n.upgradeUrl
   el('linked-card').hidden = false
   el('connect-card').hidden = true
   el('page-title').textContent = 'Shield is connected'
@@ -432,9 +442,10 @@ function showHostState(st, ctx, fail) {
 // joined and checked, never in whatever the picker shows when the Shield answers.
 // The link itself runs in the service worker (link-job.js), so it finishes even if this page is closed;
 // this page shows its steps while open and turns its answer into the screen.
-async function onConnect(forcedTenant) {
+async function onConnect(forcedTenant, { move = false } = {}) {
   const btn = el('connect')
   btn.disabled = true
+  el('move-ask').hidden = true
   el('limit-help').hidden = true
   el('it-help').hidden = true
   const fail = (text) => { setMsg('connect-msg', text, 'bad'); btn.disabled = false }
@@ -449,7 +460,7 @@ async function onConnect(forcedTenant) {
   const share = el('share-row').hidden ? undefined : el('share-counts').checked
   setMsg('connect-msg', globalThis.CoriqoLinkJob.STEP_TEXT.checking)
   askingWorker = true
-  const r = await sendBg({ type: 'agent.linkComputer', base, tenant, share }).finally(() => { askingWorker = false })
+  const r = await sendBg({ type: 'agent.linkComputer', base, tenant, share, move }).finally(() => { askingWorker = false })
   return showLinkResult(r, fail)
 }
 
@@ -466,6 +477,10 @@ function showLinkResult(r, fail) {
       btn.disabled = false
       showStep('request')
       return setMsg('request-msg', r.text, 'bad')
+    case 'move': // linked to another workspace: the person decides, nothing has been sent yet
+      return askMove(r)
+    case 'held':
+      return fail(r.text)
     case 'limit':
       if (r.upgradeUrl) { el('upgrade').href = r.upgradeUrl; el('limit-help').hidden = false }
       return fail(r.text)
@@ -476,6 +491,21 @@ function showLinkResult(r, fail) {
       return fail(HOST_NOT_ALLOWED)
     default:
       return fail(r?.text || "Couldn't connect. Check your connection and try again.")
+  }
+}
+
+// "Move this computer from <A> to <B>?": Move runs the link again with `move`, which first has A give up its place.
+function askMove(r) {
+  setMsg('connect-msg', '')
+  el('connect').disabled = false
+  el('linked-card').hidden = true
+  el('connect-card').hidden = false
+  el('move-text').textContent = r.text
+  el('move-ask').hidden = false
+  el('move-yes').onclick = working(async () => { await onConnect(r.to, { move: true }); closeSoonIfLinked() })
+  el('move-no').onclick = () => {
+    el('move-ask').hidden = true
+    setMsg('connect-msg', `Nothing changed. This computer stays connected to ${globalThis.CoriqoLink.workspaceName(r.from)}.`)
   }
 }
 

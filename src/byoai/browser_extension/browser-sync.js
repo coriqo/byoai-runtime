@@ -76,6 +76,15 @@
     return new TextEncoder().encode(`${LINK_PROOF_CONTEXT}\n${nonce}\n${tenantSlug}\n${publicKeyHex}`)
   }
 
+  /* The exact bytes Coriqo verifies for a release from workspace `fromSlug` (POST /v1/enroll/self/release). */
+  const RELEASE_CONTEXT = 'coriqo-shield-release-v1'
+  function releaseMessage(nonce, fromSlug, publicKeyHex) {
+    if (typeof nonce !== 'string' || !/^[\x21-\x7e]{1,256}$/.test(nonce)) throw new Error('bad_nonce')
+    if (typeof fromSlug !== 'string' || !TENANT.test(fromSlug)) throw new Error('bad_tenant')
+    if (typeof publicKeyHex !== 'string' || !HEX_KEY.test(publicKeyHex)) throw new Error('bad_key')
+    return new TextEncoder().encode(`${RELEASE_CONTEXT}\n${nonce}\n${fromSlug}\n${publicKeyHex}`)
+  }
+
   /* { <rule name>: <contract tier> } from the shipped ruleset (shield-rules.js). */
   function tierMap(rules) {
     const out = {}
@@ -263,10 +272,13 @@
    *   disconnected  the device was removed or refused (401/403/404): stop
    *   clock         refused as stale or future-dated: retry later, and say so
    *   rejected      422: Coriqo refused the shape; that batch is dropped, never retried
+   *   not_licensed  402 monitoring_not_licensed: this computer has no monitoring seat. A pause, not a stop
+   *                 (never in STOPS): nothing is sent, and the policy is asked again every 6 hours
    *   retry         anything else (offline, 5xx, 429): keep the batch, try again later
    */
   function classify(status, body) {
     if (status >= 200 && status < 300) return 'ok'
+    if (status === 402 && body && (body.error === NOT_LICENSED || body.detail?.error === NOT_LICENSED)) return 'not_licensed'
     if (status === 409 && body && body.error === 'level_mismatch') return body.assigned === 'seal' ? 'admin_off' : 'unsupported'
     const detail = body && typeof body.detail === 'string' ? body.detail : ''
     if (status === 401 && /stale|future/i.test(detail)) return 'clock'
@@ -300,6 +312,11 @@
   const POLICY_PATH = '/v1/shield/policy'
   const EVENTS_PATH = '/v1/shield/events'
   const STOPS = ['admin_off', 'unsupported', 'disconnected']
+  const NOT_LICENSED = 'monitoring_not_licensed'
+  // While not monitored, the policy is asked again this often (the hourly alarm checks); the popup opening asks
+  // sooner (`recheck`), but never more than once a minute.
+  const RECHECK_MS = 6 * 60 * 60 * 1000
+  const RECHECK_MIN_MS = 60 * 1000
 
   /*
    * One upload round. The signed policy is fetched once before the first
@@ -307,10 +324,19 @@
    * batch waiting for an answer is resent unchanged, or a new one is built
    * from what grew. `save(state)` is called before a new batch goes out, so a
    * worker that dies mid-request resends that same batch, never a new one.
-   * Returns { state, outcome } where outcome is a classify() word, 'nothing'
-   * or 'stopped'.
+   * Returns { state, outcome } where outcome is a classify() word, 'nothing',
+   * 'stopped' or 'resumed'.
+   *
+   * Monitoring seats: a policy answer `monitoring: "off"` or a 402
+   * monitoring_not_licensed pauses (`paused: 'not_licensed'`, `monitoring: 'off'`):
+   * the batch waiting is dropped (Coriqo refused it, so nothing was counted) and
+   * only the policy is asked again, every 6 hours, or a minute apart with
+   * `recheck` (the popup opened). When it answers again without "off", sharing
+   * starts from that moment: `sent` is reset to everything counted so far, so
+   * nothing from the unmonitored time is ever sent, and the round ends 'resumed'
+   * (the caller folds unsent receipts the same way, then runs a fresh round).
    */
-  async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {}, receipts, accountStore, validateAccount, anchors }) {
+  async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {}, receipts, accountStore, validateAccount, anchors, recheck = false }) {
     const state = { ...(was || {}) }
     if (state.stopped) return { state, outcome: 'stopped' }
     const call = (path, body) => postSigned({ fetchImpl, base: device.base, path, deviceId: device.device_id, body, sign })
@@ -319,13 +345,42 @@
       state.last_error = outcome === 'ok' ? null : outcome
       return { state, outcome }
     }
+    const pause = () => {
+      state.paused = 'not_licensed'
+      state.monitoring = 'off'
+      state.policy_at = null
+      state.policy_checked_at = now
+      state.inflight = null
+      state.discovered_inflight = null
+      state.last_error = null
+      return { state, outcome: 'not_licensed' }
+    }
+    if (state.paused === 'not_licensed') {
+      const last = Number.isFinite(state.policy_checked_at) ? state.policy_checked_at : 0
+      if (now - last < (recheck ? RECHECK_MIN_MS : RECHECK_MS)) return { state, outcome: 'not_licensed' }
+      state.policy_at = null
+    }
     if (!state.policy_at) {
       const r = await call(POLICY_PATH, policyBody({ now, haveVersion: state.policy_version }))
       const c = r.status === 0 ? 'retry' : classify(r.status, r.body)
+      if (c === 'not_licensed' || (c === 'ok' && r.body?.monitoring === 'off')) return pause()
       if (c !== 'ok') return settle(c)
       state.policy_at = now
+      state.policy_checked_at = now
       const v = r.body?.version ?? r.body?.envelope?.document?.version
       state.policy_version = Number.isSafeInteger(v) ? v : null
+      if (state.paused === 'not_licensed') {
+        // Monitoring is on again: from this moment, never the time before it.
+        state.paused = null
+        state.monitoring = 'on'
+        state.resumed_at = now
+        state.sent = snapshot(localCounts, tiers)
+        state.inflight = null
+        state.anchors_acked_at = now
+        state.last_error = null
+        return { state, outcome: 'resumed' }
+      }
+      if (r.body?.monitoring === 'on') state.monitoring = 'on'
     }
     if (!state.inflight) {
       const rows = deltaRows(localCounts, state.sent, tiers)
@@ -351,6 +406,7 @@
     const { batch_id: id, rows, receipts: sentReceipts, receipt_head: head, accounts: sentAccounts, receipt_anchors: sentAnchors } = state.inflight
     const r = await call(EVENTS_PATH, batchBody({ deviceId: device.device_id, batchId: id, rows, now, receipts: sentReceipts, receiptHead: head, accounts: sentAccounts, anchors: sentAnchors }))
     const c = r.status === 0 ? 'retry' : classify(r.status, r.body)
+    if (c === 'not_licensed') return pause()
     const holdFor = 60 * 60 * 1000
     const hasA = sentAccounts && sentAccounts.length
     const hasR = sentAnchors && sentAnchors.length
@@ -492,9 +548,9 @@
     return { device_id: id, tenant_slug: typeof b.tenant_slug === 'string' ? b.tenant_slug : null }
   }
 
-  const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
+  const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, releaseMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
     snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, anchorBatch, accountRows,
-    discoveredBatch, markDiscoveredSent, discoveredBody, discoveredOnce, POLICY_PATH, EVENTS_PATH }
+    discoveredBatch, markDiscoveredSent, discoveredBody, discoveredOnce, POLICY_PATH, EVENTS_PATH, STOPS, RECHECK_MS, RECHECK_MIN_MS }
   root.BrowserSync = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api
 })(typeof globalThis !== 'undefined' ? globalThis : this)

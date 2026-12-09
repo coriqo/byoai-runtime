@@ -439,7 +439,11 @@ computer (straight after sign-in when a paired Shield app answers and there is o
 workspace to choose; otherwise when you pick a workspace or press *Connect this
 computer*) sends Coriqo your sign-in token, the workspace you chose, this
 computer's Shield public key (the half that is not secret), a label such as
-`MacIntel`, and the extension version, so Coriqo can count devices.
+`MacIntel`, and the extension version, so Coriqo can count devices. Coriqo's
+answer says whether your organisation monitors this computer, how many
+monitoring seats are used and licensed, and, only for someone who may buy more,
+where to do so; the extension keeps that answer with the link (`coriqo_link`)
+and sends nothing back about it.
 
 To keep you signed in, the extension stores in its own local storage (`coriqo_session`)
 the refresh token Coriqo issued at sign-in, the Coriqo address and client id it came
@@ -499,6 +503,37 @@ off and hides it), or turn it off in Coriqo, in which case the extension stops
 and the popup says so. If Coriqo removes this browser, the popup says
 *Disconnected* and nothing more is sent. With the Shield app on the computer,
 the extension never sends counts: Shield links and shares under its own policy.
+
+### Moving this browser to another workspace
+
+If this browser is connected on its own to one workspace and you connect it to
+another, the sign-in page first asks *Move this computer from <A> to <B>?*.
+Nothing is sent before you press *Move*. Then the extension asks Coriqo, with
+your sign-in for the new workspace, to release this computer from the old one:
+it sends the old workspace's name, this browser's public key, and a signature
+by this browser's key over a one-time code, that name and the key (nothing
+else is signed). Once released, the old key is deleted from this browser and a
+new one is made for the new workspace. If someone else connected this computer
+in the old workspace, nothing is released or connected.
+
+### When your organisation does not monitor this computer
+
+Connecting a computer is free; monitoring it (reporting to Coriqo and the
+organisation's managed policy) is licensed per computer. A computer connected
+without a monitoring seat is protected here only, with your own settings, and
+reports nothing: the link answer and the popup say *Protected on this computer
+only. Not monitored by <workspace>.* While it is not monitored, the extension
+(and the Shield app, if it is here) sends Coriqo no counts, receipts, account
+rows, spotted sites or checkpoints. The only request is the signed policy
+question (its time and the policy version it has, nothing else), at most every
+6 hours from the extension, or a minute apart while you open the popup, and
+every 10 minutes from the Shield app, which is how it learns that monitoring
+was turned on. A policy the organisation applied before stays applied. When
+monitoring is turned on, sharing starts from that moment: nothing counted or
+recorded while it was not monitored is ever sent (receipts made meanwhile fold
+into one gap), and the popup says *Monitoring is now on* for a few days.
+`chrome.storage.local` `coriqo_monitoring` keeps only Coriqo's latest answer
+(on or off) and when it changed.
 
 ## The optional `discover` command
 

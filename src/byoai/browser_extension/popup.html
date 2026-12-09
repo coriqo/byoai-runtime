@@ -146,7 +146,7 @@
     details { margin-top: 12px; border: 0; border-radius: 12px; background: var(--field); outline: .5px solid var(--line); font-size: 12px; }
     summary { min-height: 40px; padding: 8px 12px; color: var(--ink-soft); }
     .help { font-size: 11.5px; }
-    #share-row, #share-line, #desktop-line, #help, #gate-line { margin-left: 4px; margin-right: 4px; }
+    #share-row, #share-line, #monitoring-line, #desktop-line, #help, #gate-line { margin-left: 4px; margin-right: 4px; }
     .group + * , #help { margin-top: 10px; }
     @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } .primary:active, .row-btn:active { transform: none; } }
     @media (prefers-contrast: more) { .status, .group, details { outline-width: 1px; } .sub, .help, .tab { color: var(--ink); } }
@@ -218,6 +218,8 @@
   <label class="help" id="share-row" hidden><input type="checkbox" id="share-counts" />
     Share daily counts with <b id="share-ws"></b>: how many messages were checked, blocked or masked, per app. Never your messages.</label>
   <p class="help" id="share-line" hidden></p>
+  <p class="help" id="monitoring-line" hidden><span id="monitoring-text"></span> <span id="monitoring-ask"></span>
+    <a id="monitoring-upgrade" href="#" target="_blank" rel="noopener" hidden>Turn on monitoring</a></p>
   <p class="help" id="desktop-line" hidden>Optional: the Shield desktop app adds a sealed record and covers apps outside the browser.</p>
   <p class="help" id="help" hidden>Start it with <code>byoai-shield</code>. To have it start every time you log in, run <code>byoai-shield --install-login-item</code>.</p>
 

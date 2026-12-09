@@ -161,6 +161,30 @@ async function renderCoriqo() {
   } catch { /* the popup works without it */ }
 }
 
+// Whether Coriqo monitors this computer (a licensed seat). Not monitored is a neutral line, never a warning: the
+// computer is protected here with its own settings and reports nothing. Opening the popup while not monitored
+// asks Coriqo again once (the worker keeps that to once a minute); the answer comes back through storage.
+let monitoringAsked = false
+async function renderMonitoring() {
+  try {
+    const L = globalThis.CoriqoLink
+    const s = await chrome.storage.local.get(['coriqo_link', L.MONITORING_KEY])
+    const n = coriqoOff ? null : L.monitoringNotice(s.coriqo_link, s[L.MONITORING_KEY])
+    const line = el('monitoring-line')
+    line.hidden = !n
+    if (!n) return
+    el('monitoring-text').textContent = n.text
+    el('monitoring-ask').textContent = n.kind === 'off' ? n.ask : ''
+    const up = el('monitoring-upgrade')
+    up.hidden = !(n.kind === 'off' && n.upgradeUrl)
+    if (!up.hidden) up.href = n.upgradeUrl
+    if (n.kind === 'off' && !monitoringAsked) {
+      monitoringAsked = true
+      send({ type: 'agent.browserMonitoringRecheck' }).catch(() => {})
+    }
+  } catch { /* the popup works without it */ }
+}
+
 // A browser linked to Coriqo on its own (no Shield app): whether it shares daily counts, and why it stopped.
 async function renderShare() {
   try {
@@ -217,7 +241,7 @@ async function renderPause(probed, app) {
 }
 
 async function refresh() {
-  renderCoriqo()
+  renderCoriqo().then(renderMonitoring)
   renderShare()
   renderExtraSites()
   // A cold worker can miss the timeout; fall back to what is stored rather than
@@ -585,6 +609,7 @@ function wire() {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local') return
     if (['coriqo_session', 'coriqo_link', 'coriqo_link_pending', globalThis.CoriqoLinkJob.JOB_KEY].some((k) => k in changes)) renderCoriqo()
+    if (['coriqo_link', globalThis.CoriqoLink.MONITORING_KEY].some((k) => k in changes)) renderMonitoring()
   })
   el('share-counts').addEventListener('change', async () => {
     await send({ type: 'agent.browserSetShare', on: el('share-counts').checked })
