@@ -89,6 +89,13 @@ public sealed class ShieldClient : IDisposable
         _busy = true;
         try
         {
+            if (ShieldOwner.Check(Port) == ShieldOwner.Owner.Other)
+            {
+                // Never read figures from a program that took Shield's port.
+                Feed = null; Coriqo = null;
+                State = ShieldState.Attention("Another program is using Shield's address, so Shield can't start. Quit it or restart this PC.");
+                return;
+            }
             var today = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             var fReq = Get<Feed>($"api/feed?limit=5&summary_since={today}");
             var vReq = Get<Verify>("api/verify");
