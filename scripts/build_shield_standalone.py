@@ -13,7 +13,8 @@ the program in /Library/Application Support/Coriqo Shield, two LaunchAgents in
 postinstall registers the browser helper for every user (packaging/macos-standalone).
 
 Windows (needs Inno Setup 6, ``iscc`` on PATH): ``dist/CoriqoShield-<version>-windows-x64-setup.exe``,
-silent with ``/VERYSILENT`` (packaging/windows/shield.iss). With the .NET 8 SDK on PATH it also
+silent with ``/VERYSILENT`` (packaging/windows/shield.iss), and
+``dist/CoriqoShield-<version>-windows-x64.msi`` (needs WiX v5, ``wix`` on PATH; packaging/windows/shield.wxs). With the .NET 8 SDK on PATH it also
 publishes the tray app (desktop/windows) and puts it in the installer.
 
 With mitmproxy installed (the ``shield-capture`` extra) the program also carries the capture
@@ -30,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import plistlib
 import shutil
 import struct
@@ -210,6 +212,43 @@ def build_windows(app_dir: Path, out_dir: Path, ver: str, tray: Path | None = No
     return out_dir / f"CoriqoShield-{ver}-windows-x64-setup.exe"
 
 
+def msi_version(ver: str) -> str:
+    """An MSI version is numbers only, and Windows Installer compares just the first three
+    fields (each at most 255.255.65535). Fold the pre-release into the third, so every
+    release sorts after its pre-releases: build = patch*1000 + stage, where devN = N,
+    aN = 100+N, bN = 300+N, rcN = 500+N and the final release = 999.
+    0.1.0a7 -> 0.1.107, 0.1.0rc1 -> 0.1.501, 0.1.0 -> 0.1.999, 0.1.1 -> 0.1.1999."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc|\.dev)(\d+))?", ver)
+    if not m:
+        raise SystemExit(f"cannot make an MSI version from {ver!r}")
+    major, minor, patch, stage, n = m.groups()
+    base = {None: 999, ".dev": 0, "a": 100, "b": 300, "rc": 500}[stage]
+    if stage and int(n) > 99:
+        raise SystemExit(f"pre-release number too large for an MSI version: {ver!r}")
+    build = int(patch) * 1000 + base + (int(n) if stage else 0)
+    if int(major) > 255 or int(minor) > 255 or build > 65535:
+        raise SystemExit(f"{ver!r} does not fit an MSI version")
+    return f"{major}.{minor}.{build}"
+
+
+def build_msi(app_dir: Path, out_dir: Path, ver: str, tray: Path | None = None) -> Path:
+    """The same install as the setup.exe, as an MSI (packaging/windows/shield.wxs), for
+    Intune line-of-business apps, GPO, SCCM and RMM tools. Needs the WiX v5 dotnet tool
+    and its Util extension (`dotnet tool install -g wix`, `wix extension add -g
+    WixToolset.Util.wixext`)."""
+    wix = shutil.which("wix")
+    if not wix:
+        raise SystemExit("WiX (wix) not found.")
+    msi = out_dir / f"CoriqoShield-{ver}-windows-x64.msi"
+    cmd = [wix, "build", "-arch", "x64", "-ext", "WixToolset.Util.wixext",
+           "-d", f"Version={msi_version(ver)}", "-bindpath", f"app={app_dir}"]
+    if tray:
+        cmd += ["-d", f"TrayDir={tray}", "-bindpath", f"tray={tray}"]
+    cmd += ["-o", str(msi), str(PKG / "windows" / "shield.wxs")]
+    subprocess.run(cmd, check=True)
+    return msi
+
+
 def main(argv: list[str]) -> int:
     out_dir = REPO / "dist"
     out_dir.mkdir(exist_ok=True)
@@ -224,6 +263,7 @@ def main(argv: list[str]) -> int:
     elif sys.platform == "win32":
         tray = build_tray(out_dir / "tray")
         print(f"Built {build_windows(exe.parent, out_dir, ver, tray)} (unsigned)")
+        print(f"Built {build_msi(exe.parent, out_dir, ver, tray)} (unsigned)")
     else:
         print(f"Built {exe.parent} (no installer for {sys.platform})")
     return 0

@@ -379,14 +379,17 @@ access to install it, and nobody has to click anything.
 
 Build it with `python scripts/build_shield_standalone.py` (needs `pip install -e
 ".[shield]" "pyinstaller>=6.10"` and the built console, `npm run build --prefix web`).
-CI builds all three on every pull request that touches Shield
-(`.github/workflows/shield-standalone.yml`, artifacts on the run's page):
+CI builds them on every pull request that touches Shield
+(`.github/workflows/shield-standalone.yml`, artifacts on the run's page). Pushing a
+`v<version>` tag (it must match `src/byoai/_version.py`) also drafts a GitHub release
+with every installer and a `SHA256SUMS` file; review the draft and publish it:
 
 | File | For | What it installs |
 |---|---|---|
 | `CoriqoShield-<version>-macos-arm64.pkg` | Apple silicon Macs | see "macOS" below |
 | `CoriqoShield-<version>-macos-x64.pkg` | Intel Macs | the same |
-| `CoriqoShield-<version>-windows-x64-setup.exe` | Windows 10/11 x64 | see "Windows" below |
+| `CoriqoShield-<version>-windows-x64.msi` | Windows 10/11 x64 | see "Windows" below |
+| `CoriqoShield-<version>-windows-x64-setup.exe` | Windows 10/11 x64 | the same as the `.msi` |
 
 `--smoke` also starts the built program the way Chrome starts a native messaging
 host, with an empty environment and no Python on `PATH`, and checks it issues a
@@ -408,7 +411,23 @@ configuration profile with a custom settings payload, preference domain
 `sudo sh "/Library/Application Support/Coriqo Shield/uninstall.sh"` (each user's
 `~/.byoai/shield` record is kept).
 
-**Windows (Intune Win32 app, SCCM).** Wrap the `setup.exe` with the Win32 Content
+**Windows: the MSI (Intune line-of-business app, GPO, SCCM, RMM tools).** Prefer the
+`.msi`. Install command:
+`msiexec /i CoriqoShield-<version>-windows-x64.msi /qn ENROL_TOKEN=<token> SERVER_URL=<url>`
+(both properties optional; they write `EnrolToken` and `ServerUrl` under
+`HKLM\SOFTWARE\Policies\Coriqo\Shield`, and the token is hidden from MSI logs).
+`NOLAUNCH=1` keeps it from starting Shield for the installing user (logon starts it).
+Uninstall: `msiexec /x <the .msi or its product code> /qn`. Upgrades: push the newer
+`.msi`; it replaces the old one in place and keeps the policy values. The MSI's own version
+folds a pre-release into its third number (`0.1.0a7` is `0.1.107`, `0.1.0` is `0.1.999`), so a
+release always upgrades its pre-releases; the file name keeps the real version. Uninstalling also
+leaves those values, so remove the key yourself when retiring a computer. It installs the
+same things as the `setup.exe` below and, if the `setup.exe` version is already there,
+removes it first. In Intune, a line-of-business app takes the `.msi` and its properties
+directly (the version detection is automatic). Programs that run only as SYSTEM during
+the install are not started for anyone; each user's logon starts them.
+
+**Windows: the setup.exe (Intune Win32 app, SCCM).** Wrap the `setup.exe` with the Win32 Content
 Prep Tool. Install command:
 `CoriqoShield-<version>-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART`.
 Uninstall command:
@@ -434,7 +453,7 @@ require a signed package: a Jamf policy installs an unsigned one, Intune on macO
 needs it signed, so Intune for Macs waits on signing). Windows SmartScreen warns on a double-click. Signing needs an
 Apple Developer ID Installer and Application certificate plus notarization, and an
 Authenticode certificate for Windows; these are a follow-up and this repo holds no
-signing keys. There is no Linux package, and no `.msi`. The extension itself still
+signing keys. There is no Linux package. The extension itself still
 comes from Chrome policy (`docs/msp-zero-touch.md`); its Chrome Web Store listing is
 not published yet.
 

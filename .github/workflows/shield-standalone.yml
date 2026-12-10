@@ -9,7 +9,8 @@ name: Shield standalone installers
 # an empty environment, and checks it answers (scripts/build_shield_standalone.py --smoke).
 #
 # The artifacts are NOT signed or notarized; this workflow holds no signing secrets.
-# It never publishes a release.
+# On a v* tag it also drafts a GitHub release with every installer and SHA256SUMS
+# (the release job; a person reviews and publishes the draft).
 on:
   pull_request:
     branches: [main]
@@ -83,12 +84,71 @@ jobs:
       - name: Install Inno Setup
         if: runner.os == 'Windows'
         run: choco install innosetup -y --no-progress
+      - name: Install WiX v5
+        if: runner.os == 'Windows'
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          wix extension add -g WixToolset.Util.wixext/5.0.2
       - run: python scripts/build_shield_standalone.py --smoke
+      # Install the MSI silently as an MDM would, check what it put in place, then remove it.
+      - name: Test the MSI install and uninstall (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Get-Item dist\*.msi).FullName
+          $p = Start-Process msiexec -Wait -PassThru -ArgumentList "/i `"$msi`" /qn /l*v install.log ENROL_TOKEN=ci-test-token SERVER_URL=https://example.invalid NOLAUNCH=1"
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 80; throw "install failed: $($p.ExitCode)" }
+          if (-not (Test-Path 'C:\Program Files\Coriqo Shield\byoai-shield.exe')) { throw 'program missing' }
+          $run = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'
+          foreach ($n in 'Coriqo Shield','Coriqo Shield enrol','Coriqo Shield capture') { if (-not $run.$n) { throw "Run entry $n missing" } }
+          $pol = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Coriqo\Shield'
+          if ($pol.EnrolToken -ne 'ci-test-token' -or $pol.ServerUrl -ne 'https://example.invalid') { throw 'policy values not written' }
+          $leaks = Select-String -Path install.log -Pattern 'ci-test-token'
+          if ($leaks) { $leaks | ForEach-Object { $_.Line -replace 'ci-test-token','<TOKEN>' }; throw 'token leaked into the MSI log' }
+          if (-not (Test-Path 'HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.coriqo.shield')) { throw 'Chrome native host not registered' }
+          $p = Start-Process msiexec -Wait -PassThru -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log"
+          if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 80; throw "uninstall failed: $($p.ExitCode)" }
+          if (Test-Path 'C:\Program Files\Coriqo Shield\byoai-shield.exe') { throw 'program left after uninstall' }
+          if ((Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run').'Coriqo Shield') { throw 'Run entry left after uninstall' }
+          if (Test-Path 'HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.coriqo.shield') { throw 'native host left after uninstall' }
+          Write-Output 'MSI install/uninstall test: ok'
       - uses: actions/upload-artifact@v7
         with:
           name: coriqo-shield-${{ runner.os }}-${{ runner.arch }}
           path: |
             dist/*.pkg
             dist/*-setup.exe
+            dist/*.msi
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    name: Draft GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: coriqo-shield-*
+          path: out
+          merge-multiple: true
+      - name: Check the tag matches the version
+        run: |
+          ver=$(python3 -c "ns={}; exec(open('src/byoai/_version.py').read(), ns); print(ns['__version__'])")
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$tag" != "$ver" ]; then echo "::error::tag $GITHUB_REF_NAME does not match version $ver"; exit 1; fi
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" * --draft --verify-tag \
+            --title "Coriqo Shield $GITHUB_REF_NAME (unsigned)" \
+            --notes "Coriqo Shield installers for macOS (.pkg) and Windows (.msi, setup.exe). Not yet code-signed. Deployment: CONFIGURATION.md, \"Deploying Shield with an MDM\"."

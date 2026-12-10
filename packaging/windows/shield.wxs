@@ -1,0 +1,143 @@
+<!--
+  Coriqo Shield MSI for Windows (WiX Toolset v5). No Python needed on the target computer.
+  It installs the same thing as shield.iss (the setup.exe); use whichever your tool prefers.
+
+  Built by scripts/build_shield_standalone.py:
+    wix build -arch x64 -ext WixToolset.Util.wixext -d Version=<x.y.z>
+              -bindpath app=<PyInstaller folder> [-d TrayDir=<tray folder> -bindpath tray=<tray folder>]
+              -o CoriqoShield-<version>-windows-x64.msi shield.wxs
+
+  Silent install (Intune line-of-business or Win32 app, GPO, SCCM, an RMM):
+    msiexec /i CoriqoShield-<version>-windows-x64.msi /qn ENROL_TOKEN=<token> [SERVER_URL=<url>]
+  Silent uninstall:
+    msiexec /x {product code} /qn     (or the .msi file in place of the product code)
+
+  Public properties:
+    ENROL_TOKEN  written to HKLM\SOFTWARE\Policies\Coriqo\Shield\EnrolToken (hidden from the log)
+    SERVER_URL   written to HKLM\SOFTWARE\Policies\Coriqo\Shield\ServerUrl
+    NOLAUNCH=1   do not start Shield for the installing user after install (logon starts it)
+  Both policy values are left in place by an uninstall or upgrade, so a later upgrade without
+  the properties never drops them; IT removes the key when it retires the computer.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="Coriqo Shield" Manufacturer="Coriqo" Version="$(var.Version)"
+           UpgradeCode="3B7E2A54-8C1F-4D6B-A0E9-5F2C7D1B9A63" Scope="perMachine" Compressed="yes">
+    <SummaryInformation Description="Coriqo Shield" />
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Coriqo Shield is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://coriqo.io" />
+    <Property Id="ENROL_TOKEN" Hidden="yes" Secure="yes" />
+    <Property Id="SERVER_URL" Secure="yes" />
+    <Property Id="NOLAUNCH" Secure="yes" />
+
+    <!-- A computer that has the setup.exe (Inno Setup) install: remove it first, quietly. -->
+    <Property Id="INNO_UNINSTALLER">
+      <DirectorySearch Id="InnoDir" Path="[ProgramFiles64Folder]Coriqo Shield" Depth="0">
+        <FileSearch Name="unins000.exe" />
+      </DirectorySearch>
+    </Property>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Coriqo Shield" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Coriqo Shield" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="Registry" />
+    </Feature>
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Files Include="!(bindpath.app)\**" />
+      <?ifdef TrayDir?>
+      <Files Include="!(bindpath.tray)\**">
+        <Exclude Files="!(bindpath.tray)\**.pdb" />
+      </Files>
+      <?endif?>
+    </ComponentGroup>
+
+    <ComponentGroup Id="Registry" Directory="INSTALLFOLDER">
+      <Component Id="RunKeys">
+        <RegistryKey Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run">
+          <RegistryValue Name="Coriqo Shield" Type="string" Value="&quot;[INSTALLFOLDER]byoai-shield.exe&quot;" KeyPath="yes" />
+          <RegistryValue Name="Coriqo Shield enrol" Type="string" Value="&quot;[INSTALLFOLDER]byoai-shield.exe&quot; enrol --jitter-seconds 120" />
+          <RegistryValue Name="Coriqo Shield capture" Type="string" Value="&quot;[INSTALLFOLDER]byoai-shield.exe&quot; capture" />
+          <?ifdef TrayDir?>
+          <RegistryValue Name="Coriqo Shield tray" Type="string" Value="&quot;[INSTALLFOLDER]CoriqoShieldTray.exe&quot;" />
+          <?endif?>
+        </RegistryKey>
+      </Component>
+      <Component Id="PolicyServer" Condition="SERVER_URL" Permanent="yes" Transitive="yes">
+        <RegistryValue Root="HKLM" Key="SOFTWARE\Policies\Coriqo\Shield" Name="ServerUrl" Type="string" Value="[SERVER_URL]" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <!-- Custom actions. WixQuietExec runs a command with no console window; a deferred one
+         reads its command from the property of the same name. -->
+    <SetProperty Id="CA_RemoveInno" Sequence="execute" Before="CA_RemoveInno"
+                 Value="&quot;[INNO_UNINSTALLER]&quot; /VERYSILENT /SUPPRESSMSGBOXES /NORESTART" />
+    <CustomAction Id="CA_RemoveInno" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- capture is per user (it set that user's proxy): stop it as the installing user so
+         their proxy settings come back, before its program is replaced or removed. -->
+    <SetProperty Id="CA_StopCapture" Sequence="execute" Before="CA_StopCapture"
+                 Value="&quot;[INSTALLFOLDER]byoai-shield.exe&quot; capture --stop" />
+    <CustomAction Id="CA_StopCapture" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="yes" Return="ignore" />
+    <SetProperty Id="CA_KillShield" Sequence="execute" Before="CA_KillShield"
+                 Value="&quot;[System64Folder]taskkill.exe&quot; /F /IM byoai-shield.exe" />
+    <CustomAction Id="CA_KillShield" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <SetProperty Id="CA_KillTray" Sequence="execute" Before="CA_KillTray"
+                 Value="&quot;[System64Folder]taskkill.exe&quot; /F /IM CoriqoShieldTray.exe" />
+    <CustomAction Id="CA_KillTray" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <SetProperty Id="CA_UnregisterHost" Sequence="execute" Before="CA_UnregisterHost"
+                 Value="&quot;[INSTALLFOLDER]byoai-shield.exe&quot; install-native-host --system --uninstall" />
+    <CustomAction Id="CA_UnregisterHost" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <!-- The token is written by a custom action with HideTarget, not the Registry table:
+         Windows Installer logs every Registry-table value in clear (RegAddValue), hidden
+         property or not. Never removed by an uninstall, like ServerUrl. -->
+    <SetProperty Id="CA_WriteToken" Sequence="execute" Before="CA_WriteToken"
+                 Value="&quot;[System64Folder]reg.exe&quot; add &quot;HKLM\SOFTWARE\Policies\Coriqo\Shield&quot; /v EnrolToken /t REG_SZ /d &quot;[ENROL_TOKEN]&quot; /f /reg:64" />
+    <CustomAction Id="CA_WriteToken" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="check" HideTarget="yes" />
+
+    <SetProperty Id="CA_RegisterHost" Sequence="execute" Before="CA_RegisterHost"
+                 Value="&quot;[INSTALLFOLDER]byoai-shield.exe&quot; install-native-host --system" />
+    <CustomAction Id="CA_RegisterHost" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="check" />
+
+    <!-- Start Shield, the capture and the tray for the person who installed, so they need
+         not sign out. Skipped as SYSTEM (Intune, GPO): logon starts them. -->
+    <CustomAction Id="CA_LaunchShield" Directory="INSTALLFOLDER" Impersonate="yes" Return="asyncNoWait"
+                  ExeCommand="&quot;[INSTALLFOLDER]byoai-shield.exe&quot;" />
+    <CustomAction Id="CA_LaunchCapture" Directory="INSTALLFOLDER" Impersonate="yes" Return="asyncNoWait"
+                  ExeCommand="&quot;[INSTALLFOLDER]byoai-shield.exe&quot; capture" />
+    <?ifdef TrayDir?>
+    <CustomAction Id="CA_LaunchTray" Directory="INSTALLFOLDER" Impersonate="yes" Return="asyncNoWait"
+                  ExeCommand="&quot;[INSTALLFOLDER]CoriqoShieldTray.exe&quot;" />
+    <?endif?>
+
+    <InstallExecuteSequence>
+      <Custom Action="CA_RemoveInno" Before="InstallFiles" Condition="INNO_UNINSTALLER AND NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="CA_StopCapture" Before="CA_KillShield" Condition="REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="CA_KillShield" Before="CA_KillTray" Condition="REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="CA_KillTray" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="CA_UnregisterHost" Before="CA_StopCapture" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="CA_WriteToken" After="WriteRegistryValues" Condition="ENROL_TOKEN AND NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="CA_RegisterHost" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="CA_LaunchShield" After="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND LogonUser&lt;&gt;&quot;SYSTEM&quot;" />
+      <Custom Action="CA_LaunchCapture" After="CA_LaunchShield" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND LogonUser&lt;&gt;&quot;SYSTEM&quot;" />
+      <?ifdef TrayDir?>
+      <Custom Action="CA_LaunchTray" After="CA_LaunchCapture" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND LogonUser&lt;&gt;&quot;SYSTEM&quot;" />
+      <?endif?>
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
