@@ -8,10 +8,10 @@ name: Shield standalone installers
 # Each job also starts the built program as Chrome starts a native messaging host, with
 # an empty environment, and checks it answers (scripts/build_shield_standalone.py --smoke).
 #
-# Signing (docs/signing.md): tag and manual builds run in the `release-signing`
+# Signing (docs/signing.md): v* tag builds and manual builds of main run in the `release-signing`
 # environment, whose secrets sign and notarize the macOS program and .pkg and sign the
 # Windows programs, setup.exe and .msi (Azure Trusted Signing). Pull request builds never
-# get that environment and stay unsigned. The repository variable
+# and builds of other branches never get that environment and stay unsigned. The repository variable
 # SHIELD_REQUIRE_SIGNING=1 makes a tag build fail rather than ship unsigned.
 # On a v* tag it also drafts a GitHub release with every installer and SHA256SUMS
 # (the release job; a person reviews and publishes the draft).
@@ -40,7 +40,8 @@ jobs:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
-    environment: ${{ github.event_name == 'pull_request' && 'pr-build' || 'release-signing' }}
+    # Only a v* tag or main may sign: any other branch could change the build script.
+    environment: ${{ github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') && 'release-signing' || 'pr-build' }}
     permissions:
       contents: read
       id-token: write   # Azure sign-in for Trusted Signing (OIDC, no stored password)

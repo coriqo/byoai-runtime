@@ -1,9 +1,10 @@
 # Signing the Shield installers
 
 The build (`scripts/build_shield_standalone.py`) signs only when the environment names the
-identities; without them it builds unsigned, as every pull request build does. In CI, tag
-and manual builds run in the GitHub environment **`release-signing`**, which holds
-everything below. Pull request builds never get that environment.
+identities; without them it builds unsigned, as every pull request build does. In CI,
+`v*` tag builds and manual runs on `main` use the GitHub environment **`release-signing`**,
+which holds everything below. Pull requests and other branches never get it: a branch
+could change the build script and have anything signed as Coriqo.
 
 | What | Signed with | Why it matters |
 |---|---|---|
@@ -23,8 +24,10 @@ everything below. Pull request builds never get that environment.
 3. In App Store Connect > Users and Access > Integrations, create a **Team API key**
    with the Developer role. Download the `.p8` (once only) and note its Key ID and the
    Issuer ID.
-4. In GitHub: Settings > Environments > `release-signing` (create it; add yourself as a
-   required reviewer so a signing run waits for your approval). Add:
+4. In GitHub: Settings > Environments > `release-signing` (create it). Protect it:
+   **Required reviewers** (you), so every signing run waits for your approval, and
+   **Deployment branches and tags**: *Selected*, the branch `main` and the tag pattern
+   `v*`. Protect `main` and add a tag ruleset for `v*` so only admins can push them. Add:
 
 | Kind | Name | Value |
 |---|---|---|
@@ -50,7 +53,8 @@ certificate.
    address; takes days). Then create a **Public Trust** certificate profile.
 3. Create an app registration (Microsoft Entra ID) for GitHub, add a **federated
    credential** for this repository with entity type *Environment* and name
-   `release-signing`, and give it the **Trusted Signing Certificate Profile Signer** role
+   `release-signing` (the subject `repo:coriqo/byoai-runtime:environment:release-signing`,
+   which the environment's branch and tag rules above already limit), and give it the **Trusted Signing Certificate Profile Signer** role
    on the Trusted Signing account. No client secret is created: GitHub signs in with OIDC.
 4. Add to the `release-signing` environment (all variables, none secret):
 
@@ -68,8 +72,8 @@ certificate.
 Once both are set up, set the repository variable `SHIELD_REQUIRE_SIGNING=1`
 (Settings > Secrets and variables > Actions > Variables). A tag build then fails instead
 of drafting an unsigned release. To try signing before a release, run the workflow by
-hand (Actions > Shield standalone installers > Run workflow) on any branch: it signs and
-checks the signatures, and drafts nothing.
+hand on `main` (Actions > Shield standalone installers > Run workflow): it signs and
+checks the signatures, and drafts nothing. On any other branch it builds unsigned.
 
 ## Locally
 
