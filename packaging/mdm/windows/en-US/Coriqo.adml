@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>Coriqo Shield</displayName>
+  <description>Coriqo Shield enrolment settings</description>
+  <resources>
+    <stringTable>
+      <string id="SUPPORTED_Shield">Coriqo Shield 0.1.0 and later</string>
+      <string id="Coriqo">Coriqo</string>
+      <string id="Shield">Shield</string>
+      <string id="EnrolToken">Enrolment token</string>
+      <string id="EnrolToken_Help">The enrolment token from your Coriqo workspace (Devices, Enrol devices). At each logon Shield enrols the signed-in user with it, once. Treat it like a password: anyone with it can enrol a computer into your workspace until you revoke it.</string>
+      <string id="ServerUrl">Coriqo server address</string>
+      <string id="ServerUrl_Help">The Coriqo address Shield enrols with. Leave this policy unset for https://app.coriqo.io.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="EnrolToken"><textBox refId="EnrolToken"><label>Token:</label></textBox></presentation>
+      <presentation id="ServerUrl"><textBox refId="ServerUrl"><label>Address:</label><defaultValue>https://app.coriqo.io</defaultValue></textBox></presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

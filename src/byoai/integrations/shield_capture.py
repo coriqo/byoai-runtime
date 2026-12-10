@@ -14,6 +14,8 @@ Claude Code, which ignore the system proxy. Both are put back when it stops.
     byoai-shield capture [--port 8080] [--no-system-proxy]
     byoai-shield capture --stop       stop a running capture and put settings back
     byoai-shield capture --restore    only put settings back (used by the uninstaller)
+    byoai-shield capture --install-machine-ca   (installer, as admin) the computer's CA
+    byoai-shield capture --remove-machine-ca    (uninstaller, as admin) remove it
 """
 from __future__ import annotations
 
@@ -34,8 +36,18 @@ def data_dir() -> Path:
 
 
 def confdir() -> Path:
-    """Per-user: each user gets their own CA, trusted only for them."""
+    """The computer's CA when the installer made one (managed installs, trusted by the
+    computer, limited to AI hosts: shield_machine_ca); otherwise this user's own CA,
+    trusted only for them."""
+    from byoai.integrations import shield_machine_ca
+    if shield_machine_ca.available():
+        return shield_machine_ca.machine_dir()
     return data_dir() / "mitm"
+
+
+def uses_machine_ca() -> bool:
+    from byoai.integrations import shield_machine_ca
+    return shield_machine_ca.available()
 
 
 def ca_cert_pem() -> Path:
@@ -125,7 +137,26 @@ def run_capture(argv: list[str]) -> int:
     ap.add_argument("--stop", action="store_true", help="stop a running capture, then exit")
     ap.add_argument("--restore", action="store_true",
                     help="put the proxy settings back as they were, then exit")
+    ap.add_argument("--install-machine-ca", action="store_true",
+                    help="(administrator) create and trust this computer's AI-hosts-only CA")
+    ap.add_argument("--remove-machine-ca", action="store_true",
+                    help="(administrator) untrust and delete this computer's CA")
     args = ap.parse_args(argv)
+
+    if args.install_machine_ca or args.remove_machine_ca:
+        from byoai.integrations import shield_machine_ca as mca
+        if sys.platform != "win32":
+            print("The computer-wide capture certificate is for Windows only.", file=sys.stderr)
+            return 1
+        if args.remove_machine_ca:
+            print("Computer certificate removed." if mca.remove() else "No computer certificate.")
+            return 0
+        try:
+            print(f"Computer certificate {mca.install()} ({mca.machine_dir()}).")
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        return 0
 
     from byoai.integrations import shield_winproxy as wp
     if args.stop or args.restore:
@@ -146,7 +177,7 @@ def run_capture(argv: list[str]) -> int:
     pem = ensure_ca()
     apply = sys.platform == "win32" and not args.no_system_proxy
     if apply:
-        if not wp.trust_ca(ca_cert_cer()):
+        if not uses_machine_ca() and not wp.trust_ca(ca_cert_cer()):
             print("This user's Shield certificate is not trusted, so the capture can't read "
                   "AI traffic. Not changing the proxy settings.", file=sys.stderr)
             apply = False

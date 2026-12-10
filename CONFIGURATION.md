@@ -445,6 +445,20 @@ A machine-wide helper registration lists only the official extension ID. With yo
 own extension build (`BYOAI_SHIELD_EXTENSION_IDS`), run `byoai-shield
 install-native-host` as each user instead; Shield also does that each time it starts.
 
+**Profiles and policies.** Ready-made macOS configuration profiles (enrolment,
+managed login items, browser extension), a Windows ADMX template and an Intune script
+are in `packaging/mdm/` (see its README).
+
+**Capture certificate (Windows).** The installer runs `byoai-shield capture
+--install-machine-ca` as an administrator: one CA per computer in
+`%ProgramData%\Coriqo\Shield\mitm` (users may read it, only administrators change it),
+trusted in the computer's Root store, so nobody is asked to trust a certificate and IT
+pushes none. Its X.509 name constraints let it vouch only for the hosts Shield decrypts
+and for no IP address, so its key cannot be used against any other site. An upgrade that
+changes Shield's host list replaces it; uninstalling removes it (`--remove-machine-ca`).
+Without it (the per-user Python install) the capture uses each user's own CA and asks
+them once, as before.
+
 **Signing.** Tag builds are signed and notarized once the certificates are set up
 (`docs/signing.md`): the macOS program and `.pkg` with Apple Developer ID (notarized and
 stapled, so Intune for Mac and Gatekeeper accept them), the Windows programs, `setup.exe`

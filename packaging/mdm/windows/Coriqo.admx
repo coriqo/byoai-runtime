@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Coriqo Shield policies for Group Policy and Intune (Imported ADMX). They write
+     HKLM\SOFTWARE\Policies\Coriqo\Shield, which `byoai-shield enrol` reads at logon. -->
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="coriqo" namespace="Coriqo.Policies.Shield" />
+    <using prefix="windows" namespace="Microsoft.Policies.Windows" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_Shield" displayName="$(string.SUPPORTED_Shield)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="Coriqo" displayName="$(string.Coriqo)" />
+    <category name="Shield" displayName="$(string.Shield)">
+      <parentCategory ref="Coriqo" />
+    </category>
+  </categories>
+  <policies>
+    <policy name="EnrolToken" class="Machine" displayName="$(string.EnrolToken)" explainText="$(string.EnrolToken_Help)"
+            presentation="$(presentation.EnrolToken)" key="SOFTWARE\Policies\Coriqo\Shield">
+      <parentCategory ref="Shield" />
+      <supportedOn ref="SUPPORTED_Shield" />
+      <elements>
+        <text id="EnrolToken" valueName="EnrolToken" required="true" maxLength="512" />
+      </elements>
+    </policy>
+    <policy name="ServerUrl" class="Machine" displayName="$(string.ServerUrl)" explainText="$(string.ServerUrl_Help)"
+            presentation="$(presentation.ServerUrl)" key="SOFTWARE\Policies\Coriqo\Shield">
+      <parentCategory ref="Shield" />
+      <supportedOn ref="SUPPORTED_Shield" />
+      <elements>
+        <text id="ServerUrl" valueName="ServerUrl" required="true" maxLength="512" />
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>
