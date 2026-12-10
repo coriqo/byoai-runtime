@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadDisplayName</key>
+			<string>Coriqo Shield login items</string>
+			<key>PayloadIdentifier</key>
+			<string>com.coriqo.shield.profile.loginitems.rules</string>
+			<key>PayloadType</key>
+			<string>com.apple.servicemanagement</string>
+			<key>PayloadUUID</key>
+			<string>276AEA63-18D9-57F1-A92E-CD36FBFFB26F</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>Rules</key>
+			<array>
+				<dict>
+					<key>Comment</key>
+					<string>Coriqo Shield</string>
+					<key>RuleType</key>
+					<string>Label</string>
+					<key>RuleValue</key>
+					<string>com.coriqo.shield</string>
+				</dict>
+				<dict>
+					<key>Comment</key>
+					<string>Coriqo Shield enrolment</string>
+					<key>RuleType</key>
+					<string>Label</string>
+					<key>RuleValue</key>
+					<string>com.coriqo.shield.enrol</string>
+				</dict>
+				<dict>
+					<key>Comment</key>
+					<string>Coriqo Shield menu bar app</string>
+					<key>RuleType</key>
+					<string>BundleIdentifier</string>
+					<key>RuleValue</key>
+					<string>com.coriqo.shield.app</string>
+				</dict>
+			</array>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Marks Coriqo Shield's login items as managed: no 'background item added' notice, and users cannot turn them off in System Settings (macOS 13+).</string>
+	<key>PayloadDisplayName</key>
+	<string>Coriqo Shield: background items</string>
+	<key>PayloadIdentifier</key>
+	<string>com.coriqo.shield.profile.loginitems</string>
+	<key>PayloadOrganization</key>
+	<string>Coriqo</string>
+	<key>PayloadRemovalDisallowed</key>
+	<true/>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>B1F2C60D-AACC-5BD8-80A8-56940AE0C6B0</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

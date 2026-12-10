@@ -114,6 +114,18 @@
     <CustomAction Id="CA_RegisterHost" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="check" />
 
+    <!-- The computer's capture CA: trusted machine-wide, valid for AI hosts only
+         (shield_machine_ca), so no user is asked to trust a certificate. Ignored on
+         failure: the capture then falls back to each user's own CA and its prompt. -->
+    <SetProperty Id="CA_InstallCA" Sequence="execute" Before="CA_InstallCA"
+                 Value="&quot;[INSTALLFOLDER]byoai-shield.exe&quot; capture --install-machine-ca" />
+    <CustomAction Id="CA_InstallCA" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+    <SetProperty Id="CA_RemoveCA" Sequence="execute" Before="CA_RemoveCA"
+                 Value="&quot;[INSTALLFOLDER]byoai-shield.exe&quot; capture --remove-machine-ca" />
+    <CustomAction Id="CA_RemoveCA" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
+
     <!-- Start Shield, the capture and the tray for the person who installed, so they need
          not sign out. Skipped as SYSTEM (Intune, GPO): logon starts them. -->
     <CustomAction Id="CA_LaunchShield" Directory="INSTALLFOLDER" Impersonate="yes" Return="asyncNoWait"
@@ -133,6 +145,8 @@
       <Custom Action="CA_UnregisterHost" Before="CA_StopCapture" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CA_WriteToken" After="WriteRegistryValues" Condition="ENROL_TOKEN AND NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="CA_RegisterHost" After="InstallFiles" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="CA_InstallCA" After="CA_RegisterHost" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="CA_RemoveCA" After="CA_UnregisterHost" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CA_LaunchShield" After="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND LogonUser&lt;&gt;&quot;SYSTEM&quot;" />
       <Custom Action="CA_LaunchCapture" After="CA_LaunchShield" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND LogonUser&lt;&gt;&quot;SYSTEM&quot;" />
       <?ifdef TrayDir?>

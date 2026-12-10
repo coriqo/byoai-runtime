@@ -174,11 +174,43 @@ jobs:
           $leaks = Select-String -Path install.log -Pattern 'ci-test-token'
           if ($leaks) { $leaks | ForEach-Object { $_.Line -replace 'ci-test-token','<TOKEN>' }; throw 'token leaked into the MSI log' }
           if (-not (Test-Path 'HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.coriqo.shield')) { throw 'Chrome native host not registered' }
+          # The computer's capture CA: in the machine Root store, and Windows' own chain
+          # engine honours its name constraints (an AI host validates, anything else not).
+          $dir = 'C:\Program Files\Coriqo Shield\capture-ca'
+          $ca = [System.Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile("$dir\mitmproxy-ca-cert.pem", "$dir\mitmproxy-ca.pem")
+          if (-not (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Thumbprint -eq $ca.Thumbprint)) { throw 'capture CA not in the machine Root store' }
+          function Test-Leaf([string]$name, [string]$eku = '1.3.6.1.5.5.7.3.1') {
+            $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+            $req = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=$name", $rsa, 'SHA256', [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+            $san = [System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new(); $san.AddDnsName($name)
+            $req.CertificateExtensions.Add($san.Build())
+            $ekus = [System.Security.Cryptography.OidCollection]::new(); [void]$ekus.Add([System.Security.Cryptography.Oid]::new($eku))
+            $req.CertificateExtensions.Add([System.Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($ekus, $false))
+            $leaf = $req.Create($ca, [DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(30), [byte[]](1..16))
+            $chain = [System.Security.Cryptography.X509Certificates.X509Chain]::new()
+            $chain.ChainPolicy.RevocationMode = 'NoCheck'
+            [void]$chain.ChainPolicy.ApplicationPolicy.Add([System.Security.Cryptography.Oid]::new($eku))
+            $ok = $chain.Build($leaf)
+            Write-Host "$name -> $ok $(($chain.ChainStatus | ForEach-Object Status) -join ',')"
+            return $ok
+          }
+          if (-not (Test-Leaf 'api.openai.com')) { throw 'an AI host does not validate' }
+          if (Test-Leaf 'www.example.com') { throw 'a non-AI host validates: name constraints not enforced' }
+          if (Test-Leaf 'mail.google.com') { throw 'a non-AI host validates: name constraints not enforced' }
+          # Its key (readable by users) must not make anything but TLS server certificates.
+          if (Test-Leaf 'api.openai.com' '1.3.6.1.5.5.7.3.3') { throw 'a code-signing certificate validates' }
+          if (Test-Leaf 'api.openai.com' '1.3.6.1.5.5.7.3.4') { throw 'an e-mail certificate validates' }
+          $acl = (Get-Acl $dir).Access | Where-Object { $_.IdentityReference -match 'Users$' -and $_.AccessControlType -eq 'Allow' }
+          if ($acl.FileSystemRights -match 'Write|Modify|FullControl|CreateFiles|AppendData') { throw 'users can change the CA folder' }
+          $mca = (Get-ItemProperty 'HKLM:\SOFTWARE\Coriqo\Shield').MachineCA | ConvertFrom-Json
+          if ($mca.sha1 -ne $ca.Thumbprint.ToLower()) { throw 'HKLM record does not name the CA' }
           $p = Start-Process msiexec -Wait -PassThru -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log"
           if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 80; throw "uninstall failed: $($p.ExitCode)" }
           if (Test-Path 'C:\Program Files\Coriqo Shield\byoai-shield.exe') { throw 'program left after uninstall' }
           if ((Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run').'Coriqo Shield') { throw 'Run entry left after uninstall' }
           if (Test-Path 'HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.coriqo.shield') { throw 'native host left after uninstall' }
+          if (Get-ChildItem Cert:\LocalMachine\Root | Where-Object Thumbprint -eq $ca.Thumbprint) { throw 'capture CA left in the Root store' }
+          if (Test-Path $dir) { throw 'capture CA folder left after uninstall' }
           Write-Output 'MSI install/uninstall test: ok'
       - uses: actions/upload-artifact@v7
         with:
