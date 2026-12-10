@@ -188,7 +188,7 @@ def test_install_fails_loudly_when_root_store_refuses(tmp_path):
 
 
 def test_mitmproxy_loads_the_store_without_writing(tmp_path):
-    from mitmproxy.certs import CertStore
+    from mitmproxy.certs import CertStore  # pyright: ignore[reportMissingImports]  # optional dependency
     mca.install(tmp_path, domains=["openai.com"], **Fakes().kw())
     before = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
     store = CertStore.from_store(tmp_path, "mitmproxy", 2048)
