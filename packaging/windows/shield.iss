@@ -38,6 +38,11 @@ Compression=lzma2
 SolidCompression=yes
 UninstallDisplayName=Coriqo Shield
 CloseApplications=force
+#ifdef SignTool
+; build_shield_standalone.py passes /Scoriqo=<sign command> when signing is set up.
+SignTool=coriqo
+SignedUninstaller=yes
+#endif
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion

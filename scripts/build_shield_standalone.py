@@ -20,8 +20,8 @@ publishes the tray app (desktop/windows) and puts it in the installer.
 With mitmproxy installed (the ``shield-capture`` extra) the program also carries the capture
 proxy, ``byoai-shield capture``, and ``--smoke`` checks that it starts.
 
-Nothing is signed or notarized. That is a follow-up (see CONFIGURATION.md, "Deploying
-Shield with an MDM"); this script never reads signing keys.
+Signing is off unless the environment names the identities (see "Signing" below and
+docs/signing.md); a build without them is unsigned, as on a pull request.
 
 The console's assets (src/byoai/console_static) must be built first
 (``npm ci --prefix web && npm run build --prefix web``), or Shield's page reports them missing.
@@ -164,6 +164,105 @@ def smoke(exe: Path) -> None:
     print("native host smoke test: ok (ticket issued, no Python on PATH)")
 
 
+# --- Signing --------------------------------------------------------------------------
+# Off unless the environment names the identities, so a pull request build (no secrets)
+# still builds unsigned. SHIELD_REQUIRE_SIGNING=1 turns a missing setting into an error.
+#
+# macOS: SHIELD_MAC_SIGN_APP        "Developer ID Application: <name> (<team>)", or "-" (ad hoc, a test)
+#        SHIELD_MAC_SIGN_INSTALLER  "Developer ID Installer: <name> (<team>)"
+#        SHIELD_NOTARY_KEY, SHIELD_NOTARY_KEY_ID, SHIELD_NOTARY_ISSUER
+#                                   App Store Connect API key (.p8 path, key id, issuer id)
+# Windows (Azure Trusted Signing, through the .NET `sign` tool; Azure sign-in comes from
+# the environment, e.g. `az login` or azure/login in CI):
+#        SHIELD_TS_ENDPOINT, SHIELD_TS_ACCOUNT, SHIELD_TS_PROFILE
+
+MACHO_MAGIC = {b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe",
+               b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce"}
+
+
+def _require(what: str) -> None:
+    if os.environ.get("SHIELD_REQUIRE_SIGNING") == "1":
+        raise SystemExit(f"SHIELD_REQUIRE_SIGNING=1 but {what} is not set.")
+    print(f"Not signed: {what} is not set.")
+
+
+def _is_macho(path: Path) -> bool:
+    try:
+        with path.open("rb") as f:
+            return f.read(4) in MACHO_MAGIC
+    except OSError:
+        return False
+
+
+def codesign_macos(app_dir: Path, exe: Path) -> bool:
+    """Sign every Mach-O file inside out, then any framework, then the program itself,
+    with the hardened runtime (notarization needs it). Returns whether it signed."""
+    identity = os.environ.get("SHIELD_MAC_SIGN_APP")
+    if not identity:
+        _require("SHIELD_MAC_SIGN_APP")
+        return False
+    base = ["codesign", "--force", "--options", "runtime", "--sign", identity]
+    if identity != "-":
+        base.append("--timestamp")
+    ent = PKG / "macos-standalone" / "entitlements.plist"
+    if identity == "-":
+        # An ad hoc signature has no Team ID, so library validation would refuse the
+        # bundled Python. Relax only that for an ad hoc test build; a Developer ID build
+        # (one Team ID throughout) keeps it.
+        ents = plistlib.loads(ent.read_bytes())
+        ents["com.apple.security.cs.disable-library-validation"] = True
+        ent = app_dir.parent / "entitlements-adhoc.plist"
+        ent.write_bytes(plistlib.dumps(ents))
+    files = [p for p in app_dir.rglob("*")
+             if p.is_file() and not p.is_symlink() and p != exe and _is_macho(p)]
+    # Deepest first, so a library is signed before anything that holds it.
+    for f in sorted(files, key=lambda p: len(p.parts), reverse=True):
+        subprocess.run([*base, str(f)], check=True, capture_output=True)
+    for fw in sorted(app_dir.rglob("*.framework"), key=lambda p: len(p.parts), reverse=True):
+        for version in (fw / "Versions").glob("*"):
+            if version.is_dir() and not version.is_symlink():
+                subprocess.run([*base, str(version)], check=True, capture_output=True)
+    subprocess.run([*base, "--entitlements", str(ent), str(exe)], check=True)
+    subprocess.run(["codesign", "--verify", "--strict", "--verbose=2", str(exe)], check=True)
+    print(f"Signed {len(files) + 1} files with {identity!r}")
+    return True
+
+
+def notarize(pkg: Path) -> None:
+    key, key_id, issuer = (os.environ.get(n) for n in
+                           ("SHIELD_NOTARY_KEY", "SHIELD_NOTARY_KEY_ID", "SHIELD_NOTARY_ISSUER"))
+    if not (key and key_id and issuer):
+        _require("SHIELD_NOTARY_KEY / _KEY_ID / _ISSUER")
+        return
+    subprocess.run(["xcrun", "notarytool", "submit", str(pkg), "--key", key,
+                    "--key-id", key_id, "--issuer", issuer, "--wait", "--timeout", "30m"],
+                   check=True)
+    subprocess.run(["xcrun", "stapler", "staple", str(pkg)], check=True)
+    subprocess.run(["xcrun", "stapler", "validate", str(pkg)], check=True)
+
+
+def windows_sign_command() -> list[str] | None:
+    """The .NET `sign` command for Azure Trusted Signing, without the files; None if off."""
+    names = ("SHIELD_TS_ENDPOINT", "SHIELD_TS_ACCOUNT", "SHIELD_TS_PROFILE")
+    endpoint, account, profile = (os.environ.get(n) for n in names)
+    if not (endpoint and account and profile):
+        _require(" / ".join(names))
+        return None
+    tool = shutil.which("sign")
+    if not tool:
+        raise SystemExit("The .NET sign tool is not on PATH (dotnet tool install -g sign --prerelease).")
+    return [tool, "code", "trusted-signing", "--trusted-signing-endpoint", endpoint,
+            "--trusted-signing-account", account,
+            "--trusted-signing-certificate-profile", profile,
+            "--description", "Coriqo Shield", "--description-url", "https://coriqo.io"]
+
+
+def sign_windows(files: list[Path], cmd: list[str] | None) -> None:
+    if cmd and files:
+        subprocess.run([*cmd, *map(str, files)], check=True)
+        print("Signed " + ", ".join(f.name for f in files))
+
+
 def build_pkg(app_dir: Path, out_dir: Path, ver: str) -> Path:
     if not shutil.which("pkgbuild"):
         raise SystemExit("pkgbuild not found (build the .pkg on a Mac).")
@@ -193,21 +292,33 @@ def build_pkg(app_dir: Path, out_dir: Path, ver: str) -> Path:
             b["BundleIsRelocatable"] = False
         comp.write_bytes(plistlib.dumps(bundles))
         pkg = out_dir / f"CoriqoShield-{ver}-macos-{arch}.pkg"
+        installer_id = os.environ.get("SHIELD_MAC_SIGN_INSTALLER")
+        sign = ["--sign", installer_id, "--timestamp"] if installer_id else []
         subprocess.run(["pkgbuild", "--root", str(root), "--scripts", str(scripts),
                         "--component-plist", str(comp),
-                        "--identifier", PKG_ID, "--version", ver,
+                        "--identifier", PKG_ID, "--version", ver, *sign,
                         "--install-location", "/", str(pkg)], check=True,
                        env={**os.environ, "COPYFILE_DISABLE": "1"})
+    if installer_id:
+        subprocess.run(["pkgutil", "--check-signature", str(pkg)], check=True)
+        notarize(pkg)
+    else:
+        _require("SHIELD_MAC_SIGN_INSTALLER")
     return pkg
 
 
-def build_windows(app_dir: Path, out_dir: Path, ver: str, tray: Path | None = None) -> Path:
+def build_windows(app_dir: Path, out_dir: Path, ver: str, tray: Path | None = None,
+                  sign_cmd: list[str] | None = None) -> Path:
     iscc = shutil.which("iscc") or r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
     if not Path(iscc).exists() and not shutil.which("iscc"):
         raise SystemExit("Inno Setup 6 (iscc) not found.")
     defs = [f"/DAppVersion={ver}", f"/DSourceDir={app_dir}", f"/DOutputDir={out_dir}"]
     if tray:
         defs.append(f"/DTrayDir={tray}")
+    if sign_cmd:
+        # Inno signs setup.exe and its uninstaller itself through this named sign tool.
+        quoted = " ".join(f'$q{a}$q' if " " in a else a for a in sign_cmd)
+        defs += ["/DSignTool", f"/Scoriqo={quoted} $f"]
     subprocess.run([iscc, *defs, str(PKG / "windows" / "shield.iss")], check=True)
     return out_dir / f"CoriqoShield-{ver}-windows-x64-setup.exe"
 
@@ -253,17 +364,26 @@ def main(argv: list[str]) -> int:
     out_dir = REPO / "dist"
     out_dir.mkdir(exist_ok=True)
     exe = freeze(out_dir / "standalone")
+    ver = version()
+    # Sign before the smoke test, so it runs the program as shipped (hardened runtime).
+    tray = cmd = None
+    if sys.platform == "darwin":
+        codesign_macos(exe.parent, exe)
+    elif sys.platform == "win32":
+        tray = build_tray(out_dir / "tray")
+        cmd = windows_sign_command()
+        sign_windows([exe, *((tray.glob("*.exe")) if tray else [])], cmd)
     if "--smoke" in argv:
         smoke(exe)
         if has_mitmproxy():
             smoke_capture(exe)
-    ver = version()
     if sys.platform == "darwin":
-        print(f"Built {build_pkg(exe.parent, out_dir, ver)} (unsigned)")
+        print(f"Built {build_pkg(exe.parent, out_dir, ver)}")
     elif sys.platform == "win32":
-        tray = build_tray(out_dir / "tray")
-        print(f"Built {build_windows(exe.parent, out_dir, ver, tray)} (unsigned)")
-        print(f"Built {build_msi(exe.parent, out_dir, ver, tray)} (unsigned)")
+        print(f"Built {build_windows(exe.parent, out_dir, ver, tray, cmd)}")
+        msi = build_msi(exe.parent, out_dir, ver, tray)
+        sign_windows([msi], cmd)
+        print(f"Built {msi}")
     else:
         print(f"Built {exe.parent} (no installer for {sys.platform})")
     return 0

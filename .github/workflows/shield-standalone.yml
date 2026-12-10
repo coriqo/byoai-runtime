@@ -8,7 +8,11 @@ name: Shield standalone installers
 # Each job also starts the built program as Chrome starts a native messaging host, with
 # an empty environment, and checks it answers (scripts/build_shield_standalone.py --smoke).
 #
-# The artifacts are NOT signed or notarized; this workflow holds no signing secrets.
+# Signing (docs/signing.md): v* tag builds and manual builds of main run in the `release-signing`
+# environment, whose secrets sign and notarize the macOS program and .pkg and sign the
+# Windows programs, setup.exe and .msi (Azure Trusted Signing). Pull request builds never
+# and builds of other branches never get that environment and stay unsigned. The repository variable
+# SHIELD_REQUIRE_SIGNING=1 makes a tag build fail rather than ship unsigned.
 # On a v* tag it also drafts a GitHub release with every installer and SHA256SUMS
 # (the release job; a person reviews and publishes the draft).
 on:
@@ -35,7 +39,15 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 60
+    # Only a v* tag or main may sign: any other branch could change the build script.
+    environment: ${{ github.event_name != 'pull_request' && (startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main') && 'release-signing' || 'pr-build' }}
+    permissions:
+      contents: read
+      id-token: write   # Azure sign-in for Trusted Signing (OIDC, no stored password)
+    env:
+      SHIELD_REQUIRE_SIGNING: ${{ github.event_name == 'push' && vars.SHIELD_REQUIRE_SIGNING || '' }}
+      HAS_MAC_CERTS: ${{ secrets.MAC_CERTS_P12 != '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -89,7 +101,62 @@ jobs:
         run: |
           dotnet tool install --global wix --version 5.0.2
           wix extension add -g WixToolset.Util.wixext/5.0.2
+      # macOS: the two Developer ID identities (one .p12) go into a throwaway keychain.
+      - name: Set up macOS signing
+        if: runner.os == 'macOS' && env.HAS_MAC_CERTS == 'true'
+        env:
+          MAC_CERTS_P12: ${{ secrets.MAC_CERTS_P12 }}
+          MAC_CERTS_PASSWORD: ${{ secrets.MAC_CERTS_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+        run: |
+          kc="$RUNNER_TEMP/signing.keychain-db"; kcpw=$(openssl rand -hex 24)
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 3600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          echo "$MAC_CERTS_P12" | base64 --decode > "$RUNNER_TEMP/certs.p12"
+          security import "$RUNNER_TEMP/certs.p12" -k "$kc" -P "$MAC_CERTS_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign -T /usr/bin/pkgbuild
+          rm "$RUNNER_TEMP/certs.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$kcpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          echo "SHIELD_MAC_SIGN_APP=${{ vars.MAC_SIGN_APP }}" >> "$GITHUB_ENV"
+          echo "SHIELD_MAC_SIGN_INSTALLER=${{ vars.MAC_SIGN_INSTALLER }}" >> "$GITHUB_ENV"
+          if [ -n "$NOTARY_KEY_P8" ]; then
+            echo "$NOTARY_KEY_P8" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+            echo "SHIELD_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+            echo "SHIELD_NOTARY_KEY_ID=${{ vars.NOTARY_KEY_ID }}" >> "$GITHUB_ENV"
+            echo "SHIELD_NOTARY_ISSUER=${{ vars.NOTARY_ISSUER }}" >> "$GITHUB_ENV"
+          fi
+      # Windows: Azure Trusted Signing through OIDC; the .NET sign tool does the signing.
+      - name: Azure sign-in (Windows signing)
+        if: runner.os == 'Windows' && vars.AZURE_CLIENT_ID != ''
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Set up Windows signing
+        if: runner.os == 'Windows' && vars.AZURE_CLIENT_ID != ''
+        shell: bash
+        run: |
+          dotnet tool install --global sign --prerelease
+          echo "SHIELD_TS_ENDPOINT=${{ vars.TS_ENDPOINT }}" >> "$GITHUB_ENV"
+          echo "SHIELD_TS_ACCOUNT=${{ vars.TS_ACCOUNT }}" >> "$GITHUB_ENV"
+          echo "SHIELD_TS_PROFILE=${{ vars.TS_PROFILE }}" >> "$GITHUB_ENV"
       - run: python scripts/build_shield_standalone.py --smoke
+      - name: Check signatures (macOS)
+        if: runner.os == 'macOS' && env.SHIELD_MAC_SIGN_INSTALLER != ''
+        run: |
+          for p in dist/*.pkg; do pkgutil --check-signature "$p"; spctl --assess -vv --type install "$p"; done
+      - name: Check signatures (Windows)
+        if: runner.os == 'Windows' && env.SHIELD_TS_ENDPOINT != ''
+        shell: pwsh
+        run: |
+          $files = @(Get-Item dist\*.msi, dist\*-setup.exe, dist\standalone\byoai-shield\byoai-shield.exe)
+          foreach ($f in $files) {
+            $sig = Get-AuthenticodeSignature $f.FullName
+            if ($sig.Status -ne 'Valid') { throw "$($f.Name): $($sig.Status)" }
+            Write-Output "$($f.Name): $($sig.SignerCertificate.Subject)"
+          }
       # Install the MSI silently as an MDM would, check what it put in place, then remove it.
       - name: Test the MSI install and uninstall (Windows)
         if: runner.os == 'Windows'
@@ -150,5 +217,5 @@ jobs:
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
           gh release create "$GITHUB_REF_NAME" * --draft --verify-tag \
-            --title "Coriqo Shield $GITHUB_REF_NAME (unsigned)" \
-            --notes "Coriqo Shield installers for macOS (.pkg) and Windows (.msi, setup.exe). Not yet code-signed. Deployment: CONFIGURATION.md, \"Deploying Shield with an MDM\"."
+            --title "Coriqo Shield $GITHUB_REF_NAME" \
+            --notes "Coriqo Shield installers for macOS (.pkg) and Windows (.msi, setup.exe). Deployment: CONFIGURATION.md, \"Deploying Shield with an MDM\". Check the build log's signature step before publishing: a build without the signing secrets is unsigned."
