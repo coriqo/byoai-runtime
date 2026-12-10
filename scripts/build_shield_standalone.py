@@ -31,8 +31,8 @@ from __future__ import annotations
 import json
 import os
 import platform
-import re
 import plistlib
+import re
 import shutil
 import struct
 import subprocess

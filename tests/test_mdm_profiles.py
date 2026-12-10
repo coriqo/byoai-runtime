@@ -52,10 +52,10 @@ def test_admx_writes_the_registry_values_enrol_reads():
     ns = {"p": "http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions"}
     root = ET.parse(MDM / "windows" / "Coriqo.admx").getroot()
     adml = ET.parse(MDM / "windows" / "en-US" / "Coriqo.adml").getroot()
-    strings = {s.get("id") for s in adml.iter("{%s}string" % ns["p"])}
+    strings = {s.get("id") for s in adml.iter(f"{{{ns['p']}}}string")}
     values = set()
-    for pol in root.iter("{%s}policy" % ns["p"]):
+    for pol in root.iter(f"{{{ns['p']}}}policy"):
         assert pol.get("key") == shield_enrol.REGISTRY_KEY
         assert pol.get("displayName")[len("$(string."):-1] in strings
-        values |= {t.get("valueName") for t in pol.iter("{%s}text" % ns["p"])}
+        values |= {t.get("valueName") for t in pol.iter(f"{{{ns['p']}}}text")}
     assert values == {"EnrolToken", "ServerUrl"}

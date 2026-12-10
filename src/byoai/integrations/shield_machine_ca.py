@@ -157,6 +157,8 @@ HEX40 = re.compile(r"^[0-9a-f]{40}$")
 
 
 def _crypt32():
+    if sys.platform != "win32":
+        raise OSError("the certificate store exists only on Windows")
     import ctypes
     from ctypes import wintypes
     c = ctypes.WinDLL("crypt32", use_last_error=True)
@@ -285,6 +287,8 @@ def read_record() -> dict:
 
 
 def write_record(rec: dict | None) -> None:
+    if sys.platform != "win32":
+        raise OSError("the registry exists only on Windows")
     import winreg
     with winreg.CreateKeyEx(winreg.HKEY_LOCAL_MACHINE, RECORD_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if rec is None:
