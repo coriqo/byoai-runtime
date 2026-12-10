@@ -4581,7 +4581,7 @@ def main() -> None:  # console-script entrypoint: byoai-shield
         # Started without a console (Windows pythonw, a service): print() would
         # raise on a missing stdout, so send output to the log instead.
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log = open(DATA_DIR / "shield.log", "a", buffering=1)  # noqa: SIM115
+        log = open(DATA_DIR / "shield.log", "a", buffering=1, encoding="utf-8", errors="replace")  # noqa: SIM115
         _sys.stdout = _sys.stdout or log
         _sys.stderr = _sys.stderr or log
     if args.install_login_item or args.remove_login_item:
