@@ -418,7 +418,9 @@ configuration profile with a custom settings payload, preference domain
 `HKLM\SOFTWARE\Policies\Coriqo\Shield`, and the token is hidden from MSI logs).
 `NOLAUNCH=1` keeps it from starting Shield for the installing user (logon starts it).
 Uninstall: `msiexec /x <the .msi or its product code> /qn`. Upgrades: push the newer
-`.msi`; it replaces the old one in place and keeps the policy values. Uninstalling also
+`.msi`; it replaces the old one in place and keeps the policy values. The MSI's own version
+folds a pre-release into its third number (`0.1.0a7` is `0.1.107`, `0.1.0` is `0.1.999`), so a
+release always upgrades its pre-releases; the file name keeps the real version. Uninstalling also
 leaves those values, so remove the key yourself when retiring a computer. It installs the
 same things as the `setup.exe` below and, if the `setup.exe` version is already there,
 removes it first. In Intune, a line-of-business app takes the `.msi` and its properties
