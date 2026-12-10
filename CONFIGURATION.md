@@ -445,13 +445,12 @@ A machine-wide helper registration lists only the official extension ID. With yo
 own extension build (`BYOAI_SHIELD_EXTENSION_IDS`), run `byoai-shield
 install-native-host` as each user instead; Shield also does that each time it starts.
 
-**Not done yet.** Nothing is code-signed or notarized. macOS Gatekeeper blocks the
-`.pkg` on a double-click (an MDM install is not blocked by that prompt, but some MDMs
-require a signed package: a Jamf policy installs an unsigned one, Intune on macOS
-needs it signed, so Intune for Macs waits on signing). Windows SmartScreen warns on a double-click. Signing needs an
-Apple Developer ID Installer and Application certificate plus notarization, and an
-Authenticode certificate for Windows; these are a follow-up and this repo holds no
-signing keys. There is no Linux package. The extension itself still
+**Signing.** Tag builds are signed and notarized once the certificates are set up
+(`docs/signing.md`): the macOS program and `.pkg` with Apple Developer ID (notarized and
+stapled, so Intune for Mac and Gatekeeper accept them), the Windows programs, `setup.exe`
+and `.msi` with Azure Trusted Signing. Until then the release notes say to check, and the
+builds are unsigned: Gatekeeper blocks the `.pkg` on a double-click, Intune for Mac refuses
+it, and SmartScreen warns on Windows. There is no Linux package. The extension itself still
 comes from Chrome policy (`docs/msp-zero-touch.md`); its Chrome Web Store listing is
 not published yet.
 
