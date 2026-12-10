@@ -38,6 +38,11 @@ Compression=lzma2
 SolidCompression=yes
 UninstallDisplayName=Coriqo Shield
 CloseApplications=force
+#ifdef SignTool
+; build_shield_standalone.py passes /Scoriqo=<sign command> when signing is set up.
+SignTool=coriqo
+SignedUninstaller=yes
+#endif
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
@@ -55,6 +60,9 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\byoai-shield.exe"; Parameters: "install-native-host --system"; Flags: runhidden waituntilterminated
+; The computer's capture CA, trusted machine-wide and valid for AI hosts only, so no user
+; is asked to trust a certificate (shield_machine_ca).
+Filename: "{app}\byoai-shield.exe"; Parameters: "capture --install-machine-ca"; Flags: runhidden waituntilterminated
 ; Start Shield, the capture and the tray again for the person who installed or upgraded, so
 ; they need not sign out. Skipped when installed as SYSTEM (Intune): logon starts them then.
 Filename: "{app}\byoai-shield.exe"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
@@ -71,6 +79,7 @@ Filename: "{app}\byoai-shield.exe"; Parameters: "capture --stop"; Flags: runhidd
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM byoai-shield.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopShield"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM CoriqoShieldTray.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopTray"
 Filename: "{app}\byoai-shield.exe"; Parameters: "install-native-host --system --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHost"
+Filename: "{app}\byoai-shield.exe"; Parameters: "capture --remove-machine-ca"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveCA"
 
 [Code]
 function IsSystemAccount: Boolean;

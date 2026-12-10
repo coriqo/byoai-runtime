@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>EnrolToken</key>
+			<string>REPLACE_WITH_ENROL_TOKEN</string>
+			<key>PayloadDisplayName</key>
+			<string>Coriqo Shield enrolment</string>
+			<key>PayloadIdentifier</key>
+			<string>com.coriqo.shield.profile.enrolment.settings</string>
+			<key>PayloadType</key>
+			<string>com.coriqo.shield</string>
+			<key>PayloadUUID</key>
+			<string>2A76810E-B0D3-56B7-8BAB-0E0D56B033D6</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>ServerUrl</key>
+			<string>https://app.coriqo.io</string>
+		</dict>
+		<dict>
+			<key>OpenAtLogin</key>
+			<true/>
+			<key>PayloadDisplayName</key>
+			<string>Coriqo Shield menu bar app</string>
+			<key>PayloadIdentifier</key>
+			<string>com.coriqo.shield.profile.enrolment.app</string>
+			<key>PayloadType</key>
+			<string>com.coriqo.shield.app</string>
+			<key>PayloadUUID</key>
+			<string>FDF343E1-EC80-5E90-8E62-A3F2DB34B67E</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Enrols Coriqo Shield in your Coriqo workspace at the next login. Replace REPLACE_WITH_ENROL_TOKEN first.</string>
+	<key>PayloadDisplayName</key>
+	<string>Coriqo Shield: enrolment</string>
+	<key>PayloadIdentifier</key>
+	<string>com.coriqo.shield.profile.enrolment</string>
+	<key>PayloadOrganization</key>
+	<string>Coriqo</string>
+	<key>PayloadRemovalDisallowed</key>
+	<true/>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>3DECC086-851E-50AE-999E-A9C4E35C6276</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

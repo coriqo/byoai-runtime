@@ -14,10 +14,13 @@ Claude Code, which ignore the system proxy. Both are put back when it stops.
     byoai-shield capture [--port 8080] [--no-system-proxy]
     byoai-shield capture --stop       stop a running capture and put settings back
     byoai-shield capture --restore    only put settings back (used by the uninstaller)
+    byoai-shield capture --install-machine-ca   (installer, as admin) the computer's CA
+    byoai-shield capture --remove-machine-ca    (uninstaller, as admin) remove it
 """
 from __future__ import annotations
 
 import argparse
+import functools
 import re
 import sys
 from pathlib import Path
@@ -33,9 +36,41 @@ def data_dir() -> Path:
     return DATA_DIR
 
 
-def confdir() -> Path:
-    """Per-user: each user gets their own CA, trusted only for them."""
+@functools.cache
+def uses_machine_ca() -> bool:
+    """Decided once per process, so every step of one capture uses the same CA."""
+    from byoai.integrations import shield_machine_ca
+    return shield_machine_ca.available()
+
+
+def user_confdir() -> Path:
     return data_dir() / "mitm"
+
+
+def confdir() -> Path:
+    """The computer's CA when the installer made one (managed installs, trusted by the
+    computer, limited to AI hosts: shield_machine_ca); otherwise this user's own CA,
+    trusted only for them."""
+    if uses_machine_ca():
+        from byoai.integrations import shield_machine_ca
+        d = shield_machine_ca.machine_dir()
+        assert d is not None
+        return d
+    return user_confdir()
+
+
+def retire_user_ca() -> bool:
+    """With the computer's CA in use, destroy this user's own CA key: the CA may still
+    sit in their Root store (removing it there would ask them), but without its key
+    nothing can be signed with it. True when there was one."""
+    d = user_confdir()
+    found = False
+    for name in (f"{CA_NAME}-ca.pem", f"{CA_NAME}-ca.p12"):
+        f = d / name
+        if f.exists():
+            f.unlink()
+            found = True
+    return found
 
 
 def ca_cert_pem() -> Path:
@@ -125,7 +160,26 @@ def run_capture(argv: list[str]) -> int:
     ap.add_argument("--stop", action="store_true", help="stop a running capture, then exit")
     ap.add_argument("--restore", action="store_true",
                     help="put the proxy settings back as they were, then exit")
+    ap.add_argument("--install-machine-ca", action="store_true",
+                    help="(administrator) create and trust this computer's AI-hosts-only CA")
+    ap.add_argument("--remove-machine-ca", action="store_true",
+                    help="(administrator) untrust and delete this computer's CA")
     args = ap.parse_args(argv)
+
+    if args.install_machine_ca or args.remove_machine_ca:
+        from byoai.integrations import shield_machine_ca as mca
+        if sys.platform != "win32":
+            print("The computer-wide capture certificate is for Windows only.", file=sys.stderr)
+            return 1
+        if args.remove_machine_ca:
+            print("Computer certificate removed." if mca.remove() else "No computer certificate.")
+            return 0
+        try:
+            print(f"Computer certificate {mca.install()} ({mca.machine_dir()}).")
+        except RuntimeError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        return 0
 
     from byoai.integrations import shield_winproxy as wp
     if args.stop or args.restore:
@@ -143,10 +197,12 @@ def run_capture(argv: list[str]) -> int:
         return 1
 
     import asyncio
+    if uses_machine_ca() and retire_user_ca():
+        print("This user's own capture certificate key was removed; the computer's is used.")
     pem = ensure_ca()
     apply = sys.platform == "win32" and not args.no_system_proxy
     if apply:
-        if not wp.trust_ca(ca_cert_cer()):
+        if not uses_machine_ca() and not wp.trust_ca(ca_cert_cer()):
             print("This user's Shield certificate is not trusted, so the capture can't read "
                   "AI traffic. Not changing the proxy settings.", file=sys.stderr)
             apply = False

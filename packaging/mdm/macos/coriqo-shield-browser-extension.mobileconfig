@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>ExtensionSettings</key>
+			<dict>
+				<key>jbbongpiablbbmfflcaafjbeejeododc</key>
+				<dict>
+					<key>installation_mode</key>
+					<string>force_installed</string>
+					<key>update_url</key>
+					<string>https://clients2.google.com/service/update2/crx</string>
+				</dict>
+			</dict>
+			<key>PayloadDisplayName</key>
+			<string>Chrome: Coriqo Shield extension</string>
+			<key>PayloadIdentifier</key>
+			<string>com.coriqo.shield.profile.extension.chrome</string>
+			<key>PayloadType</key>
+			<string>com.google.Chrome</string>
+			<key>PayloadUUID</key>
+			<string>37AE333E-667A-5739-A853-D26916CBF554</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+		<dict>
+			<key>ExtensionSettings</key>
+			<dict>
+				<key>jbbongpiablbbmfflcaafjbeejeododc</key>
+				<dict>
+					<key>installation_mode</key>
+					<string>force_installed</string>
+					<key>update_url</key>
+					<string>https://clients2.google.com/service/update2/crx</string>
+				</dict>
+			</dict>
+			<key>PayloadDisplayName</key>
+			<string>Edge: Coriqo Shield extension</string>
+			<key>PayloadIdentifier</key>
+			<string>com.coriqo.shield.profile.extension.edge</string>
+			<key>PayloadType</key>
+			<string>com.microsoft.Edge</string>
+			<key>PayloadUUID</key>
+			<string>BF59D731-6A6D-5B7F-BB54-7F10A75E3876</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+		</dict>
+	</array>
+	<key>PayloadDescription</key>
+	<string>Installs the Coriqo Shield extension in Chrome and Edge and stops users removing it.</string>
+	<key>PayloadDisplayName</key>
+	<string>Coriqo Shield: browser extension</string>
+	<key>PayloadIdentifier</key>
+	<string>com.coriqo.shield.profile.extension</string>
+	<key>PayloadOrganization</key>
+	<string>Coriqo</string>
+	<key>PayloadRemovalDisallowed</key>
+	<true/>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadUUID</key>
+	<string>27D338E2-2C22-5DBD-893A-FE09E4859C3C</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+</dict>
+</plist>

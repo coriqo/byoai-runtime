@@ -122,3 +122,14 @@ def test_protection_state_uses_the_given_system_proxy(tmp_path, monkeypatch):
     off = shield.protection_state(cfg, system_proxy=lambda: (False, None))
     on = shield.protection_state(cfg, system_proxy=lambda: (True, 8080))
     assert "proxy_off" in off["reasons"] and "proxy_off" not in on["reasons"]
+
+
+def test_retire_user_ca_destroys_only_the_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(shield_capture, "data_dir", lambda: tmp_path)
+    d = tmp_path / "mitm"
+    d.mkdir()
+    for n in ("mitmproxy-ca.pem", "mitmproxy-ca.p12", "mitmproxy-ca-cert.pem"):
+        (d / n).write_text("x")
+    assert shield_capture.retire_user_ca()
+    assert sorted(p.name for p in d.iterdir()) == ["mitmproxy-ca-cert.pem"]
+    assert not shield_capture.retire_user_ca()
