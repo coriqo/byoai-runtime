@@ -42,9 +42,10 @@ For the browser extension on Windows, use Chrome's and Edge's own policy templat
 
 On Windows the installer creates the capture proxy's certificate itself and trusts it for
 the whole computer, so there's no prompt and no certificate profile to push. Each
-computer gets its own certificate (`%ProgramData%\Coriqo\Shield\mitm`), and that
-certificate carries X.509 **name constraints**: it can only vouch for the AI services
-Shield reads (`openai.com`, `anthropic.com`, `claude.ai`, …) and never for an IP address.
+computer gets its own certificate (in `C:\Program Files\Coriqo Shield\capture-ca`,
+which only administrators can change), and that certificate carries X.509 **name constraints**: it can only vouch for the AI services
+Shield reads (`openai.com`, `anthropic.com`, `claude.ai`, …) and never for an IP address. It also works only for TLS server certificates, both in the
+certificate itself and on its Root-store entry, so it can't sign code or email.
 A copy of its key cannot be used to intercept banking, mail or any other site. CI checks
 this against Windows' own certificate chain engine on every build. Uninstalling removes
 the certificate from the Root store.

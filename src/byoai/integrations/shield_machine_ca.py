@@ -1,8 +1,8 @@
 """One capture CA per computer, for managed (MDM) installs.
 
 The installer, running as an administrator or SYSTEM, runs
-``byoai-shield capture --install-machine-ca``. That creates a CA in
-``%ProgramData%\\Coriqo\\Shield\\mitm`` and trusts it in the computer's Root store,
+``byoai-shield capture --install-machine-ca``. That creates a CA in the
+program's ``capture-ca`` folder and trusts it in the computer's Root store,
 so no user is asked to trust anything and IT pushes no certificate.
 
 The CA carries X.509 name constraints: it may only vouch for the AI hosts Shield
@@ -15,12 +15,12 @@ AI traffic, which Shield already records.
 When the host table changes in an upgrade, the installer's next run replaces the
 CA (and removes the old one from the Root store). ``--remove-machine-ca`` undoes it.
 
-A standard user can create folders under ProgramData, so the folder is never
-believed: its thumbprint and host list are recorded in HKLM (administrators only),
-the folder is taken over (owner Administrators, inherited rights dropped, any
-junction refused) before it is used, and the Root store gets the certificate from
-memory through the Windows API, after its thumbprint and name constraints are
-checked, never from a file a user might have swapped.
+The CA lives in the installed program's folder under Program Files, which only
+administrators can write (a ProgramData folder could be pre-created by any user).
+Its thumbprint and host list are also recorded in HKLM, and the Root store gets the
+certificate from memory through the Windows API after its thumbprint, name
+constraints and EKU are checked, never from a file. Its EKU (and the Root store
+entry's) allow TLS server authentication only.
 """
 from __future__ import annotations
 
@@ -41,8 +41,17 @@ CA_CN = "Coriqo Shield (this computer, AI hosts only)"
 VALID_YEARS = 10
 
 
-def machine_dir() -> Path:
-    return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Coriqo" / "Shield" / "mitm"
+FILES = (f"{CA_NAME}-ca.pem", f"{CA_NAME}-ca-cert.pem", f"{CA_NAME}-ca-cert.cer",
+         f"{CA_NAME}-dhparam.pem")
+
+
+def machine_dir() -> Path | None:
+    """``capture-ca`` next to the installed program (C:\\Program Files\\Coriqo Shield), where
+    a standard user can create nothing, so nobody can plant files there before the
+    installer runs. None when Shield is not the installed (frozen) program."""
+    if not getattr(sys, "frozen", False):
+        return None
+    return Path(sys.executable).resolve().parent / "capture-ca"
 
 
 def permitted_domains(hosts: Iterable[dict] | None = None) -> list[str]:
@@ -269,30 +278,13 @@ def _is_reparse(path: Path) -> bool:
     return path.is_symlink() or bool(getattr(st, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
 
 
-def secure_dir(directory: Path) -> None:
-    """Make the folder (and Coriqo's top folder above it) belong to administrators
-    before anything in it is used: refuse links, take ownership, drop inherited and
-    user-added rights, then empty it. Windows only."""
-    top = directory.parents[1]  # ...\ProgramData\Coriqo
-    chain = [top, directory.parent, directory]
-    for p in chain:
-        if _is_reparse(p):
-            raise RuntimeError(f"{p} is a link; refusing to use it")
-    for p in chain:
-        p.mkdir(exist_ok=True)
-        if not _run(["icacls", str(p), "/setowner", "*S-1-5-32-544"]):
-            raise RuntimeError(f"cannot take ownership of {p}")
-        if not _run(["icacls", str(p), "/inheritance:r",
-                     "/grant:r", "*S-1-5-18:(OI)(CI)F",        # SYSTEM
-                     "/grant:r", "*S-1-5-32-544:(OI)(CI)F",    # Administrators
-                     "/grant:r", "*S-1-5-32-545:(OI)(CI)RX"]):  # Users: read
-            raise RuntimeError(f"cannot secure {p}")
-        if _is_reparse(p):  # swapped between the check and the lock
-            raise RuntimeError(f"{p} is a link; refusing to use it")
-    for entry in directory.iterdir():
-        if entry.is_dir() and not _is_reparse(entry):
-            raise RuntimeError(f"unexpected folder {entry}")
-        entry.unlink()  # a link or a file: removes the entry, never its target
+def prepare_dir(directory: Path) -> None:
+    """Create the folder and clear Shield's own files from it (by name only)."""
+    if _is_reparse(directory):
+        raise RuntimeError(f"{directory} is a link; refusing to use it")
+    directory.mkdir(exist_ok=True)
+    for name in FILES:
+        (directory / name).unlink(missing_ok=True)
 
 
 def _run(args: list[str]) -> bool:
@@ -316,10 +308,12 @@ def install(directory: Path | None = None, *, domains: list[str] | None = None,
             trust: Callable[[bytes], bool] = trust_machine,
             untrust: Callable[[str], bool] = untrust_machine,
             record: tuple[Callable[[], dict], Callable[[dict | None], None]] = (read_record, write_record),
-            secure: Callable[[Path], None] = secure_dir) -> str:
+            prepare: Callable[[Path], None] = prepare_dir) -> str:
     """Create (or keep) the computer's CA and trust it. Returns "created", "replaced"
     or "unchanged". Raises RuntimeError when the folder or the Root store refuses."""
     directory = directory or machine_dir()
+    if directory is None:
+        raise RuntimeError("the computer certificate needs the installed Shield program")
     domains = domains if domains is not None else permitted_domains()
     read, write = record
     rec = read()
@@ -331,7 +325,7 @@ def install(directory: Path | None = None, *, domains: list[str] | None = None,
         return "unchanged"
     if rec.get("sha1"):
         untrust(rec["sha1"])
-    secure(directory)
+    prepare(directory)
     key, cert = build_ca(domains)
     write_store(directory, key, cert)
     write({"domains": domains, "sha1": thumbprint(cert)})
@@ -350,11 +344,13 @@ def remove(directory: Path | None = None, *,
     if rec.get("sha1"):
         untrust(rec["sha1"])
         write(None)
-    if directory.exists() and not _is_reparse(directory):
-        for entry in directory.iterdir():
-            if entry.is_file() or _is_reparse(entry):
-                entry.unlink()
-        directory.rmdir()
+    if directory is not None and directory.exists() and not _is_reparse(directory):
+        for name in FILES:
+            (directory / name).unlink(missing_ok=True)
+        try:
+            directory.rmdir()  # only if empty
+        except OSError:
+            pass
         return True
     return bool(rec)
 
@@ -364,6 +360,8 @@ def available(directory: Path | None = None) -> bool:
     if sys.platform != "win32":
         return False
     directory = directory or machine_dir()
+    if directory is None:
+        return False
     if not os.access(directory / f"{CA_NAME}-ca.pem", os.R_OK) or _is_reparse(directory):
         return False
     cert = _load_cert(directory)

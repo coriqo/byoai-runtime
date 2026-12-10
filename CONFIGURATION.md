@@ -451,10 +451,13 @@ are in `packaging/mdm/` (see its README).
 
 **Capture certificate (Windows).** The installer runs `byoai-shield capture
 --install-machine-ca` as an administrator: one CA per computer in
-`%ProgramData%\Coriqo\Shield\mitm` (users may read it, only administrators change it),
+`C:\Program Files\Coriqo Shield\capture-ca` (users may read it, only administrators change it;
+its thumbprint is also recorded in `HKLM\SOFTWARE\Coriqo\Shield`),
 trusted in the computer's Root store, so nobody is asked to trust a certificate and IT
 pushes none. Its X.509 name constraints let it vouch only for the hosts Shield decrypts
-and for no IP address, so its key cannot be used against any other site. An upgrade that
+and for no IP address, and its EKU (and Root-store entry) allow TLS server
+authentication only, so its key cannot be used against any other site, or to sign code
+or e-mail. An upgrade that
 changes Shield's host list replaces it; uninstalling removes it (`--remove-machine-ca`).
 Without it (the per-user Python install) the capture uses each user's own CA and asks
 them once, as before.

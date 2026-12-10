@@ -102,17 +102,16 @@ class Fakes:
         return self.root.pop(sha1, None) is not None
 
     def kw(self):
-        return {"trust": self.trust, "untrust": self.untrust, "secure": self.secure,
+        return {"trust": self.trust, "untrust": self.untrust, "prepare": self.prepare,
                 "record": (lambda: dict(self.rec), self.write)}
 
     def write(self, rec):
         self.rec = dict(rec) if rec else {}
 
-    def secure(self, d):
+    def prepare(self, d):
         self.secured += 1
         d.mkdir(parents=True, exist_ok=True)
-        for e in d.iterdir():
-            e.unlink()
+        mca.prepare_dir(d)
 
 
 def test_install_is_idempotent_and_replaces_on_host_change(tmp_path):
@@ -130,6 +129,19 @@ def test_install_is_idempotent_and_replaces_on_host_change(tmp_path):
     rec = f.rec
     assert mca.remove(tmp_path, untrust=f.untrust, record=(lambda: rec, f.write))
     assert f.root == {} and f.rec == {} and not tmp_path.exists()
+
+
+def test_remove_deletes_only_shields_files(tmp_path):
+    f = Fakes()
+    mca.install(tmp_path, domains=["openai.com"], **f.kw())
+    (tmp_path / "keep.txt").write_text("not ours")
+    rec = f.rec
+    mca.remove(tmp_path, untrust=f.untrust, record=(lambda: rec, f.write))
+    assert [p.name for p in tmp_path.iterdir()] == ["keep.txt"]
+
+
+def test_not_the_installed_program_has_no_machine_dir():
+    assert mca.machine_dir() is None
 
 
 def test_a_planted_certificate_is_never_trusted(tmp_path):
