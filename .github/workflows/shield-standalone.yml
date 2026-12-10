@@ -104,7 +104,8 @@ jobs:
           foreach ($n in 'Coriqo Shield','Coriqo Shield enrol','Coriqo Shield capture') { if (-not $run.$n) { throw "Run entry $n missing" } }
           $pol = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Coriqo\Shield'
           if ($pol.EnrolToken -ne 'ci-test-token' -or $pol.ServerUrl -ne 'https://example.invalid') { throw 'policy values not written' }
-          if (Select-String -Path install.log -Pattern 'ci-test-token' -Quiet) { throw 'token leaked into the MSI log' }
+          $leaks = Select-String -Path install.log -Pattern 'ci-test-token'
+          if ($leaks) { $leaks | ForEach-Object { $_.Line -replace 'ci-test-token','<TOKEN>' }; throw 'token leaked into the MSI log' }
           if (-not (Test-Path 'HKLM:\SOFTWARE\Google\Chrome\NativeMessagingHosts\com.coriqo.shield')) { throw 'Chrome native host not registered' }
           $p = Start-Process msiexec -Wait -PassThru -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log"
           if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 80; throw "uninstall failed: $($p.ExitCode)" }
