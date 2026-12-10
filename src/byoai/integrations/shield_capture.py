@@ -131,7 +131,8 @@ def run_capture(argv: list[str]) -> int:
     if args.stop or args.restore:
         if args.stop:
             print("Capture stopped." if stop_running() else "Capture was not running.")
-        print("Proxy settings restored." if wp.restore() else "No proxy settings to restore.")
+        if sys.platform == "win32":     # only Windows ever changes them
+            print("Proxy settings restored." if wp.restore() else "No proxy settings to restore.")
         return 0
 
     try:

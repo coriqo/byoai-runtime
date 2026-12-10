@@ -579,7 +579,8 @@ def inspect_file(name: str | None, mime: str | None, data: bytes, app: str | Non
     }
 
 
-DATA_DIR = Path.home() / ".byoai" / "shield"
+from byoai.integrations.shield_launcher import SHIELD_DIR as DATA_DIR  # noqa: E402
+
 FINGERPRINT_KEY = DATA_DIR / "fingerprint.key"
 #: The signed policy envelope last accepted from Coriqo managed mode (private,
 #: atomic — see :func:`apply_managed_envelope`). Absent = never managed, or
@@ -4577,13 +4578,8 @@ def main() -> None:  # console-script entrypoint: byoai-shield
     ap.add_argument("--remove-login-item", action="store_true",
                     help="stop starting Shield at login (macOS), then exit")
     args = ap.parse_args()
-    if _sys.stdout is None or _sys.stderr is None:
-        # Started without a console (Windows pythonw, a service): print() would
-        # raise on a missing stdout, so send output to the log instead.
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log = open(DATA_DIR / "shield.log", "a", buffering=1, encoding="utf-8", errors="replace")  # noqa: SIM115
-        _sys.stdout = _sys.stdout or log
-        _sys.stderr = _sys.stderr or log
+    from byoai.integrations.shield_launcher import log_output_without_console
+    log_output_without_console(DATA_DIR)
     if args.install_login_item or args.remove_login_item:
         from byoai.integrations import shield_login
         raise SystemExit(shield_login.run(

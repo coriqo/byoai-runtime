@@ -8,6 +8,11 @@ the one place that turns it into an instruction instead of a traceback.
 from __future__ import annotations
 
 import sys
+from pathlib import Path
+
+#: Shield's data folder; ``shield.DATA_DIR`` is this. Defined here because this
+#: module must import without ``cryptography``.
+SHIELD_DIR = Path.home() / ".byoai" / "shield"
 
 INSTALL_HINT = (
     "Shield signs its record with the 'cryptography' package, which is not installed.\n"
@@ -26,20 +31,24 @@ def is_native_host_call(argv: list[str]) -> bool:
     return bool(firefox_caller(argv[1:]))
 
 
+def log_output_without_console(data_dir: Path = SHIELD_DIR) -> None:
+    """With no console (the Windows standalone build, so starting at logon opens no
+    window; pythonw; a service) print() would raise: send output to shield.log.
+    UTF-8, because Windows' default cp1252 can't write every character Shield prints."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    data_dir.mkdir(parents=True, exist_ok=True)
+    log = open(data_dir / "shield.log", "a", buffering=1, encoding="utf-8", errors="replace")  # noqa: SIM115
+    sys.stdout = sys.stdout or log
+    sys.stderr = sys.stderr or log
+
+
 def main() -> None:
     if is_native_host_call(sys.argv):
         from byoai.integrations.shield_native import main as host
         host()
         return
-    if sys.stdout is None or sys.stderr is None:
-        # The Windows standalone build has no console (so starting at logon opens no
-        # window): send what a command such as `enrol` prints to Shield's log instead.
-        from pathlib import Path
-        log_dir = Path.home() / ".byoai" / "shield"
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log = open(log_dir / "shield.log", "a", buffering=1, encoding="utf-8", errors="replace")  # noqa: SIM115
-        sys.stdout = sys.stdout or log
-        sys.stderr = sys.stderr or log
+    log_output_without_console()
     try:
         from byoai.integrations.shield import main as run
     except ModuleNotFoundError as exc:
