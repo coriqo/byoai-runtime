@@ -36,9 +36,10 @@ public sealed class ConsoleWindow : Form
             if (IsShield(e.Uri))
             {
                 // Only Shield itself may serve this window: not a program that took its port.
-                if (ShieldOwner.Check(ShieldClient.Port) != ShieldOwner.Owner.Other) return;
+                var owner = ShieldOwner.Check(ShieldClient.Port);
+                if (owner == ShieldOwner.Owner.Shield) return;
                 e.Cancel = true;
-                ShowNotShield();
+                if (owner == ShieldOwner.Owner.Nobody) ShowRetry(); else ShowNotShield();
                 return;
             }
             e.Cancel = true;

@@ -15,49 +15,68 @@ public static class ShieldOwner
 
     public enum Owner { Nobody, Shield, Other }
 
-    /// Who listens on 127.0.0.1:<port> (IPv4 loopback or any-address).
+    /// Who listens on <port>. Every listener a connection to 127.0.0.1:<port> could
+    /// reach counts (IPv4 127.x or any address, and every IPv6 listener on the port),
+    /// and the answer is Shield only when every one of them is Shield's own program.
     public static Owner Check(int port)
     {
-        var pid = ListenerPid(port);
-        if (pid is null) return Owner.Nobody;
-        var path = ImagePath(pid.Value);
-        return path != null && string.Equals(Path.GetFullPath(path), Path.GetFullPath(ShieldExe),
-            StringComparison.OrdinalIgnoreCase) ? Owner.Shield : Owner.Other;
+        var pids = ListenerPids(port);
+        if (pids is null) return Owner.Other;          // table unreadable: don't trust
+        if (pids.Count == 0) return Owner.Nobody;
+        foreach (var pid in pids)
+        {
+            var path = ImagePath(pid);
+            if (path == null || !string.Equals(Path.GetFullPath(path), Path.GetFullPath(ShieldExe),
+                    StringComparison.OrdinalIgnoreCase))
+                return Owner.Other;
+        }
+        return Owner.Shield;
     }
 
     private const int AF_INET = 2;
+    private const int AF_INET6 = 23;
     private const int TCP_TABLE_OWNER_PID_LISTENER = 3;
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MIB_TCPROW_OWNER_PID
-    {
-        public uint state, localAddr, localPort, remoteAddr, remotePort, owningPid;
-    }
 
     [DllImport("iphlpapi.dll", SetLastError = true)]
     private static extern uint GetExtendedTcpTable(IntPtr table, ref int size, bool order,
         int af, int tableClass, uint reserved);
 
-    private static uint? ListenerPid(int port)
+    private static int NetPort(int raw) => ((raw & 0xFF) << 8) | ((raw >> 8) & 0xFF);
+
+    /// PIDs of every listener on <port> that loopback traffic can reach; null on error.
+    private static HashSet<uint>? ListenerPids(int port)
+    {
+        var pids = new HashSet<uint>();
+        // MIB_TCPROW_OWNER_PID: state, localAddr, localPort, remoteAddr, remotePort, pid.
+        var ok4 = ReadTable(AF_INET, 24, row =>
+        {
+            var addr = (uint)Marshal.ReadInt32(row, 4);
+            // Any address, or 127.0.0.0/8 (first byte 127 in network order).
+            if (NetPort(Marshal.ReadInt32(row, 8)) == port && (addr == 0 || (addr & 0xFF) == 127))
+                pids.Add((uint)Marshal.ReadInt32(row, 20));
+        });
+        // MIB_TCP6ROW_OWNER_PID: localAddr[16], scope, localPort, remoteAddr[16], scope,
+        // remotePort, state, pid. Any IPv6 listener on the port counts (dual-stack sockets).
+        var ok6 = ReadTable(AF_INET6, 56, row =>
+        {
+            if (NetPort(Marshal.ReadInt32(row, 20)) == port)
+                pids.Add((uint)Marshal.ReadInt32(row, 52));
+        });
+        return ok4 && ok6 ? pids : null;
+    }
+
+    private static bool ReadTable(int af, int rowSize, Action<IntPtr> eachRow)
     {
         var size = 0;
-        GetExtendedTcpTable(IntPtr.Zero, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
-        var buf = Marshal.AllocHGlobal(size);
+        GetExtendedTcpTable(IntPtr.Zero, ref size, false, af, TCP_TABLE_OWNER_PID_LISTENER, 0);
+        var buf = Marshal.AllocHGlobal(Math.Max(size, 4));
         try
         {
-            if (GetExtendedTcpTable(buf, ref size, false, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0) != 0)
-                return null;
+            if (GetExtendedTcpTable(buf, ref size, false, af, TCP_TABLE_OWNER_PID_LISTENER, 0) != 0)
+                return false;
             var count = Marshal.ReadInt32(buf);
-            var rowSize = Marshal.SizeOf<MIB_TCPROW_OWNER_PID>();
-            for (var i = 0; i < count; i++)
-            {
-                var row = Marshal.PtrToStructure<MIB_TCPROW_OWNER_PID>(buf + 4 + i * rowSize);
-                var rowPort = (int)(((row.localPort & 0xFF) << 8) | ((row.localPort >> 8) & 0xFF));
-                // 0x0100007F is 127.0.0.1 in network order; 0 is any address.
-                if (rowPort == port && (row.localAddr == 0x0100007F || row.localAddr == 0))
-                    return row.owningPid;
-            }
-            return null;
+            for (var i = 0; i < count; i++) eachRow(buf + 4 + i * rowSize);
+            return true;
         }
         finally { Marshal.FreeHGlobal(buf); }
     }
