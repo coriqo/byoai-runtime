@@ -106,7 +106,8 @@ def trust_ca(cer: Path) -> bool:
     the user to confirm the first time. True when it is (now) trusted."""
     try:
         got = subprocess.run(["certutil", "-user", "-addstore", "Root", str(cer)],
-                             capture_output=True, check=False, timeout=120)
+                             capture_output=True, check=False, timeout=300,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError):
         return False
     return got.returncode == 0

@@ -24,6 +24,8 @@ from pathlib import Path
 
 DEFAULT_CAPTURE_PORT = 8080
 CA_NAME = "mitmproxy"  # mitmproxy's file prefix: <confdir>/mitmproxy-ca-cert.pem
+CA_ORG = "Coriqo Shield"
+CA_CN = "Coriqo Shield (this computer only)"
 
 
 def data_dir() -> Path:
@@ -67,7 +69,10 @@ def ensure_ca() -> Path:
     Returns the PEM path."""
     from mitmproxy.certs import CertStore  # pyright: ignore[reportMissingImports]  # optional dependency
     confdir().mkdir(parents=True, exist_ok=True)
-    CertStore.from_store(str(confdir()), CA_NAME, 2048)
+    if not (confdir() / f"{CA_NAME}-ca.pem").exists():
+        # Named for Shield, so the one-time "trust this certificate?" prompt (and the
+        # user's certificate store) says what it is, not "mitmproxy".
+        CertStore.create_store(confdir(), CA_NAME, 2048, organization=CA_ORG, cn=CA_CN)
     return ca_cert_pem()
 
 
