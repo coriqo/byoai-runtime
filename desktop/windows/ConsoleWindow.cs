@@ -73,13 +73,13 @@ public sealed class ConsoleWindow : Form
 
     private void ShowRetry()
     {
-        var html = $$"""
+        var html = $$$"""
             <!doctype html><html><head><meta charset="utf-8"><style>
             body{font-family:Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f6f7f9;color:#1d2433}
             @media (prefers-color-scheme:dark){body{background:#16181d;color:#e6e8ee}}
             div{text-align:center;max-width:420px}button{font:inherit;padding:8px 18px;border-radius:8px;border:0;background:#2f6bff;color:#fff;cursor:pointer}
             </style></head><body><div><h2>Shield isn't answering</h2>
-            <p>Nothing answered on {{WebUtility.HtmlEncode(ShieldClient.Base.ToString())}}. Start Shield from the tray menu, then try again.</p>
+            <p>Nothing answered on {{{WebUtility.HtmlEncode(ShieldClient.Base.ToString())}}}. Start Shield from the tray menu, then try again.</p>
             <button onclick="chrome.webview.postMessage('retry')">Try again</button></div></body></html>
             """;
         _web.CoreWebView2?.NavigateToString(html);
