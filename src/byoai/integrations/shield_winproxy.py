@@ -12,7 +12,8 @@ Before changing anything, the values already there are saved to
 ``~/.byoai/shield/winproxy-saved.json``; :func:`restore` writes them back and
 removes the file. Applying again while that file exists keeps the first saved
 values, so a crash followed by a restart never saves Shield's own settings as
-"what was there before".
+"what was there before". Each value is saved with its registry type, so a
+``REG_EXPAND_SZ`` such as ``%USERPROFILE%\\corp-ca.pem`` comes back expandable.
 
 All Windows access goes through :class:`Backend`, so the logic is tested on
 any platform with a fake.
@@ -38,6 +39,9 @@ class Backend(Protocol):
     def get_env(self, name: str) -> str | None: ...
     def set_env(self, name: str, value: str | None) -> None: ...
     def notify(self) -> None: ...
+    # A value as saved (JSON-safe): enough for put_back to write it back exactly.
+    def snapshot(self, where: str, name: str) -> object: ...
+    def put_back(self, where: str, name: str, snap: object) -> None: ...
 
 
 def saved_path() -> Path:
@@ -50,8 +54,8 @@ def apply(*, port: int, ca_pem: Path, backend: Backend | None = None,
     b = backend or WindowsBackend()
     saved = saved or saved_path()
     if not saved.exists():
-        before = {"proxy": {n: b.get_proxy(n) for n in PROXY_VALUES},
-                  "env": {n: b.get_env(n) for n in ENV_VALUES}}
+        before = {"proxy": {n: b.snapshot("proxy", n) for n in PROXY_VALUES},
+                  "env": {n: b.snapshot("env", n) for n in ENV_VALUES}}
         saved.parent.mkdir(parents=True, exist_ok=True)
         saved.write_text(json.dumps(before))
     addr = f"127.0.0.1:{port}"
@@ -72,10 +76,9 @@ def restore(*, backend: Backend | None = None, saved: Path | None = None) -> boo
     except (OSError, ValueError):
         return False
     b = backend or WindowsBackend()
-    for name in PROXY_VALUES:
-        b.set_proxy(name, before.get("proxy", {}).get(name))
-    for name in ENV_VALUES:
-        b.set_env(name, before.get("env", {}).get(name))
+    for where, names in (("proxy", PROXY_VALUES), ("env", ENV_VALUES)):
+        for name in names:
+            b.put_back(where, name, before.get(where, {}).get(name))
     b.notify()
     saved.unlink(missing_ok=True)
     return True
@@ -123,17 +126,25 @@ class WindowsBackend:
         access = winreg.KEY_READ | (winreg.KEY_SET_VALUE if write else 0)
         return winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, access)
 
-    def _get(self, path: str, name: str):
+    PATHS = {"proxy": INTERNET_SETTINGS, "env": "Environment"}
+
+    def _query(self, path: str, name: str) -> list | None:
+        """[value, registry type], or None when the value is absent."""
         if sys.platform != "win32":
             raise OSError("the registry exists only on Windows")
         import winreg
         with self._key(path, False) as k:
             try:
-                return winreg.QueryValueEx(k, name)[0]
+                value, kind = winreg.QueryValueEx(k, name)
             except FileNotFoundError:
                 return None
+            return [value, kind]
 
-    def _set(self, path: str, name: str, value) -> None:
+    def _get(self, path: str, name: str):
+        got = self._query(path, name)
+        return None if got is None else got[0]
+
+    def _set(self, path: str, name: str, value, kind: int | None = None) -> None:
         if sys.platform != "win32":
             raise OSError("the registry exists only on Windows")
         import winreg
@@ -143,10 +154,21 @@ class WindowsBackend:
                     winreg.DeleteValue(k, name)
                 except FileNotFoundError:
                     pass
+            elif kind is not None:
+                winreg.SetValueEx(k, name, 0, kind, value)
             elif isinstance(value, int):
                 winreg.SetValueEx(k, name, 0, winreg.REG_DWORD, value)
             else:
                 winreg.SetValueEx(k, name, 0, winreg.REG_SZ, str(value))
+
+    def snapshot(self, where, name):
+        return self._query(self.PATHS[where], name)
+
+    def put_back(self, where, name, snap):
+        if isinstance(snap, list) and len(snap) == 2 and isinstance(snap[1], int):
+            self._set(self.PATHS[where], name, snap[0], snap[1])
+        else:                           # absent, or saved before types were kept
+            self._set(self.PATHS[where], name, snap)
 
     def get_proxy(self, name):
         return self._get(INTERNET_SETTINGS, name)

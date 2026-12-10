@@ -39,12 +39,24 @@ class FakeBackend:
         self.proxy = dict(proxy or {})
         self.env = dict(env or {})
         self.notified = 0
+        self.kinds = {}                 # (where, name) -> registry type; "sz" by default
 
     def get_proxy(self, n): return self.proxy.get(n)
-    def set_proxy(self, n, v): self._put(self.proxy, n, v)
+    def set_proxy(self, n, v): self._set("proxy", n, v)
     def get_env(self, n): return self.env.get(n)
-    def set_env(self, n, v): self._put(self.env, n, v)
+    def set_env(self, n, v): self._set("env", n, v)
     def notify(self): self.notified += 1
+
+    def _set(self, where, n, v, kind="sz"):
+        self._put(getattr(self, where), n, v)
+        self.kinds[(where, n)] = kind
+
+    def snapshot(self, where, n):
+        d = getattr(self, where)
+        return [d[n], self.kinds.get((where, n), "sz")] if n in d else None
+
+    def put_back(self, where, n, snap):
+        self._set(where, n, *(snap or [None]))
 
     @staticmethod
     def _put(d, n, v):
@@ -68,12 +80,24 @@ def test_apply_then_restore_puts_everything_back(tmp_path):
     assert not saved.exists() and b.notified == 2
 
 
+def test_restore_keeps_each_values_registry_type(tmp_path):
+    # A corporate CA path stored as REG_EXPAND_SZ must come back expandable.
+    b = FakeBackend(env={"NODE_EXTRA_CA_CERTS": r"%USERPROFILE%\corp-ca.pem"})
+    b.kinds[("env", "NODE_EXTRA_CA_CERTS")] = "expand"
+    saved = tmp_path / "saved.json"
+    shield_winproxy.apply(port=8080, ca_pem=tmp_path / "ca.pem", backend=b, saved=saved)
+    assert b.kinds[("env", "NODE_EXTRA_CA_CERTS")] == "sz"
+    shield_winproxy.restore(backend=b, saved=saved)
+    assert b.env["NODE_EXTRA_CA_CERTS"] == r"%USERPROFILE%\corp-ca.pem"
+    assert b.kinds[("env", "NODE_EXTRA_CA_CERTS")] == "expand"
+
+
 def test_second_apply_keeps_the_first_saved_values(tmp_path):
     b = FakeBackend({"ProxyEnable": 0})
     saved = tmp_path / "saved.json"
     shield_winproxy.apply(port=8080, ca_pem=tmp_path / "ca.pem", backend=b, saved=saved)
     shield_winproxy.apply(port=8080, ca_pem=tmp_path / "ca.pem", backend=b, saved=saved)  # after a crash
-    assert json.loads(saved.read_text())["proxy"]["ProxyEnable"] == 0
+    assert json.loads(saved.read_text())["proxy"]["ProxyEnable"] == [0, "sz"]
     shield_winproxy.restore(backend=b, saved=saved)
     assert b.proxy == {"ProxyEnable": 0} and b.env == {}
 
