@@ -13,7 +13,8 @@ the program in /Library/Application Support/Coriqo Shield, two LaunchAgents in
 postinstall registers the browser helper for every user (packaging/macos-standalone).
 
 Windows (needs Inno Setup 6, ``iscc`` on PATH): ``dist/CoriqoShield-<version>-windows-x64-setup.exe``,
-silent with ``/VERYSILENT`` (packaging/windows/shield.iss). With the .NET 8 SDK on PATH it also
+silent with ``/VERYSILENT`` (packaging/windows/shield.iss), and
+``dist/CoriqoShield-<version>-windows-x64.msi`` (needs WiX v5, ``wix`` on PATH; packaging/windows/shield.wxs). With the .NET 8 SDK on PATH it also
 publishes the tray app (desktop/windows) and puts it in the installer.
 
 With mitmproxy installed (the ``shield-capture`` extra) the program also carries the capture
@@ -30,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import plistlib
 import shutil
 import struct
@@ -210,6 +212,32 @@ def build_windows(app_dir: Path, out_dir: Path, ver: str, tray: Path | None = No
     return out_dir / f"CoriqoShield-{ver}-windows-x64-setup.exe"
 
 
+def msi_version(ver: str) -> str:
+    """An MSI version is numbers only (major.minor.build): drop a pre-release tail like a7."""
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", ver)
+    if not m:
+        raise SystemExit(f"cannot make an MSI version from {ver!r}")
+    return ".".join(m.groups())
+
+
+def build_msi(app_dir: Path, out_dir: Path, ver: str, tray: Path | None = None) -> Path:
+    """The same install as the setup.exe, as an MSI (packaging/windows/shield.wxs), for
+    Intune line-of-business apps, GPO, SCCM and RMM tools. Needs the WiX v5 dotnet tool
+    and its Util extension (`dotnet tool install -g wix`, `wix extension add -g
+    WixToolset.Util.wixext`)."""
+    wix = shutil.which("wix")
+    if not wix:
+        raise SystemExit("WiX (wix) not found.")
+    msi = out_dir / f"CoriqoShield-{ver}-windows-x64.msi"
+    cmd = [wix, "build", "-arch", "x64", "-ext", "WixToolset.Util.wixext",
+           "-d", f"Version={msi_version(ver)}", "-bindpath", f"app={app_dir}"]
+    if tray:
+        cmd += ["-d", f"TrayDir={tray}", "-bindpath", f"tray={tray}"]
+    cmd += ["-o", str(msi), str(PKG / "windows" / "shield.wxs")]
+    subprocess.run(cmd, check=True)
+    return msi
+
+
 def main(argv: list[str]) -> int:
     out_dir = REPO / "dist"
     out_dir.mkdir(exist_ok=True)
@@ -224,6 +252,7 @@ def main(argv: list[str]) -> int:
     elif sys.platform == "win32":
         tray = build_tray(out_dir / "tray")
         print(f"Built {build_windows(exe.parent, out_dir, ver, tray)} (unsigned)")
+        print(f"Built {build_msi(exe.parent, out_dir, ver, tray)} (unsigned)")
     else:
         print(f"Built {exe.parent} (no installer for {sys.platform})")
     return 0
