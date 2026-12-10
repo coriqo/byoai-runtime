@@ -634,7 +634,7 @@ class ShieldProxy:
         if not blocked:
             return False
         labels = [x for x in stop if x not in ("warn", "block")]
-        _refuse(flow, "Stopped on this Mac: file upload blocked"
+        _refuse(flow, "Stopped on this computer: file upload blocked"
                 + (" (" + ", ".join(labels) + ")" if labels else ""))
         return True
 
@@ -730,7 +730,7 @@ class ShieldProxy:
                        if action_for(r, policy) == "block"]
             self._log("verdict.denied", target=host, app=app, verdict="blocked",
                       **sig, **facts_for_row())
-            _refuse(flow, "Stopped on this Mac: " + ", ".join(stopped))
+            _refuse(flow, "Stopped on this computer: " + ", ".join(stopped))
             return
         if is_mcp:
             # MCP traffic keeps the block check it had on main (the whole body is

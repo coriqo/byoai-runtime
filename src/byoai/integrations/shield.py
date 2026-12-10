@@ -1761,7 +1761,17 @@ def macos_https_proxy() -> tuple[bool, int | None] | None:
             int(port) if port and port.isdigit() else None)
 
 
-def protection_state(cfg: ShieldConfig, *, system_proxy=macos_https_proxy) -> dict:
+def system_https_proxy() -> tuple[bool, int | None] | None:
+    """(enabled, port) of this computer's HTTPS proxy: scutil on a Mac, this
+    user's Internet Settings on Windows, None elsewhere."""
+    import sys
+    if sys.platform == "win32":
+        from byoai.integrations.shield_winproxy import read_system_proxy
+        return read_system_proxy()
+    return macos_https_proxy()
+
+
+def protection_state(cfg: ShieldConfig, *, system_proxy=system_https_proxy) -> dict:
     """Is Shield checking traffic right now? Read from what is running, not
     from what was configured.
 
@@ -4544,6 +4554,12 @@ def main() -> None:  # console-script entrypoint: byoai-shield
         print("Browser extension unpaired." if done else "No browser extension was paired.")
         raise SystemExit(0)
 
+    if len(_sys.argv) > 1 and _sys.argv[1] == "capture":
+        # `byoai-shield capture [--stop|--restore]`: run the capture proxy (and on
+        # Windows point this user's apps at it), or stop it and put settings back.
+        from byoai.integrations import shield_capture
+        raise SystemExit(shield_capture.run_capture(_sys.argv[2:]))
+
     if len(_sys.argv) > 1 and _sys.argv[1] == "discover":
         # `byoai-shield discover`: read-only list of AI tooling on this computer, then exit.
         from byoai.integrations import shield_discover
@@ -4565,7 +4581,7 @@ def main() -> None:  # console-script entrypoint: byoai-shield
         # Started without a console (Windows pythonw, a service): print() would
         # raise on a missing stdout, so send output to the log instead.
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        log = open(DATA_DIR / "shield.log", "a", buffering=1)  # noqa: SIM115
+        log = open(DATA_DIR / "shield.log", "a", buffering=1, encoding="utf-8", errors="replace")  # noqa: SIM115
         _sys.stdout = _sys.stdout or log
         _sys.stderr = _sys.stderr or log
     if args.install_login_item or args.remove_login_item:

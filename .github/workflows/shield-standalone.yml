@@ -4,6 +4,7 @@ name: Shield standalone installers
 # computer) and the installers an MDM pushes silently:
 #   macOS arm64 / x64  CoriqoShield-<version>-macos-<arch>.pkg       (Jamf, Intune, Kandji)
 #   Windows x64        CoriqoShield-<version>-windows-x64-setup.exe  (Intune Win32 app, /VERYSILENT)
+#                      with the capture proxy and, once desktop/windows exists, the tray app
 # Each job also starts the built program as Chrome starts a native messaging host, with
 # an empty environment, and checks it answers (scripts/build_shield_standalone.py --smoke).
 #
@@ -16,6 +17,7 @@ on:
       - "src/byoai/**"
       - "packaging/**"
       - "scripts/build_shield_standalone.py"
+      - "desktop/windows/**"
       - ".github/workflows/shield-standalone.yml"
   push:
     tags: ["v*"]
@@ -70,6 +72,14 @@ jobs:
             echo "::error::cryptography still links OpenSSL dynamically"; exit 1
           fi
       - run: pip install -e ".[shield]" "pyinstaller>=6.10,<7"
+      # Windows also carries the capture proxy (mitmproxy) and the tray app (.NET).
+      - name: Install the capture proxy (Windows)
+        if: runner.os == 'Windows'
+        run: pip install -e ".[shield-capture]"
+      - uses: actions/setup-dotnet@v6
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: "8.0.x"
       - name: Install Inno Setup
         if: runner.os == 'Windows'
         run: choco install innosetup -y --no-progress

@@ -32,7 +32,16 @@ public sealed class ConsoleWindow : Form
         core.Settings.AreDevToolsEnabled = false;
         core.NavigationStarting += (_, e) =>
         {
-            if (e.Uri.StartsWith("data:") || e.Uri == "about:blank" || IsShield(e.Uri)) return;
+            if (e.Uri.StartsWith("data:") || e.Uri == "about:blank") return;
+            if (IsShield(e.Uri))
+            {
+                // Only Shield itself may serve this window: not a program that took its port.
+                var owner = ShieldOwner.Check(ShieldClient.Port);
+                if (owner == ShieldOwner.Owner.Shield) return;
+                e.Cancel = true;
+                if (owner == ShieldOwner.Owner.Nobody) ShowRetry(); else ShowNotShield();
+                return;
+            }
             e.Cancel = true;
             OpenExternal(e.Uri);
         };
@@ -71,15 +80,22 @@ public sealed class ConsoleWindow : Form
         try { Process.Start(new ProcessStartInfo(u.ToString()) { UseShellExecute = true }); } catch { }
     }
 
-    private void ShowRetry()
+    private void ShowRetry() => ShowMessage("Shield isn't answering",
+        $"Nothing answered on {ShieldClient.Base}. Start Shield from the tray menu, then try again.");
+
+    private void ShowNotShield() => ShowMessage("Another program is using Shield's address",
+        $"Something other than Coriqo Shield is listening on {ShieldClient.Base}, so this window won't show it. " +
+        "Quit that program or restart this PC, then try again.");
+
+    private void ShowMessage(string title, string text)
     {
         var html = $$$"""
             <!doctype html><html><head><meta charset="utf-8"><style>
             body{font-family:Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#f6f7f9;color:#1d2433}
             @media (prefers-color-scheme:dark){body{background:#16181d;color:#e6e8ee}}
             div{text-align:center;max-width:420px}button{font:inherit;padding:8px 18px;border-radius:8px;border:0;background:#2f6bff;color:#fff;cursor:pointer}
-            </style></head><body><div><h2>Shield isn't answering</h2>
-            <p>Nothing answered on {{{WebUtility.HtmlEncode(ShieldClient.Base.ToString())}}}. Start Shield from the tray menu, then try again.</p>
+            </style></head><body><div><h2>{{{WebUtility.HtmlEncode(title)}}}</h2>
+            <p>{{{WebUtility.HtmlEncode(text)}}}</p>
             <button onclick="chrome.webview.postMessage('retry')">Try again</button></div></body></html>
             """;
         _web.CoreWebView2?.NavigateToString(html);

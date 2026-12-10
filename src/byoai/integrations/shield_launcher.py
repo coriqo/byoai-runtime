@@ -37,7 +37,7 @@ def main() -> None:
         from pathlib import Path
         log_dir = Path.home() / ".byoai" / "shield"
         log_dir.mkdir(parents=True, exist_ok=True)
-        log = open(log_dir / "shield.log", "a", buffering=1)  # noqa: SIM115
+        log = open(log_dir / "shield.log", "a", buffering=1, encoding="utf-8", errors="replace")  # noqa: SIM115
         sys.stdout = sys.stdout or log
         sys.stderr = sys.stderr or log
     try:

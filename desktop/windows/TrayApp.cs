@@ -18,9 +18,8 @@ public static class Program
 /// Tray icon + menu, mirroring the macOS menu-bar app.
 public sealed class TrayApp : ApplicationContext
 {
-    private static readonly string InstallDir =
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Coriqo Shield");
-    private static string ShieldExe => Path.Combine(InstallDir, "byoai-shield.exe");
+    private static string InstallDir => ShieldOwner.InstallDir;
+    private static string ShieldExe => ShieldOwner.ShieldExe;
 
     private readonly ShieldClient _client = new();
     private readonly NotifyIcon _tray = new();
