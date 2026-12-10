@@ -339,7 +339,7 @@
   // same answer the desktop proxy gives.
   function refusal(rules) {
     return new Response(JSON.stringify({
-      error: { type: 'coriqo_shield_blocked', message: 'Stopped on this Mac: ' + rules.join(', ') },
+      error: { type: 'coriqo_shield_blocked', message: 'Stopped on this computer: ' + rules.join(', ') },
     }), { status: 403, headers: { 'content-type': 'application/json', 'x-coriqo-shield': 'blocked' } })
   }
 
