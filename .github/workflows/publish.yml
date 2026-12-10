@@ -1,12 +1,15 @@
 name: Publish to PyPI
 
 on:
-  release:
-    types: [published]
+  # PyPI has its own tag, pypi-vX.Y.Z, kept apart from the v* tags that build
+  # the Shield installers and their GitHub release (shield-standalone.yml).
+  # Publishing an installer release never uploads to PyPI, and PyPI never
+  # lets a version be reused, so the package goes out only on this tag.
+  push:
+    tags: ["pypi-v*"]
   # Lets you manually run build+test end to end (Actions tab > this workflow >
-  # Run workflow) without cutting a real release. check-version is skipped
-  # (there's no release tag to check against) and publish never runs outside
-  # a real `release: published` event, so a manual run can't accidentally
+  # Run workflow) without pushing a tag. check-version is skipped and publish
+  # never runs outside a pypi-v* tag push, so a manual run can't accidentally
   # push a package to PyPI.
   workflow_dispatch: {}
 
@@ -15,18 +18,18 @@ permissions:
 
 jobs:
   check-version:
-    name: Check version matches release tag
-    if: github.event_name == 'release'
+    name: Check version matches pypi-v tag
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Compare package version to the release tag
+      - name: Compare package version to the pypi-v tag
         run: |
           set -euo pipefail
-          TAG_VERSION="${GITHUB_REF_NAME#v}"
+          TAG_VERSION="${GITHUB_REF_NAME#pypi-v}"
           # The version is single-sourced in src/byoai/_version.py (pyproject
           # declares it dynamic); read it from there without importing.
           PKG_VERSION="$(python - <<'PY'
@@ -38,13 +41,13 @@ jobs:
           PY
           )"
           if [ "$TAG_VERSION" != "$PKG_VERSION" ]; then
-            echo "::error::Release tag '${GITHUB_REF_NAME}' (version '${TAG_VERSION}') does not match src/byoai/_version.py version '${PKG_VERSION}'"
+            echo "::error::Tag '${GITHUB_REF_NAME}' (version '${TAG_VERSION}') does not match src/byoai/_version.py version '${PKG_VERSION}'"
             exit 1
           fi
 
   test:
-    # A release cut from a ref with failing tests must not reach PyPI, even
-    # though CI already ran on the branch — the release event is the gate.
+    # A tag on a ref with failing tests must not reach PyPI, even though CI
+    # already ran on the branch — the tag push is the gate.
     name: Test (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
@@ -63,13 +66,13 @@ jobs:
   build:
     name: Build distribution
     needs: [check-version]
-    # check-version only runs (and must pass) for a real release; a manual
+    # check-version only runs (and must pass) for a pypi-v* tag; a manual
     # workflow_dispatch run leaves it skipped rather than failed, and build
     # should still go ahead in that case so it's actually testable on demand.
     # Allowlisted, not blocklisted (!= 'failure' alone would also admit a
     # 'cancelled' check-version — e.g. that job hitting its own timeout —
     # since a single needed job's own cancellation doesn't set run-level
-    # cancelled()): only 'success' (a real release, check passed) or
+    # cancelled()): only 'success' (a pypi-v* tag, check passed) or
     # 'skipped' (workflow_dispatch, nothing to check) let build proceed.
     if: "!cancelled() && (needs.check-version.result == 'success' || needs.check-version.result == 'skipped')"
     uses: ./.github/workflows/build.yml
@@ -79,10 +82,10 @@ jobs:
     # success() is explicit, not implicit: a custom if: on a job replaces
     # GitHub's default "only run if needs succeeded" check rather than
     # adding to it, so without this, publish could run even if build/test
-    # failed as long as the event was a release. Real releases only — never
-    # on a manual workflow_dispatch run, so triggering this workflow by hand
-    # to sanity-check the pipeline can never accidentally push to PyPI.
-    if: success() && github.event_name == 'release'
+    # failed. pypi-v* tag pushes only — never on a manual workflow_dispatch
+    # run, so triggering this workflow by hand to sanity-check the pipeline
+    # can never accidentally push to PyPI.
+    if: success() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/pypi-v')
     runs-on: ubuntu-latest
     needs: [build, test]
     environment:
