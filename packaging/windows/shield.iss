@@ -55,6 +55,13 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\byoai-shield.exe"; Parameters: "install-native-host --system"; Flags: runhidden waituntilterminated
+; Start Shield, the capture and the tray again for the person who installed or upgraded, so
+; they need not sign out. Skipped when installed as SYSTEM (Intune): logon starts them then.
+Filename: "{app}\byoai-shield.exe"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
+Filename: "{app}\byoai-shield.exe"; Parameters: "capture"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
+#ifdef TrayDir
+Filename: "{app}\CoriqoShieldTray.exe"; Flags: runasoriginaluser nowait; Check: not IsSystemAccount
+#endif
 
 [UninstallRun]
 ; Put the proxy settings back first, then end every Shield process. Only the user who runs
@@ -64,3 +71,28 @@ Filename: "{app}\byoai-shield.exe"; Parameters: "capture --stop"; Flags: runhidd
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM byoai-shield.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopShield"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM CoriqoShieldTray.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopTray"
 Filename: "{app}\byoai-shield.exe"; Parameters: "install-native-host --system --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHost"
+
+[Code]
+function IsSystemAccount: Boolean;
+begin
+  Result := CompareText(GetUserNameString, 'SYSTEM') = 0;
+end;
+
+// An upgrade replaces byoai-shield.exe while the capture runs. Ending it by force would
+// leave the user's proxy pointing at a closed port (no internet), so stop it the clean
+// way first: `capture --stop` ends it and puts that user's proxy settings back.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  Exe: String;
+begin
+  Result := '';
+  Exe := ExpandConstant('{autopf}\Coriqo Shield\byoai-shield.exe');
+  if FileExists(Exe) then
+  begin
+    if IsSystemAccount then
+      Exec(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code)
+    else
+      ExecAsOriginalUser(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
+end;
