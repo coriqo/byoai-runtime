@@ -1,6 +1,6 @@
 """Build Coriqo Shield as a standalone program and an installer an MDM can push silently.
 
-    pip install -e ".[shield]" "pyinstaller>=6.10"
+    pip install -e ".[shield-capture]" "pyinstaller>=6.10"
     python scripts/build_shield_standalone.py            # program + installer for this OS
     python scripts/build_shield_standalone.py --smoke    # also run the program's self-test
 
@@ -13,7 +13,11 @@ the program in /Library/Application Support/Coriqo Shield, two LaunchAgents in
 postinstall registers the browser helper for every user (packaging/macos-standalone).
 
 Windows (needs Inno Setup 6, ``iscc`` on PATH): ``dist/CoriqoShield-<version>-windows-x64-setup.exe``,
-silent with ``/VERYSILENT`` (packaging/windows/shield.iss).
+silent with ``/VERYSILENT`` (packaging/windows/shield.iss). With the .NET 8 SDK on PATH it also
+publishes the tray app (desktop/windows) and puts it in the installer.
+
+With mitmproxy installed (the ``shield-capture`` extra) the program also carries the capture
+proxy, ``byoai-shield capture``, and ``--smoke`` checks that it starts.
 
 Nothing is signed or notarized. That is a follow-up (see CONFIGURATION.md, "Deploying
 Shield with an MDM"); this script never reads signing keys.
@@ -87,11 +91,53 @@ def freeze(out: Path) -> Path:
             "--collect-submodules", "byoai.integrations",
             "--collect-submodules", "byoai.recorder",
             "--collect-data", "byoai",
+            *(["--collect-all", "mitmproxy", "--collect-all", "mitmproxy_rs"] if has_mitmproxy() else []),
             str(PKG / "standalone" / "entry.py")]
     if sys.platform == "win32":
         args.insert(-1, "--noconsole")  # no window at logon; output goes to shield.log
     subprocess.run(args, check=True)
     return out / NAME / (NAME + (".exe" if sys.platform == "win32" else ""))
+
+
+def has_mitmproxy() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("mitmproxy") is not None
+
+
+def smoke_capture(exe: Path) -> None:
+    """Start the frozen capture proxy (no system proxy change) in a throwaway home and
+    check it writes its alive marker and listens."""
+    import socket
+    import time
+    with tempfile.TemporaryDirectory() as home:
+        env = {**os.environ, "HOME": home, "USERPROFILE": home}
+        proc = subprocess.Popen([str(exe), "capture", "--no-system-proxy", "--port", "18089"], env=env)
+        try:
+            marker = Path(home) / ".byoai" / "shield" / "shield_proxy.alive"
+            for _ in range(120):
+                if marker.exists():
+                    with socket.create_connection(("127.0.0.1", 18089), timeout=2):
+                        print("capture proxy smoke test: ok (listening, marker written)")
+                        return
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.5)
+            raise SystemExit(f"capture proxy smoke test failed (exit {proc.poll()})")
+        finally:
+            proc.kill()
+            proc.wait()
+
+
+def build_tray(out: Path) -> Path | None:
+    """dotnet publish the Windows tray app, if its project and the SDK are here."""
+    proj = REPO / "desktop" / "windows"
+    if not (proj.exists() and shutil.which("dotnet")):
+        print("Tray app not built (no desktop/windows project or no dotnet).")
+        return None
+    subprocess.run(["dotnet", "publish", str(proj), "-c", "Release", "-r", "win-x64",
+                    "--self-contained", "true", "-p:PublishSingleFile=true", "-o", str(out)],
+                   check=True)
+    return out
 
 
 def smoke(exe: Path) -> None:
@@ -153,12 +199,14 @@ def build_pkg(app_dir: Path, out_dir: Path, ver: str) -> Path:
     return pkg
 
 
-def build_windows(app_dir: Path, out_dir: Path, ver: str) -> Path:
+def build_windows(app_dir: Path, out_dir: Path, ver: str, tray: Path | None = None) -> Path:
     iscc = shutil.which("iscc") or r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
     if not Path(iscc).exists() and not shutil.which("iscc"):
         raise SystemExit("Inno Setup 6 (iscc) not found.")
-    subprocess.run([iscc, f"/DAppVersion={ver}", f"/DSourceDir={app_dir}",
-                    f"/DOutputDir={out_dir}", str(PKG / "windows" / "shield.iss")], check=True)
+    defs = [f"/DAppVersion={ver}", f"/DSourceDir={app_dir}", f"/DOutputDir={out_dir}"]
+    if tray:
+        defs.append(f"/DTrayDir={tray}")
+    subprocess.run([iscc, *defs, str(PKG / "windows" / "shield.iss")], check=True)
     return out_dir / f"CoriqoShield-{ver}-windows-x64-setup.exe"
 
 
@@ -168,11 +216,14 @@ def main(argv: list[str]) -> int:
     exe = freeze(out_dir / "standalone")
     if "--smoke" in argv:
         smoke(exe)
+        if has_mitmproxy():
+            smoke_capture(exe)
     ver = version()
     if sys.platform == "darwin":
         print(f"Built {build_pkg(exe.parent, out_dir, ver)} (unsigned)")
     elif sys.platform == "win32":
-        print(f"Built {build_windows(exe.parent, out_dir, ver)} (unsigned)")
+        tray = build_tray(out_dir / "tray")
+        print(f"Built {build_windows(exe.parent, out_dir, ver, tray)} (unsigned)")
     else:
         print(f"Built {exe.parent} (no installer for {sys.platform})")
     return 0

@@ -2,6 +2,7 @@
 ;
 ; Built by scripts/build_shield_standalone.py, which passes:
 ;   /DAppVersion=<version>  /DSourceDir=<PyInstaller output folder>  /DOutputDir=<dist folder>
+;   /DTrayDir=<dotnet publish folder of desktop/windows>  (optional: the tray app)
 ;
 ; Silent install (Intune Win32 app, SCCM, a startup script):
 ;   CoriqoShield-<version>-windows-x64-setup.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
@@ -9,9 +10,12 @@
 ;   "C:\Program Files\Coriqo Shield\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 ;
 ; It installs for every user: the program in Program Files, the browser helper for Chrome,
-; Edge and Chromium (HKLM), and two logon entries (HKLM Run): Shield itself, and
+; Edge and Chromium (HKLM), and logon entries (HKLM Run): Shield itself;
 ; `byoai-shield enrol`, which reads the enrolment token IT set in
-; HKLM\SOFTWARE\Policies\Coriqo\Shield and does nothing once the user is enrolled.
+; HKLM\SOFTWARE\Policies\Coriqo\Shield and does nothing once the user is enrolled;
+; `byoai-shield capture`, the capture proxy, which trusts that user's own Shield
+; certificate (Windows asks once) and points their system proxy and HTTPS_PROXY at it
+; while it runs; and the tray app, when it was built.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0"
@@ -37,14 +41,58 @@ CloseApplications=force
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+#ifdef TrayDir
+Source: "{#TrayDir}\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+#endif
 
 [Registry]
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Coriqo Shield"; ValueData: """{app}\byoai-shield.exe"""; Flags: uninsdeletevalue
 Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Coriqo Shield enrol"; ValueData: """{app}\byoai-shield.exe"" enrol --jitter-seconds 120"; Flags: uninsdeletevalue
+Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Coriqo Shield capture"; ValueData: """{app}\byoai-shield.exe"" capture"; Flags: uninsdeletevalue
+#ifdef TrayDir
+Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "Coriqo Shield tray"; ValueData: """{app}\CoriqoShieldTray.exe"""; Flags: uninsdeletevalue
+#endif
 
 [Run]
 Filename: "{app}\byoai-shield.exe"; Parameters: "install-native-host --system"; Flags: runhidden waituntilterminated
+; Start Shield, the capture and the tray again for the person who installed or upgraded, so
+; they need not sign out. Skipped when installed as SYSTEM (Intune): logon starts them then.
+Filename: "{app}\byoai-shield.exe"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
+Filename: "{app}\byoai-shield.exe"; Parameters: "capture"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
+#ifdef TrayDir
+Filename: "{app}\CoriqoShieldTray.exe"; Flags: runasoriginaluser nowait; Check: not IsSystemAccount
+#endif
 
 [UninstallRun]
+; Put the proxy settings back first, then end every Shield process. Only the user who runs
+; the uninstall gets theirs back here; another user signed in at the time keeps pointing at
+; the stopped proxy until they turn it off in Settings > Proxy (known gap, see the PR).
+Filename: "{app}\byoai-shield.exe"; Parameters: "capture --stop"; Flags: runhidden waituntilterminated; RunOnceId: "StopCapture"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM byoai-shield.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopShield"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM CoriqoShieldTray.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopTray"
 Filename: "{app}\byoai-shield.exe"; Parameters: "install-native-host --system --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHost"
+
+[Code]
+function IsSystemAccount: Boolean;
+begin
+  Result := CompareText(GetUserNameString, 'SYSTEM') = 0;
+end;
+
+// An upgrade replaces byoai-shield.exe while the capture runs. Ending it by force would
+// leave the user's proxy pointing at a closed port (no internet), so stop it the clean
+// way first: `capture --stop` ends it and puts that user's proxy settings back.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code: Integer;
+  Exe: String;
+begin
+  Result := '';
+  Exe := ExpandConstant('{autopf}\Coriqo Shield\byoai-shield.exe');
+  if FileExists(Exe) then
+  begin
+    if IsSystemAccount then
+      Exec(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code)
+    else
+      ExecAsOriginalUser(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
+end;

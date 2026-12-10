@@ -98,7 +98,7 @@ describe('page capture: the shared redaction cases', () => {
       if (c.expect.blocked) {
         expect(p.sent).toEqual([])                     // never left the page
         expect(res.status).toBe(403)
-        expect((await res.json()).error.message).toBe(`Stopped on this Mac: ${c.expect.blocked.join(', ')}`)
+        expect((await res.json()).error.message).toBe(`Stopped on this computer: ${c.expect.blocked.join(', ')}`)
         expect(p.captured).toHaveLength(1)             // no status row for a send that never happened
         return
       }
