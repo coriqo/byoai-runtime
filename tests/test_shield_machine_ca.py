@@ -195,3 +195,22 @@ def test_mitmproxy_loads_the_store_without_writing(tmp_path):
     entry = store.get_cert("api.openai.com", [])
     assert entry.cert.cn == "api.openai.com"
     assert {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()} == before
+
+
+def test_a_missing_or_wrong_key_is_repaired_on_reinstall(tmp_path):
+    f = Fakes()
+    mca.install(tmp_path, domains=["openai.com"], **f.kw())
+    (tmp_path / "mitmproxy-ca.pem").unlink()
+    assert mca.valid_ca(tmp_path, f.rec) is None
+    assert mca.install(tmp_path, domains=["openai.com"], **f.kw()) == "replaced"
+    assert mca.valid_ca(tmp_path, f.rec) is not None
+
+    other = tmp_path.parent / "other"
+    mca.install(other, domains=["openai.com"], **Fakes().kw())
+    (tmp_path / "mitmproxy-ca.pem").write_bytes((other / "mitmproxy-ca.pem").read_bytes())
+    assert mca.valid_ca(tmp_path, f.rec) is None  # a key from another CA
+
+
+def test_machine_trusted_refuses_junk_and_is_false_off_windows():
+    assert mca.machine_trusted("not-a-thumbprint") is False
+    assert mca.machine_trusted("a" * 40) is False  # not Windows here

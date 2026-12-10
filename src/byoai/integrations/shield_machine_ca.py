@@ -121,8 +121,7 @@ def write_store(directory: Path, key, cert) -> None:
 
 
 def thumbprint(cert) -> str:
-    from cryptography.hazmat.primitives import serialization
-    return hashlib.sha1(cert.public_bytes(serialization.Encoding.DER)).hexdigest()  # noqa: S324  # Windows' certificate id
+    return hashlib.sha1(_der(cert)).hexdigest()  # noqa: S324  # Windows' certificate id
 
 
 def _der(cert) -> bytes:
@@ -178,11 +177,21 @@ def _crypt32():
     return c
 
 
-def _open_root(c):
+def _blob():
+    """CRYPT_DATA_BLOB."""
+    import ctypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.c_char_p)]
+    return Blob
+
+
+def _open_root(c, readonly: bool = False):
     CERT_STORE_PROV_SYSTEM_W = 10
     CERT_SYSTEM_STORE_LOCAL_MACHINE = 2 << 16
-    store = c.CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, None,
-                            CERT_SYSTEM_STORE_LOCAL_MACHINE, "ROOT")
+    CERT_STORE_READONLY_FLAG = 0x8000
+    flags = CERT_SYSTEM_STORE_LOCAL_MACHINE | (CERT_STORE_READONLY_FLAG if readonly else 0)
+    store = c.CertOpenStore(CERT_STORE_PROV_SYSTEM_W, 0, None, flags, "ROOT")
     if not store:
         raise OSError("cannot open the computer's Root store (run as an administrator)")
     return store
@@ -206,9 +215,7 @@ def trust_machine(der: bytes) -> bool:
             # certificate says: Windows enforces this property on every chain.
             usage = _server_auth_only_der()
 
-            class Blob(ctypes.Structure):
-                _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.c_char_p)]
-            blob = Blob(len(usage), usage)
+            blob = _blob()(len(usage), usage)
             return bool(c.CertSetCertificateContextProperty(ctx, CERT_ENHKEY_USAGE_PROP_ID, 0,
                                                             ctypes.byref(blob)))
         finally:
@@ -234,13 +241,32 @@ def untrust_machine(sha1: str) -> bool:
     try:
         X509_ASN_ENCODING, CERT_FIND_SHA1_HASH = 1, 1 << 16
 
-        class Blob(ctypes.Structure):
-            _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.c_char_p)]
         raw = bytes.fromhex(sha1)
-        blob = Blob(len(raw), raw)
+        blob = _blob()(len(raw), raw)
         ctx = c.CertFindCertificateInStore(store, X509_ASN_ENCODING, 0, CERT_FIND_SHA1_HASH,
                                            ctypes.byref(blob), None)
         return bool(ctx) and bool(c.CertDeleteCertificateFromStore(ctx))
+    finally:
+        c.CertCloseStore(store, 0)
+
+
+def machine_trusted(sha1: str) -> bool:
+    """Whether the computer's Root store holds this certificate (any user may ask)."""
+    if sys.platform != "win32" or not HEX40.match(sha1 or ""):
+        return False
+    import ctypes
+    try:
+        c = _crypt32()
+        store = _open_root(c, readonly=True)
+    except OSError:
+        return False
+    try:
+        raw = bytes.fromhex(sha1)
+        blob = _blob()(len(raw), raw)
+        ctx = c.CertFindCertificateInStore(store, 1, 0, 1 << 16, ctypes.byref(blob), None)
+        if ctx:
+            c.CertFreeCertificateContext(ctx)
+        return bool(ctx)
     finally:
         c.CertCloseStore(store, 0)
 
@@ -304,6 +330,32 @@ def _load_cert(directory: Path):
         return None
 
 
+def _key_matches(directory: Path, cert) -> bool:
+    """The key file holds the private key of this certificate."""
+    from cryptography.hazmat.primitives import serialization
+    try:
+        key = serialization.load_pem_private_key((directory / f"{CA_NAME}-ca.pem").read_bytes(), None)
+    except (OSError, ValueError, TypeError):
+        return False
+    pub = serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    return key.public_key().public_bytes(*pub) == cert.public_key().public_bytes(*pub)
+
+
+def valid_ca(directory: Path, rec: dict, domains: list[str] | None = None):
+    """The folder's CA when it is the one the installer recorded, whole (key and
+    certificate), constrained to the recorded (or given) hosts; else None. The one
+    check both the installer and each user's capture use."""
+    if _is_reparse(directory):
+        return None
+    domains = rec.get("domains") if domains is None else domains
+    cert = _load_cert(directory)
+    if (cert is None or not isinstance(domains, list) or rec.get("domains") != domains
+            or rec.get("sha1") != thumbprint(cert) or not constraints_ok(cert, domains)
+            or not _key_matches(directory, cert)):
+        return None
+    return cert
+
+
 def install(directory: Path | None = None, *, domains: list[str] | None = None,
             trust: Callable[[bytes], bool] = trust_machine,
             untrust: Callable[[str], bool] = untrust_machine,
@@ -317,9 +369,8 @@ def install(directory: Path | None = None, *, domains: list[str] | None = None,
     domains = domains if domains is not None else permitted_domains()
     read, write = record
     rec = read()
-    cert = _load_cert(directory)
-    if (cert is not None and rec.get("domains") == domains and rec.get("sha1") == thumbprint(cert)
-            and constraints_ok(cert, domains) and not _is_reparse(directory)):
+    cert = valid_ca(directory, rec, domains)
+    if cert is not None:
         if not trust(_der(cert)):  # idempotent; puts it back if someone removed it
             raise RuntimeError("could not add Shield's certificate to the computer's Root store")
         return "unchanged"
@@ -356,13 +407,14 @@ def remove(directory: Path | None = None, *,
 
 
 def available(directory: Path | None = None) -> bool:
-    """True when this computer has a CA from the installer that this user can read."""
+    """True when this computer has the installer's CA, whole and still trusted by the
+    computer, and this user can read it."""
     if sys.platform != "win32":
         return False
     directory = directory or machine_dir()
     if directory is None:
         return False
-    if not os.access(directory / f"{CA_NAME}-ca.pem", os.R_OK) or _is_reparse(directory):
+    if not os.access(directory / f"{CA_NAME}-ca.pem", os.R_OK):
         return False
-    cert = _load_cert(directory)
-    return cert is not None and read_record().get("sha1") == thumbprint(cert)
+    rec = read_record()
+    return valid_ca(directory, rec) is not None and machine_trusted(rec["sha1"])

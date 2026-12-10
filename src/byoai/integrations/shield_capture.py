@@ -20,6 +20,7 @@ Claude Code, which ignore the system proxy. Both are put back when it stops.
 from __future__ import annotations
 
 import argparse
+import functools
 import re
 import sys
 from pathlib import Path
@@ -35,19 +36,41 @@ def data_dir() -> Path:
     return DATA_DIR
 
 
+@functools.cache
+def uses_machine_ca() -> bool:
+    """Decided once per process, so every step of one capture uses the same CA."""
+    from byoai.integrations import shield_machine_ca
+    return shield_machine_ca.available()
+
+
+def user_confdir() -> Path:
+    return data_dir() / "mitm"
+
+
 def confdir() -> Path:
     """The computer's CA when the installer made one (managed installs, trusted by the
     computer, limited to AI hosts: shield_machine_ca); otherwise this user's own CA,
     trusted only for them."""
-    from byoai.integrations import shield_machine_ca
-    if shield_machine_ca.available():
-        return shield_machine_ca.machine_dir()
-    return data_dir() / "mitm"
+    if uses_machine_ca():
+        from byoai.integrations import shield_machine_ca
+        d = shield_machine_ca.machine_dir()
+        assert d is not None
+        return d
+    return user_confdir()
 
 
-def uses_machine_ca() -> bool:
-    from byoai.integrations import shield_machine_ca
-    return shield_machine_ca.available()
+def retire_user_ca() -> bool:
+    """With the computer's CA in use, destroy this user's own CA key: the CA may still
+    sit in their Root store (removing it there would ask them), but without its key
+    nothing can be signed with it. True when there was one."""
+    d = user_confdir()
+    found = False
+    for name in (f"{CA_NAME}-ca.pem", f"{CA_NAME}-ca.p12"):
+        f = d / name
+        if f.exists():
+            f.unlink()
+            found = True
+    return found
 
 
 def ca_cert_pem() -> Path:
@@ -174,6 +197,8 @@ def run_capture(argv: list[str]) -> int:
         return 1
 
     import asyncio
+    if uses_machine_ca() and retire_user_ca():
+        print("This user's own capture certificate key was removed; the computer's is used.")
     pem = ensure_ca()
     apply = sys.platform == "win32" and not args.no_system_proxy
     if apply:
