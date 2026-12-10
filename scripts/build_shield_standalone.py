@@ -213,11 +213,22 @@ def build_windows(app_dir: Path, out_dir: Path, ver: str, tray: Path | None = No
 
 
 def msi_version(ver: str) -> str:
-    """An MSI version is numbers only (major.minor.build): drop a pre-release tail like a7."""
-    m = re.match(r"(\d+)\.(\d+)\.(\d+)", ver)
+    """An MSI version is numbers only, and Windows Installer compares just the first three
+    fields (each at most 255.255.65535). Fold the pre-release into the third, so every
+    release sorts after its pre-releases: build = patch*1000 + stage, where devN = N,
+    aN = 100+N, bN = 300+N, rcN = 500+N and the final release = 999.
+    0.1.0a7 -> 0.1.107, 0.1.0rc1 -> 0.1.501, 0.1.0 -> 0.1.999, 0.1.1 -> 0.1.1999."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:(a|b|rc|\.dev)(\d+))?", ver)
     if not m:
         raise SystemExit(f"cannot make an MSI version from {ver!r}")
-    return ".".join(m.groups())
+    major, minor, patch, stage, n = m.groups()
+    base = {None: 999, ".dev": 0, "a": 100, "b": 300, "rc": 500}[stage]
+    if stage and int(n) > 99:
+        raise SystemExit(f"pre-release number too large for an MSI version: {ver!r}")
+    build = int(patch) * 1000 + base + (int(n) if stage else 0)
+    if int(major) > 255 or int(minor) > 255 or build > 65535:
+        raise SystemExit(f"{ver!r} does not fit an MSI version")
+    return f"{major}.{minor}.{build}"
 
 
 def build_msi(app_dir: Path, out_dir: Path, ver: str, tray: Path | None = None) -> Path:
