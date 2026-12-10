@@ -3,8 +3,8 @@ only, and install/remove keep the Root store in step."""
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import ipaddress
-import json
 
 import pytest
 
@@ -66,6 +66,13 @@ def test_ip_addresses_are_refused(ca):
         _verify(ca, _leaf(ca, ip="10.0.0.1"), x509.IPAddress(ipaddress.ip_address("10.0.0.1")))
 
 
+def test_ca_is_for_tls_servers_only(ca):
+    eku = ca[1].extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    assert list(eku) == [ExtendedKeyUsageOID.SERVER_AUTH]
+    assert mca._server_auth_only_der() == x509.ExtendedKeyUsage(
+        [ExtendedKeyUsageOID.SERVER_AUTH]).public_bytes()
+
+
 def test_ca_extensions(ca):
     cert = ca[1]
     nc = cert.extensions.get_extension_for_class(x509.NameConstraints)
@@ -80,35 +87,97 @@ def test_permitted_domains_drop_covered_children():
     assert got == ["api.groq.com", "openai.com"]
 
 
+class Fakes:
+    """The Root store, the HKLM record and the folder takeover, in memory."""
+    def __init__(self):
+        self.root: dict[str, bytes] = {}
+        self.rec: dict = {}
+        self.secured = 0
+
+    def trust(self, der):
+        self.root[hashlib.sha1(der).hexdigest()] = der  # noqa: S324
+        return True
+
+    def untrust(self, sha1):
+        return self.root.pop(sha1, None) is not None
+
+    def kw(self):
+        return {"trust": self.trust, "untrust": self.untrust, "secure": self.secure,
+                "record": (lambda: dict(self.rec), self.write)}
+
+    def write(self, rec):
+        self.rec = dict(rec) if rec else {}
+
+    def secure(self, d):
+        self.secured += 1
+        d.mkdir(parents=True, exist_ok=True)
+        for e in d.iterdir():
+            e.unlink()
+
+
 def test_install_is_idempotent_and_replaces_on_host_change(tmp_path):
-    trusted, untrusted = [], []
-    trust = lambda cer: trusted.append(cer.read_bytes()) or True  # noqa: E731
-    untrust = lambda sha1: untrusted.append(sha1) or True  # noqa: E731
-
-    assert mca.install(tmp_path, domains=["openai.com"], trust=trust, untrust=untrust) == "created"
-    first = json.loads((tmp_path / mca.META).read_text())
+    f = Fakes()
+    assert mca.install(tmp_path, domains=["openai.com"], **f.kw()) == "created"
+    first = f.rec["sha1"]
+    assert list(f.root) == [first]
     assert (tmp_path / "mitmproxy-ca.pem").read_bytes().startswith(b"-----BEGIN RSA PRIVATE KEY")
-    assert mca.install(tmp_path, domains=["openai.com"], trust=trust, untrust=untrust) == "unchanged"
-    assert json.loads((tmp_path / mca.META).read_text()) == first
-    assert untrusted == []
+    assert mca.install(tmp_path, domains=["openai.com"], **f.kw()) == "unchanged"
+    assert f.rec["sha1"] == first and f.secured == 1
 
-    assert mca.install(tmp_path, domains=["openai.com", "claude.ai"],
-                       trust=trust, untrust=untrust) == "replaced"
-    assert untrusted == [first["sha1"]]
-    assert trusted[-1] != trusted[0]
+    assert mca.install(tmp_path, domains=["openai.com", "claude.ai"], **f.kw()) == "replaced"
+    assert first not in f.root and list(f.root) == [f.rec["sha1"]]
 
-    assert mca.remove(tmp_path, untrust=untrust)
-    assert untrusted[-1] != first["sha1"] and not tmp_path.exists()
+    rec = f.rec
+    assert mca.remove(tmp_path, untrust=f.untrust, record=(lambda: rec, f.write))
+    assert f.root == {} and f.rec == {} and not tmp_path.exists()
+
+
+def test_a_planted_certificate_is_never_trusted(tmp_path):
+    """A user pre-creates the folder with their own CA (no name constraints) before
+    the installer runs: it is thrown away, never added to the Root store."""
+    from cryptography.hazmat.primitives import serialization
+    f = Fakes()
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, mca.CA_CN)])
+    evil = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(1)
+            .not_valid_before(NOW).not_valid_after(NOW + dt.timedelta(days=9))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .sign(key, hashes.SHA256()))
+    tmp_path.mkdir(exist_ok=True)
+    (tmp_path / "mitmproxy-ca-cert.pem").write_bytes(evil.public_bytes(serialization.Encoding.PEM))
+    evil_sha1 = mca.thumbprint(evil)
+    # Even with a record naming it (it cannot write HKLM, but say it could guess the domains):
+    f.rec = {"domains": ["openai.com"], "sha1": "0" * 40}
+    assert mca.install(tmp_path, domains=["openai.com"], **f.kw()) == "replaced"
+    assert evil_sha1 not in f.root and f.secured == 1
+    assert mca.constraints_ok(mca._load_cert(tmp_path), ["openai.com"])
+
+
+def test_a_cert_without_the_exact_constraints_is_replaced(tmp_path):
+    f = Fakes()
+    mca.install(tmp_path, domains=["openai.com"], **f.kw())
+    f.rec["domains"] = ["openai.com"]
+    cert = mca._load_cert(tmp_path)
+    assert mca.constraints_ok(cert, ["openai.com"])
+    assert not mca.constraints_ok(cert, ["openai.com", "example.com"])
+
+
+def test_untrust_refuses_anything_but_a_thumbprint():
+    assert mca.untrust_machine("../../etc") is False
+    assert mca.untrust_machine("") is False
 
 
 def test_install_fails_loudly_when_root_store_refuses(tmp_path):
+    f = Fakes()
+    kw = f.kw() | {"trust": lambda der: False}
     with pytest.raises(RuntimeError):
-        mca.install(tmp_path, domains=["openai.com"], trust=lambda c: False, untrust=lambda s: True)
+        mca.install(tmp_path, domains=["openai.com"], **kw)
 
 
 def test_mitmproxy_loads_the_store_without_writing(tmp_path):
     from mitmproxy.certs import CertStore
-    mca.install(tmp_path, domains=["openai.com"], trust=lambda c: True, untrust=lambda s: True)
+    mca.install(tmp_path, domains=["openai.com"], **Fakes().kw())
     before = {p.name: p.stat().st_mtime_ns for p in tmp_path.iterdir()}
     store = CertStore.from_store(tmp_path, "mitmproxy", 2048)
     entry = store.get_cert("api.openai.com", [])
