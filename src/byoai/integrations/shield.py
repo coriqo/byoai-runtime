@@ -2858,10 +2858,12 @@ def browser_pair_ok(cfg: ShieldConfig, origin: object, presented: object) -> boo
     return hmac.compare_digest(hashlib.sha256(presented.encode()).hexdigest(), rec["sha256"])
 
 
-#: Extension IDs this Shield pairs with on sight: the published build's fixed ID
-#: (the manifest `key`). Anything in BYOAI_SHIELD_EXTENSION_IDS is added; any other
-#: extension waits for the user (`byoai-shield approve-browser`).
-OFFICIAL_EXTENSION_IDS = ("jbbongpiablbbmfflcaafjbeejeododc",)
+#: Extension IDs this Shield pairs with on sight: the Chrome Web Store listing's ID (the
+#: store assigns it; the store upload leaves the manifest `key` out) and the development
+#: build's fixed ID (the manifest `key`). Anything in BYOAI_SHIELD_EXTENSION_IDS is added;
+#: any other extension waits for the user (`byoai-shield approve-browser`).
+CHROME_WEB_STORE_EXTENSION_ID = "jmfkiapbjoeaacihimbafjpogjajgmdn"
+OFFICIAL_EXTENSION_IDS = (CHROME_WEB_STORE_EXTENSION_ID, "jbbongpiablbbmfflcaafjbeejeododc")
 
 
 def _extension_id(origin: str) -> str:

@@ -2120,7 +2120,7 @@ def test_install_native_host_registers_only_installed_browsers(tmp_path):
     assert [p.parent.parent.name for p in written] == ["Chrome"]
     m = json.loads(written[0].read_text())
     assert m["name"] == sn.HOST_NAME and m["type"] == "stdio"
-    assert m["allowed_origins"] == ["chrome-extension://jbbongpiablbbmfflcaafjbeejeododc/"]
+    assert m["allowed_origins"] == ["chrome-extension://jmfkiapbjoeaacihimbafjpogjajgmdn/", "chrome-extension://jbbongpiablbbmfflcaafjbeejeododc/"]
     assert "/usr/bin/python3" in Path(m["path"]).read_text()
     before = written[0].stat().st_mtime_ns
     sn.install(home=home, platform="darwin", python="/usr/bin/python3", env={})   # unchanged: not rewritten
@@ -2170,6 +2170,23 @@ def test_firefox_extension_pairs_with_a_native_ticket_and_waits_without_one(tmp_
     assert not sh.browser_may_pair_on_sight(cfg, ff, t)                # used once
 
 
+def test_the_chrome_web_store_build_pairs_through_the_native_host(tmp_path):
+    """The store assigns the listing its own ID (the upload drops the manifest key): that
+    ID is official, so the store build gets a ticket and pairs on sight like the dev build,
+    and without a ticket it waits, as any official ID does."""
+    import byoai.integrations.shield as sh
+    from byoai.integrations import shield_native as sn
+    cfg = make_cfg(tmp_path)
+    store = "chrome-extension://" + sh.CHROME_WEB_STORE_EXTENSION_ID
+    assert sh.CHROME_WEB_STORE_EXTENSION_ID == "jmfkiapbjoeaacihimbafjpogjajgmdn"
+    assert sh.CHROME_WEB_STORE_EXTENSION_ID in sn.allowed_extension_ids({})
+    assert "ticket" in sn.handle({"type": "pair_ticket"}, store + "/", cfg.key_dir, {})
+    assert not sh.browser_may_pair_on_sight(cfg, store, None)
+    t = sn.issue_ticket(cfg.key_dir)
+    assert sh.browser_may_pair_on_sight(cfg, store, t)
+    assert not sh.browser_may_pair_on_sight(cfg, store, t)             # used once
+
+
 def test_an_approval_pairs_once_expires_and_old_approvals_are_not_honoured(tmp_path, key_path, monkeypatch):
     """An approval names an address any extension can claim: it must not stand open."""
     import byoai.integrations.shield as sh
@@ -2212,7 +2229,7 @@ def test_the_launcher_quotes_the_interpreter_path(tmp_path):
     out = subprocess.run([launcher, "chrome-extension://x/"], capture_output=True, text=True, cwd=tmp_path,
                          env={"PATH": "/usr/bin:/bin"})
     assert out.stdout.strip() == ("ran -m byoai.integrations.shield_native chrome-extension://x/ "
-                                  "ids=jbbongpiablbbmfflcaafjbeejeododc,zzzzzz")
+                                  "ids=jmfkiapbjoeaacihimbafjpogjajgmdn,jbbongpiablbbmfflcaafjbeejeododc,zzzzzz")
     assert not (tmp_path / "PWNED").exists()
 
 

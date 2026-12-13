@@ -27,7 +27,7 @@ install step (see "What exists today").
 | One reusable enrolment key per client, with a device limit, an end date, a second person's approval, revoke and an audit record per enrolment | Built in Coriqo, merged, ships with Coriqo's next release. Not in this repo |
 | One server address for all devices, shown on the client's Enrol tab | Built in Coriqo, same release |
 | Extension reads `shield_port` and `managed_by` from managed storage (`managed_schema.json`); the port is then not changeable by the person | Built (this repo), ships in the next extension release |
-| Extension force-install by Chrome policy | Works with any extension id. The Chrome Web Store listing is not published, so there is no store id to put in the policy (see "Where the extension comes from") |
+| Extension force-install by Chrome policy | Built. Use the Chrome Web Store id `jmfkiapbjoeaacihimbafjpogjajgmdn` (see "Where the extension comes from"); Shield pairs with it on sight through the browser helper |
 | Shield install on many computers | Built (this repo), unsigned: a standalone `.pkg` (macOS arm64, x64) and a silent `setup.exe` (Windows x64) that need no Python, start Shield and run `enrol` at each login, and register the browser helper. Code signing and notarization are missing (CONFIGURATION.md, "Deploying Shield with an MDM") |
 | Creating many clients at once, and exporting their keys as a CSV | Not built. Each client is created in the console and its key is created one client at a time |
 | Licence metering of enrolled devices | Partly built in Coriqo: a billing sync sets the quantity for the clients an MSP owns. The full device meter in the billing spec is not built. Enrolment is never blocked by the licence |
@@ -247,8 +247,8 @@ cannot be pushed to many computers.
 
 ## Force-installing the extension and its managed settings
 
-Replace `<EXTENSION_ID>` with the id of the build you distribute (see the next
-section). `shield_port` must match `BYOAI_SHIELD_PORT` on Shield (default 17831).
+Replace `<EXTENSION_ID>` with the id of the build you distribute: `jmfkiapbjoeaacihimbafjpogjajgmdn` for the
+Chrome Web Store build (see the next section). `shield_port` must match `BYOAI_SHIELD_PORT` on Shield (default 17831).
 Only those two settings exist: the extension builds `http://127.0.0.1:<port>/api/browser`
 from the port and never takes a host, and still pairs by Shield's device key.
 
@@ -322,7 +322,7 @@ the extension popup (address shows the managed port; "change address" is gone).
 
 Chrome force-install needs an `update_url`.
 
-- Chrome Web Store: use `https://clients2.google.com/service/update2/crx` with the store id. Needs the listing published (see `internal_doc/chrome-store-submission.md`, still open). Simplest for admins.
+- Chrome Web Store: use `https://clients2.google.com/service/update2/crx` with the store id `jmfkiapbjoeaacihimbafjpogjajgmdn`. The listing is published. Simplest for admins, and what `packaging/mdm/macos/coriqo-shield-browser-extension.mobileconfig` does.
 - Self-hosted: host a signed `.crx` plus an update XML over https and point `update_url` at it. Chrome on Windows and macOS only accepts this for managed (domain-joined or MDM-enrolled) machines. The manifest `key` pins id `jbbongpiablbbmfflcaafjbeejeododc` for the unpacked build; the matching private key must be held by whoever signs the `.crx`.
 
 ## What a signed installer needs (not built here)
