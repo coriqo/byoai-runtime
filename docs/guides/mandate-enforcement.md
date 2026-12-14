@@ -326,8 +326,11 @@ With `evaluator: openguardrails`, each request is sent to the OpenGuardrails run
 Settings (`POST <address>/v1/evaluate`, `https` only, no redirects followed). Coriqo never holds the key:
 Settings holds a secret *name*, and the host holds the secret in the environment variable
 `CORIQO_SECRET_<NAME>`, the name in upper case with every character outside A-Z and 0-9 replaced by `_`.
-For the name `ogr/prod-key` that is `CORIQO_SECRET_OGR_PROD_KEY`. Without it the check is recorded as `error`
-("the OpenGuardrails secret is not set on this host").
+For the name `ogr/prod-key` that is `CORIQO_SECRET_OGR_PROD_KEY`. A second variable, the same name with
+`_ENDPOINT` added, lists the address or addresses (`https://host[:port]`, comma separated) the key may be sent
+to. Settings is edited in Coriqo, so it cannot decide where this host's key goes: with no listed address, or an
+address that is not listed, nothing is sent and the check is recorded as `error`. A missing secret is recorded
+the same way ("the OpenGuardrails secret is not set on this host").
 
 - **What is sent.** The provider request body and a closed set of identity fields (the agent id, the trace id
   as `step_id`, the protocol). With `send_body_to_evaluator: redacted` (the default) every text value is
@@ -341,8 +344,9 @@ For the name `ogr/prod-key` that is `CORIQO_SECRET_OGR_PROD_KEY`. Without it the
   threshold, is recorded as not evaluated and follows the agent's posture. So do a timeout, a `429`, a `5xx`,
   a network error, an unreadable answer, and a `400`, `401`, `402` or `413` (these four say "see Settings").
 - **Limits on the host.** One shared connection pool, at most 16 checks in flight (the rest are not
-  evaluated, not queued), a pause of 30 seconds after 5 failures in a row, nothing retried, and a request
-  larger than 4 MB is not sent.
+  evaluated, not queued), a pause of 30 seconds after 5 failures in a row, nothing retried, a request
+  larger than 4 MB is not sent, an answer is read in chunks and dropped past 1 MB, and a request nested too
+  deeply to mask is not evaluated rather than sent with part of it hidden.
 - **Not done yet.** Redactions the evaluator proposes are not applied, the model's response is not scored,
   and the evaluator's `event_id` is not yet recorded on the verdict.
 

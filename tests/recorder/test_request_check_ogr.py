@@ -25,6 +25,7 @@ ENDPOINT = "https://ogr.bank.example/base"
 @pytest.fixture(autouse=True)
 def secret(monkeypatch):
     monkeypatch.setenv(secret_env_name("ogr/prod-key"), KEY)
+    monkeypatch.setenv(secret_env_name("ogr/prod-key") + "_ENDPOINT", "https://ogr.bank.example")
 
 
 def request(body=None, **over) -> OgrRequest:
@@ -224,3 +225,38 @@ def test_the_provider_body_and_protocol_reach_the_evaluator_not_the_shaped_copy(
                   gate=make_gate(ogr_policy()), run_id="r", provider_body=raw, protocol="openai.responses")
     assert seen[0]["llm_protocol"] == "openai.responses" and seen[0]["payload"]["tools"] == [{"type": "function"}]
     assert seen[0]["agent_id"] == "agent-1"
+
+
+def test_the_key_goes_only_to_an_address_the_host_lists(monkeypatch):
+    client, seen = client_for(ok(verdict()))
+    ep = secret_env_name("ogr/prod-key") + "_ENDPOINT"
+    out = client.evaluate(request(endpoint="https://attacker.example/base"))
+    assert out.status == "error" and "does not allow" in out.reason and KEY not in out.reason
+    monkeypatch.delenv(ep)
+    assert client.evaluate(request()).status == "error", "no listed address means nothing is sent"
+    monkeypatch.setenv(ep, "https://other.example, https://ogr.bank.example:443")
+    assert client.evaluate(request()).status == "evaluated"
+    monkeypatch.setenv(ep, "http://ogr.bank.example")
+    assert client.evaluate(request()).status == "error"
+    assert len(seen) == 1
+
+
+def test_a_request_nested_too_deeply_to_mask_is_not_evaluated_not_hidden():
+    body: dict = {"messages": []}
+    node = body
+    for _ in range(80):
+        node["next"] = {}
+        node = node["next"]
+    client, seen = client_for(ok(verdict()))
+    out = client.evaluate(request(body))
+    assert out.status == "error" and "nested too deeply" in out.reason and seen == []
+
+
+def test_an_endless_answer_is_abandoned_at_the_size_cap():
+    def endless(_r):
+        def gen():
+            while True:
+                yield b"x" * 65536
+        return httpx.Response(200, content=gen())
+
+    assert client_for(endless)[0].evaluate(request()).status == "error"

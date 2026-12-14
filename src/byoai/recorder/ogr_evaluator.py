@@ -25,7 +25,10 @@ queued), and a circuit breaker that stops calling for :data:`BREAKER_OPEN_S` sec
 :data:`BREAKER_FAILURES` failures in a row. No redirects are followed. The address must be ``https``.
 
 The key is never in Settings. Settings holds a secret *name*; the host holds the secret in the environment
-variable ``CORIQO_SECRET_<NAME>`` (the name upper-cased, every character outside A-Z and 0-9 replaced by ``_``).
+variable ``CORIQO_SECRET_<NAME>`` (the name upper-cased, every character outside A-Z and 0-9 replaced by ``_``)
+and the address it may be sent to in ``CORIQO_SECRET_<NAME>_ENDPOINT`` (one or more ``https://host[:port]``
+origins, comma separated). Settings is edited in Coriqo, so it cannot be what decides where a host's key goes:
+without the second variable, or with an address that is not listed, nothing is sent.
 """
 
 from __future__ import annotations
@@ -88,6 +91,34 @@ def secret_env_name(ref: str) -> str:
     return "CORIQO_SECRET_" + re.sub(r"[^A-Z0-9]", "_", ref.upper())
 
 
+def _origin_allowed(url: str, listed: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        want = (parts.scheme, (parts.hostname or "").lower(), parts.port or 443)
+    except ValueError:
+        return False
+    for item in listed.split(","):
+        try:
+            o = urlsplit(item.strip())
+            if (o.scheme, (o.hostname or "").lower(), o.port or 443) == want and o.scheme == "https":
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+class _TooBig(Exception):
+    pass
+
+
+class _Slow(Exception):
+    pass
+
+
+class _TooDeep(Exception):
+    """The request nests deeper than the masking walk reads."""
+
+
 def _integration() -> str:
     try:
         return f"coriqo-byoai/{metadata.version('byoai-runtime')}"[:128]
@@ -108,7 +139,7 @@ def _mask_text(text: str) -> str:
 def _mask(value: Any, depth: int = 0) -> Any:
     """``value`` with every string leaf masked by the host's own redaction. Structure and keys are kept."""
     if depth > 64:
-        return "[too deep]"
+        raise _TooDeep
     if isinstance(value, str):
         return _mask_text(value)
     if isinstance(value, list):
@@ -181,7 +212,13 @@ class OgrClient:
             return OgrOutcome("error", None, (), "the OpenGuardrails secret is not set on this host")
         if req.protocol not in PROTOCOLS or len(req.trace_id) > _STEP_ID_MAX:
             return OgrOutcome("error", None, (), "this request cannot be sent to OpenGuardrails")
-        payload = dict(req.body) if req.send_full else _mask(dict(req.body))
+        allowed = os.environ.get(secret_env_name(req.credential_ref) + "_ENDPOINT", "").strip()
+        if not _origin_allowed(url, allowed):
+            return OgrOutcome("error", None, (), "this host does not allow its OpenGuardrails secret to go to that address")
+        try:
+            payload = dict(req.body) if req.send_full else _mask(dict(req.body))
+        except _TooDeep:
+            return OgrOutcome("error", None, (), "the request is nested too deeply to mask and check")
         event = {
             "kind": "step/request",
             "step_id": req.trace_id,
@@ -205,14 +242,35 @@ class OgrClient:
         finally:
             self._slots.release()
 
+    def _read_capped(self, resp: httpx.Response, started: float, seconds: float) -> bytes:
+        """The body, read in chunks and abandoned once it passes the size cap or the overall time limit."""
+        declared = resp.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_VERDICT_BYTES:
+            raise _TooBig
+        chunks, size = [], 0
+        for chunk in resp.iter_bytes():
+            size += len(chunk)
+            if size > MAX_VERDICT_BYTES:
+                raise _TooBig
+            if self._clock() - started > seconds:
+                raise _Slow
+            chunks.append(chunk)
+        return b"".join(chunks)
+
     def _post(self, req: OgrRequest, url: str, host: str, key: str, data: bytes) -> OgrOutcome:
         seconds = req.timeout_ms / 1000
         started = self._clock()
         try:
-            resp = self._http().post(
-                url, content=data, timeout=httpx.Timeout(seconds),
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-        except httpx.TimeoutException:
+            with self._http().stream(
+                    "POST", url, content=data, timeout=httpx.Timeout(seconds),
+                    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"}) as resp:
+                code, body = resp.status_code, b""
+                if code == 200:
+                    body = self._read_capped(resp, started, seconds)
+        except _TooBig:
+            self._note(host, False)
+            return OgrOutcome("error", None, (), "OpenGuardrails sent an answer larger than this host reads")
+        except (httpx.TimeoutException, _Slow):
             self._note(host, False)
             return OgrOutcome("timeout", None, (), f"OpenGuardrails did not answer within {req.timeout_ms} ms")
         except httpx.HTTPError:
@@ -221,7 +279,6 @@ class OgrClient:
         if self._clock() - started > seconds:
             self._note(host, False)
             return OgrOutcome("timeout", None, (), f"OpenGuardrails did not answer within {req.timeout_ms} ms")
-        code = resp.status_code
         if code == 429 or code >= 500:
             self._note(host, False)
             return OgrOutcome("error", None, (), f"OpenGuardrails answered {code}")
@@ -229,7 +286,7 @@ class OgrClient:
             # A request or key problem: the same call would fail again, so it is not a breaker failure.
             return OgrOutcome("error", None, (), f"OpenGuardrails refused the check ({code}); see Settings")
         self._note(host, True)
-        return _read_verdict(resp, req.block_threshold)
+        return _read_verdict(body, req.block_threshold)
 
 
 def _endpoint(raw: str) -> tuple[str | None, str]:
@@ -243,12 +300,10 @@ def _endpoint(raw: str) -> tuple[str | None, str]:
     return f"{parts.scheme}://{parts.netloc}{parts.path.rstrip('/')}/v1/evaluate", f"{host}:{parts.port or 443}"
 
 
-def _read_verdict(resp: httpx.Response, block_threshold: float) -> OgrOutcome:
-    if len(resp.content) > MAX_VERDICT_BYTES:
-        return OgrOutcome("error", None, (), "OpenGuardrails sent an answer larger than this host reads")
+def _read_verdict(body: bytes, block_threshold: float) -> OgrOutcome:
     try:
-        verdict = resp.json()
-    except ValueError:
+        verdict = json.loads(body)
+    except (ValueError, RecursionError):
         return OgrOutcome("error", None, (), "OpenGuardrails sent an answer this host cannot read")
     if not isinstance(verdict, dict) or verdict.get("decision") not in ("allow", "block"):
         return OgrOutcome("error", None, (), "OpenGuardrails sent an answer this host cannot read")
