@@ -29,6 +29,16 @@ def _get(url):
         return e.code, dict(e.headers), e.read().decode()
 
 
+@pytest.fixture(autouse=True)
+def _no_machine_mdm(tmp_path, monkeypatch):
+    """Ignore this computer's real MDM settings (a managed preference, enrol.json, the
+    Windows registry): a developer or lab machine may have them, and they make Shield managed."""
+    from byoai.integrations import shield_enrol
+    monkeypatch.setattr(shield_enrol, "managed_plist_path", lambda: tmp_path / "no-managed.plist")
+    monkeypatch.setattr(shield_enrol, "managed_file_path", lambda *a, **k: tmp_path / "no-enrol.json")
+    monkeypatch.setattr(shield_enrol, "_read_registry", lambda: {})
+
+
 @pytest.fixture
 def coriqo(monkeypatch):
     s = StubCoriqo(limit=2)
