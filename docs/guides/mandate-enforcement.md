@@ -301,9 +301,12 @@ route that is not named here, such as image or audio generation, is not scored):
 - **No agent.** A request with no agent header, an unregistered agent, or arriving while proxy enforcement is
   off, when a registered agent is in enforce, is recorded as not evaluated and follows the strictest posture
   among the enforcing agents. With no agent in enforce, nothing changes.
-- **Other routes.** `POST /v1/complete`, `/v1/completions`, `/v1/batches` and `/v1/messages/batches` carry
-  requests the check cannot read. They are recorded as not evaluated and follow the posture. A POST that calls
-  no model (files, `count_tokens`) passes. Case and trailing-slash variants of `/v1/messages` are scored.
+- **Other routes.** In enforce, `POST /v1/messages/batches` is scored as one request: the check reads every
+  entry's system prompt and new turn, and one refused entry refuses the whole batch. A batch with no `requests`
+  list, an entry without `messages`, or more than 10,000 entries is recorded as not evaluated and follows the
+  posture. `POST /v1/complete` is scored on its `prompt`. `/v1/completions` and `/v1/batches` carry requests the
+  check cannot read: they are recorded as not evaluated and follow the posture. A POST that calls no model
+  (files, `count_tokens`) passes. Case and trailing-slash variants of `/v1/messages` are scored.
 - **Every new turn.** The check reads all user and tool messages after the last assistant message, not only the
   last one. Text is capped per part and in total; when the cap is reached the newest turn has been read first.
 - **Oversized requests.** With the built-in rules, a request with a text part over 64 KB, or more than 256 KB in
