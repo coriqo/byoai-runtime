@@ -26,7 +26,7 @@ from ..recorder.proxy_gate import (
     start_proxy_enforcement,
     stop_proxy_enforcement,
 )
-from ..recorder.request_check import TRACE_HEADER, RequestCheck, request_checker
+from ..recorder.request_check import TRACE_HEADER, RequestCheck, denial_response, request_checker
 from ..recorder.schema import new_span_id, new_trace_id
 from ..session_hash import RedisHashStore
 from ..shield_guard import gateway as shield_gw
@@ -527,6 +527,13 @@ async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> 
     return await _check_request(request, body, request.headers.get("x-byoai-session-id") or "openai-chat")
 
 
+def _refused(check: RequestCheck, shape: str) -> Response:
+    """The provider-shaped refusal for a request the policy blocks in enforce mode. Nothing is forwarded."""
+    status, body = denial_response(shape, check.trace_id)
+    return Response(content=json.dumps(body), status_code=status, media_type=JSON_MEDIA_TYPE,
+                    headers={TRACE_HEADER: check.trace_id})
+
+
 def _traced(headers: dict, check: RequestCheck | None) -> dict:
     """``headers`` plus the trace id of the request check, so a caller can tie a call to its verdict."""
     return headers if check is None else {**headers, TRACE_HEADER: check.trace_id}
@@ -864,6 +871,8 @@ async def proxy_claude_messages(request: Request):
 
     # RS-2: the request is checked as the client sent it, before any remap or optimisation changes it.
     request_check = await _check_request(request, raw_body, derive_session_id(request, raw_body))
+    if request_check is not None and request_check.refuse:
+        return _refused(request_check, "anthropic")
 
     if requested_model in OPENAI_COMPAT_MODELS:
         return await proxy_openai_compat_request(request, raw_body, request_check)
@@ -1407,6 +1416,8 @@ async def proxy_openai_guarded(request: Request):
     if gate.drop_encoding:
         headers["content-type"] = "application/json"
     request_check = await _check_openai_chat(request, gate.parse, path)
+    if request_check is not None and request_check.refuse:
+        return _refused(request_check, "openai")
     url = f"{shield_gw.openai_upstream()}/v1/{path}"
     if request.url.query:
         url = f"{url}?{request.url.query}"
