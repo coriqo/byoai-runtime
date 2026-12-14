@@ -34,6 +34,9 @@ struct CoriqoStatus: Decodable {
         let last_error: String?
     }
     let connected: Bool?
+    /// The person chose to carry on without Coriqo, so the menu offers a quiet Sign in
+    /// instead of pressing them to connect. Missing from an older Shield: treated as false.
+    let skipped: Bool?
     let has_new: Bool?
     let last_sent_at: Double?
     let next_attempt_at: Double?
