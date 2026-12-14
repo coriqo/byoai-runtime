@@ -1,0 +1,29 @@
+# Coriqo Shield MDM lab: NanoMDM (Apple MDM server) behind Caddy (TLS with the lab CA).
+# Caddy also fronts the local Coriqo (http://localhost:5173 on this Mac) over https, because
+# `byoai-shield enrol` refuses plain http to anything but the computer itself.
+#   https://<host-ip>:8443/mdm      NanoMDM check-in and commands (the VMs)
+#   https://<host-ip>:8443/v1/...   NanoMDM's API is on /api/v1 (lab.py); /v1 goes to Coriqo
+#   https://<host-ip>:8443/pkg/...  the Shield .pkg for InstallEnterpriseApplication
+#   https://<host-ip>:8443/         local Coriqo
+# Run `python lab/mdm/lab.py init` first: it writes out/ (certs, API key).
+services:
+  nanomdm:
+    image: ghcr.io/micromdm/nanomdm:0.9.0
+    command: ["-ca", "/out/ca.pem", "-storage", "filekv", "-storage-dsn", "/state/nanomdm",
+              "-listen", ":9000", "-api", "${NANOMDM_API_KEY}", "-debug"]
+    env_file: out/nanomdm.env
+    volumes:
+      - ./out:/out:ro
+      - ./state:/state
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2.8
+    ports: ["8443:8443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./out:/out:ro
+      - ./state/www:/srv/www:ro
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    depends_on: [nanomdm]
+    restart: unless-stopped

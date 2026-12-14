@@ -1,0 +1,27 @@
+{
+	auto_https off
+}
+
+:8443 {
+	tls /out/tls.pem /out/tls.key
+
+	# Apple MDM: check-in and command connection.
+	handle /mdm {
+		reverse_proxy nanomdm:9000
+	}
+	# NanoMDM's admin API (lab.py calls /api/v1/...), kept off Coriqo's own /v1.
+	handle_path /api/* {
+		reverse_proxy nanomdm:9000
+	}
+	# The package InstallEnterpriseApplication fetches.
+	handle_path /pkg/* {
+		root * /srv/www
+		file_server
+	}
+	# Everything else: the local Coriqo, as if it were app.coriqo.io.
+	handle {
+		reverse_proxy host.docker.internal:5173 {
+			header_up Host localhost:5173
+		}
+	}
+}
