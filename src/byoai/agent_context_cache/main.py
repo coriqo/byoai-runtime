@@ -26,7 +26,13 @@ from ..recorder.proxy_gate import (
     start_proxy_enforcement,
     stop_proxy_enforcement,
 )
-from ..recorder.request_check import TRACE_HEADER, RequestCheck, request_checker
+from ..recorder.request_check import (
+    TRACE_HEADER,
+    RequestCheck,
+    denial_response,
+    openai_request_shape,
+    request_checker,
+)
 from ..recorder.schema import new_span_id, new_trace_id
 from ..session_hash import RedisHashStore
 from ..shield_guard import gateway as shield_gw
@@ -512,19 +518,28 @@ async def _check_request(request: Request, body: Any, run_id: str) -> RequestChe
 
 
 async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> RequestCheck | None:
-    """RS-2 for OpenAI chat completions: the same check, on the same agent policy. Other OpenAI paths pass.
+    """RS-2 for OpenAI chat completions and responses: the same check, on the same agent policy. Other
+    OpenAI paths pass.
 
     Only the Shield-guarded route forwards OpenAI traffic to OpenAI. With the guard off, `/v1/*` goes to the
     Anthropic catch-all, which is not an OpenAI path, so there is nothing to check there."""
-    if path.rstrip("/") != "chat/completions" or not body_bytes:
+    if not body_bytes:
         return None
     try:
         body = json.loads(body_bytes)
     except (ValueError, RecursionError):
+        return None  # not JSON: the provider rejects it, nothing reaches a model
+    shaped = openai_request_shape(path, body)
+    if shaped is None:
         return None
-    if not isinstance(body, dict):
-        return None
-    return await _check_request(request, body, request.headers.get("x-byoai-session-id") or "openai-chat")
+    return await _check_request(request, shaped, request.headers.get("x-byoai-session-id") or "openai-chat")
+
+
+def _refused(check: RequestCheck, shape: str) -> Response:
+    """The provider-shaped refusal for a request the policy blocks in enforce mode. Nothing is forwarded."""
+    status, body = denial_response(shape, check.trace_id)
+    return Response(content=json.dumps(body), status_code=status, media_type=JSON_MEDIA_TYPE,
+                    headers={TRACE_HEADER: check.trace_id})
 
 
 def _traced(headers: dict, check: RequestCheck | None) -> dict:
@@ -864,6 +879,8 @@ async def proxy_claude_messages(request: Request):
 
     # RS-2: the request is checked as the client sent it, before any remap or optimisation changes it.
     request_check = await _check_request(request, raw_body, derive_session_id(request, raw_body))
+    if request_check is not None and request_check.refuse:
+        return _refused(request_check, "anthropic")
 
     if requested_model in OPENAI_COMPAT_MODELS:
         return await proxy_openai_compat_request(request, raw_body, request_check)
@@ -1407,6 +1424,8 @@ async def proxy_openai_guarded(request: Request):
     if gate.drop_encoding:
         headers["content-type"] = "application/json"
     request_check = await _check_openai_chat(request, gate.parse, path)
+    if request_check is not None and request_check.refuse:
+        return _refused(request_check, "openai")
     url = f"{shield_gw.openai_upstream()}/v1/{path}"
     if request.url.query:
         url = f"{url}?{request.url.query}"

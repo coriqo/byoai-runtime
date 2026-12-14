@@ -280,8 +280,22 @@ checks hands each agent the policy in its mandate snapshot (`request_risk_policy
 and a policy that is not Off, each `POST /v1/messages` (and, with the Shield guard on, each OpenAI
 `chat/completions`) is scored before it is forwarded.
 
-This release runs **observe only**. The request is always forwarded, unchanged. A policy saved as *Enforce*
-is run as observe, and the record says `mode: observe`. Nothing is refused until a later release.
+In **observe** mode the request is always forwarded, unchanged, and the record says what *enforce* would
+have done. In **enforce** mode:
+
+- a score at or above the block threshold refuses the request, or only flags it when the policy says
+  *Flag it for review* (`action_above_block: review`);
+- a request that could not be scored follows the agent's posture: refused under `fail_closed`, flagged and
+  forwarded under `fail_open`;
+- a score between the review and block thresholds is flagged and forwarded; anything lower goes on.
+
+A refused request is not forwarded. The caller gets the provider's own error shape (Anthropic
+`permission_error`, or an OpenAI `request_blocked` error), HTTP 403, with one fixed sentence and the trace id.
+It carries no score, no category and no rule name: a refusal that explained itself would be a hint sheet for
+getting around the control. The verdict records `mode: enforce` and `block_class_source: settings`.
+
+Scoring responses (the model's answer), the `hold` review action and the OpenGuardrails evaluator are not in
+this release.
 
 What a check records, as a verdict with `stage: "request"` in the same batch as the tool verdicts:
 
@@ -304,8 +318,9 @@ A request that could not be scored is recorded as `timeout`, `error` or `skipped
 clean. Choosing `openguardrails` or `none` in Settings records `skipped` in this release, because the only
 evaluator is the built-in one. Every response to a checked request carries `x-coriqo-trace-id`.
 
-The release reports `request_check: true` in the `runtime` block of the batches it ships, so Coriqo can show
-how many hosts check requests. A host that does not send it is counted as "older release".
+The release reports `request_check: true` and `request_enforce: true` in the `runtime` block of the batches
+it ships, so Coriqo can show how many hosts check requests and how many can refuse one. A host that sends
+only `request_check` records requests but never refuses them, and Settings says so when the mode is Enforce.
 
 ## Enforcing in front of an MCP server
 

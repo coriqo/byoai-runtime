@@ -1,10 +1,24 @@
-"""The request risk check: score a model request before it leaves this host (RS-2, observe only).
+"""The request risk check: score a model request before it leaves this host (RS-2 observe, RS-5 enforce).
 
 Coriqo's Settings → Request risk checks hands each agent host a policy in the mandate snapshot
 (``request_risk_policy``). This module reads it, scores the request with the built-in rules, and writes the
-result down as a verdict with ``stage: "request"``. Nothing here refuses or changes a request: this release
-runs ``observe`` only, so thresholds can be tuned on real traffic first. A policy saved as ``enforce`` is
-run as ``observe`` and the record says so (``mode: "observe"``), never the saved word.
+result down as a verdict with ``stage: "request"``. In ``observe`` nothing here refuses or changes a
+request, so thresholds can be tuned on real traffic first; ``enforce`` may refuse (below).
+
+Observe and enforce
+-------------------
+``observe`` scores and records; the request always goes on. ``enforce`` applies the decision table:
+
+* a score at or above the block threshold refuses the request, or flags it when the policy says
+  ``action_above_block: review``;
+* a request that could not be scored follows the agent's posture: refused under ``fail_closed``, flagged
+  (and forwarded) under ``fail_open``;
+* everything else goes on.
+
+A refusal is the provider's own error shape (:func:`denial_response`) with one fixed sentence and the trace
+id. It carries no score and no category: a denial that explained itself would be a hint sheet for getting
+around the control (the same reasoning as ``MODEL_MESSAGE`` for a withheld tool call). The verdict records
+the mode the check ran in, so a record never says "refused" about a request that was forwarded.
 
 What is kept, and what is not
 -----------------------------
@@ -38,7 +52,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .mandate import Allow, Flag, Verdict
+from .mandate import Allow, Flag, Posture, Verdict
 from .request_lineage import (
     LINEAGE_HEADER,
     CompiledPatterns,
@@ -52,11 +66,14 @@ from .verdicts import verdict_recorder
 
 __all__ = [
     "BUILTIN",
+    "DENIAL_MESSAGE",
     "REQUEST_STAGE",
     "TRACE_HEADER",
     "RequestCheck",
     "RequestPolicy",
     "RequestChecker",
+    "denial_response",
+    "openai_request_shape",
     "evaluate_builtin",
     "parse_policy",
 ]
@@ -89,6 +106,8 @@ class RequestPolicy:
     review_threshold: float
     block_threshold: float
     sha256: str
+    #: "deny" refuses a request at or above the block threshold; "review" flags it and lets it go on.
+    action_above_block: str = "deny"
     lineage: CompiledPatterns = field(default_factory=lambda: compile_patterns(None))
 
 
@@ -124,6 +143,7 @@ def parse_policy(raw: Any) -> RequestPolicy | None:
         review_threshold=review,
         block_threshold=max(block, review),
         sha256=digest,
+        action_above_block="review" if raw.get("action_above_block") == "review" else "deny",
         lineage=compiled,
     )
 
@@ -227,6 +247,9 @@ class RequestCheck:
     risk_score: float | None
     categories: tuple[str, ...]
     latency_ms: float
+    #: True only in enforce mode, for a request the policy refuses. The proxy answers it with
+    #: :func:`denial_response` and does not forward it.
+    refuse: bool = False
 
 
 class RequestChecker:
@@ -271,6 +294,8 @@ class RequestChecker:
         lineage = Lineage()
         try:
             header = headers.get(LINEAGE_HEADER) if hasattr(headers, "get") else None
+            if isinstance(body, dict) and body.get(_UNREADABLE) is True:
+                raise ValueError("the request input has no item the check can read")
             texts = request_texts(body)
             lineage = extract_lineage(texts, policy.lineage, header=header)
             if policy.evaluator == "openguardrails":
@@ -290,11 +315,10 @@ class RequestChecker:
             status, reason, score, labels = "error", "the built-in rules raised an error", None, ()
         latency_ms = round((time.perf_counter() - started) * 1000, 3)
 
-        word, why = _decide(policy, status, score)
+        word, why, refuse = _decide(policy, status, score, posture=gate.posture)
         evaluation: dict[str, Any] = {
             "status": status,
-            # This release never refuses: a policy saved as enforce is run, and recorded, as observe.
-            "mode": "observe",
+            "mode": policy.mode,
             "evaluator": policy.evaluator,
             "evaluator_version": BUILTIN_VERSION if policy.evaluator == BUILTIN else None,
             "risk_score": score,
@@ -305,8 +329,11 @@ class RequestChecker:
         }
         if reason:
             evaluation["not_evaluated_reason"] = reason
+        if policy.mode == "enforce" and word != "allowed":
+            # Which setting decided how a refusal is classed. Settings is the only source in this release.
+            evaluation["block_class_source"] = "settings"
         self._record(gate, word, why, evaluation, run_id=run_id, trace_id=trace_id, model=_model(body))
-        return RequestCheck(trace_id, status, word, score, labels, latency_ms)
+        return RequestCheck(trace_id, status, word, score, labels, latency_ms, refuse=refuse)
 
     @staticmethod
     def _record(gate: Any, word: str, why: str, evaluation: dict[str, Any], *,
@@ -334,15 +361,89 @@ def _model(body: Any) -> str:
     return model[:256] if isinstance(model, str) and model.strip() else "unknown-model"
 
 
-def _decide(policy: RequestPolicy, status: str, score: float | None) -> tuple[str, str]:
-    """``(verdict word, reason code)`` per the spec's decision table. Observe records what enforce would do."""
+def _decide(policy: RequestPolicy, status: str, score: float | None, *, posture: str) -> tuple[str, str, bool]:
+    """``(verdict word, reason code, refuse)`` per the spec's decision table.
+
+    ``observe`` records what ``enforce`` would call it and never refuses (``refuse`` is False), so a
+    thresholds trial reads the same as the real thing."""
+    enforcing = policy.mode == "enforce"
     if status != "evaluated" or score is None:
-        return "flagged", REASON_NOT_EVALUATED
+        if enforcing and posture == Posture.FAIL_CLOSED:
+            return "blocked", REASON_NOT_EVALUATED, True
+        return "flagged", REASON_NOT_EVALUATED, False
     if score >= policy.block_threshold:
-        return "blocked", REASON_BLOCKED
+        if enforcing and policy.action_above_block == "deny":
+            return "blocked", REASON_BLOCKED, True
+        if enforcing:  # action_above_block: review. Flagged, and the request goes on.
+            return "flagged", REASON_BLOCKED, False
+        return "blocked", REASON_BLOCKED, False
     if score >= policy.review_threshold:
-        return "flagged", REASON_FLAGGED
-    return "allowed", REASON_OBSERVED
+        return "flagged", REASON_FLAGGED, False
+    return "allowed", REASON_OBSERVED, False
+
+
+#: Marks input the check cannot read. A key object, not a string: client JSON can only carry string keys,
+#: so a caller cannot set it on a body to skip scoring.
+_UNREADABLE = object()
+
+
+def openai_request_shape(path: str, body: Any) -> dict[str, Any] | None:
+    """An OpenAI request in the shape :func:`request_texts` reads, or ``None`` for a path that is not scored.
+
+    ``chat/completions`` carries its system prompt as a ``system`` or ``developer`` message; ``responses``
+    carries ``instructions`` and an ``input`` that is a string or a list of items (messages, and
+    ``function_call_output`` items, which are tool results). Both are scored, so the guarded route has no
+    sibling path that skips the check."""
+    if not isinstance(body, dict):
+        return None
+    route = path.strip("/").lower()
+    if route == "chat/completions":
+        items = body.get("messages")
+        instructions = None
+    elif route == "responses":
+        items = body.get("input")
+        instructions = body.get("instructions")
+        if isinstance(items, str):
+            items = [{"role": "user", "content": items}]
+    else:
+        return None
+    system: list[str] = [instructions] if isinstance(instructions, str) else []
+    turns: list[dict[str, Any]] = []
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        kind = item.get("type")
+        if isinstance(kind, str) and kind.endswith("_call_output"):
+            # function, custom-tool, computer and shell outputs: all are tool results
+            turns.append({"role": "tool", "content": item.get("output")})
+        elif role in ("system", "developer"):
+            as_turn = {"messages": [{"role": "user", "content": item.get("content")}]}
+            system.extend(text for _role, text in request_texts(as_turn))
+        elif role in ("user", "tool"):
+            turns.append({"role": role, "content": item.get("content")})
+    shaped: dict[str, Any] = {"model": body.get("model"), "system": system, "messages": turns}
+    if isinstance(items, list) and items and not turns:
+        # Input the check cannot read (an unknown item type): not evaluated, so fail_closed refuses it.
+        shaped[_UNREADABLE] = True
+    return shaped
+
+
+#: The only sentence a refused caller reads. No score, no category, no policy: see the module docstring.
+DENIAL_MESSAGE = "This request was blocked by your organization's AI policy."
+
+
+def denial_response(shape: str, trace_id: str) -> tuple[int, dict[str, Any]]:
+    """``(status, body)`` for a refused request, in the provider's own error shape.
+
+    ``shape`` is ``"anthropic"`` or ``"openai"``. The message names the trace id so the person who hit it
+    can give support one thing to look up. Status 403 for both: the caller is understood and refused."""
+    message = f"{DENIAL_MESSAGE} Reference: {trace_id}."
+    if shape == "openai":
+        return 403, {"error": {"message": message, "type": "invalid_request_error",
+                               "param": None, "code": "request_blocked"}}
+    return 403, {"type": "error", "error": {"type": "permission_error", "message": message},
+                 "request_id": trace_id}
 
 
 def _detail(evaluation: Mapping[str, Any]) -> str:

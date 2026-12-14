@@ -269,6 +269,9 @@ class Shipper:
             # RS-2: this release can check model requests. Coriqo counts hosts that say so, so Settings
             # never reads a saved mode as coverage.
             block["request_check"] = True
+            # RS-5: and can refuse one in enforce mode. A host without this says only request_check, and
+            # Coriqo tells the admin that host records but does not refuse.
+            block["request_enforce"] = True
             body["runtime"] = block
 
     # -- single batch attempt ------------------------------------------------
