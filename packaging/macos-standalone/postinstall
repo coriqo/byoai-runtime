@@ -21,6 +21,15 @@ done
 
 "$EXE" install-native-host --system || echo "Coriqo Shield: browser helper not registered"
 
+# Put the command on PATH, so admins and MDM scripts can run `byoai-shield enrol` by name.
+# Only replace a link (ours, or a stale one); never overwrite a real file someone put there.
+mkdir -p /usr/local/bin
+if [ ! -e /usr/local/bin/byoai-shield ] || [ -L /usr/local/bin/byoai-shield ]; then
+  ln -sfn "$EXE" /usr/local/bin/byoai-shield
+else
+  echo "Coriqo Shield: /usr/local/bin/byoai-shield exists and is not a link; left as is"
+fi
+
 USER_NAME=$(stat -f %Su /dev/console)
 if [ -z "$USER_NAME" ] || [ "$USER_NAME" = "root" ] || [ "$USER_NAME" = "loginwindow" ]; then
   echo "Coriqo Shield: no one is signed in; Shield starts at the next login."
