@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Shield now pairs on sight with the Chrome Web Store build of the extension (id `jmfkiapbjoeaacihimbafjpogjajgmdn`). The store assigns its own ID (the upload drops the manifest `key`), so Shield 0.1.0 knew only the development ID `jbbongpiablbbmfflcaafjbeejeododc`: the browser helper refused the store build a ticket and it waited for `byoai-shield approve-browser`. Both IDs are now official (`OFFICIAL_EXTENSION_IDS`), and the helper's `allowed_origins` lists both. The macOS MDM profile (`coriqo-shield-browser-extension.mobileconfig`) force-installed the development ID from the store, where it does not exist; it now names the store ID. Docs no longer say the store listing is unpublished.
+
+
 ### Added
 - Coriqo Shield monitoring seats: linking a computer is free; monitoring it (reporting to Coriqo, the managed policy) is licensed per computer. A computer linked without a seat is local-only: it keeps checking and redacting with its own settings and sends nothing.
   - Extension: the enrol answer's `monitoring`, `seats_used`, `seats_licensed`, `upgrade_url` and `can_upgrade` are read (`CoriqoLink.requestEnrolGrant`); the 402/409 `device_limit_reached` answer of older servers is still understood. A link without a seat is a success, not an error: "Connected to <workspace>. This computer is protected here; your organization hasn't turned on monitoring for it yet, so nothing is reported to Coriqo." The popup shows a neutral line, "Protected on this computer only. Not monitored by <workspace>.", with "Ask your Coriqo admin to turn on monitoring", or a *Turn on monitoring* link only when Coriqo says the person can buy. Opening the popup while not monitored asks Coriqo again (at most once a minute).
