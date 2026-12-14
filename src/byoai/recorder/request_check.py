@@ -18,7 +18,8 @@ Observe and enforce
 A refusal is the provider's own error shape (:func:`denial_response`) with one fixed sentence and the trace
 id. It carries no score and no category: a denial that explained itself would be a hint sheet for getting
 around the control (the same reasoning as ``MODEL_MESSAGE`` for a withheld tool call). The verdict records
-the mode the check ran in, so a record never says "refused" about a request that was forwarded.
+the mode the check ran in (``enforcement`` on the local ledger entry, ``evaluation.mode`` on the batch sent to
+Coriqo), so a record never says "refused" about a request that was forwarded, or "observe" about one that was refused.
 
 What is kept, and what is not
 -----------------------------
@@ -61,6 +62,7 @@ from .request_lineage import (
     compile_patterns,
     extract_lineage,
     request_texts,
+    request_texts_checked,
 )
 from .schema import new_trace_id
 from .verdicts import verdict_recorder
@@ -75,6 +77,7 @@ __all__ = [
     "RequestChecker",
     "denial_response",
     "openai_request_shape",
+    "unreadable_shape",
     "evaluate_builtin",
     "parse_policy",
 ]
@@ -290,17 +293,80 @@ class RequestChecker:
         return parsed
 
     def check(self, body: Any, headers: Any, *, gate: Any, run_id: str,
-              provider_body: Any = None, protocol: str = "anthropic.messages") -> RequestCheck | None:
-        """Score one request and record it. ``None`` when no policy applies. Never raises, never delays."""
+              provider_body: Any = None, protocol: str = "anthropic.messages",
+              unscored: str | None = None) -> RequestCheck | None:
+        """Score one request and record it. ``None`` when no policy applies. Never raises, never delays.
+
+        ``unscored`` is the reason a route cannot be scored at all. It is recorded as not evaluated (``skipped``)
+        and follows the posture, in ``enforce`` only: with the policy in observe nothing is recorded for it.
+
+        An internal failure is not a pass. Once a policy applies, a check that breaks is recorded as not
+        evaluated and follows the agent's posture (refused under ``enforce`` + ``fail_closed``), so the
+        verdict is never lost and a failure cannot be used to get a request through unscored."""
+        policy = None
         try:
             policy = self.policy_for(gate)
             if policy is None:
                 return None
+            if unscored is not None:
+                if policy.mode != "enforce":
+                    return None
+                return self.not_evaluated(policy, gate, run_id=run_id, reason=unscored, model=_model(body))
             return self._run(policy, body, headers, gate=gate, run_id=run_id,
                              provider_body=body if provider_body is None else provider_body, protocol=protocol)
         except Exception:  # noqa: BLE001 - a check must never break the request it is checking
             log.exception("coriqo: the request risk check failed")
+            if policy is None:
+                return None
+            return self.not_evaluated(policy, gate, run_id=run_id, status="error", model=_model(body),
+                                      reason="the request check failed before it could score the request")
+
+    def check_unresolved(self, gates: Sequence[Any], body: Any, *, run_id: str, reason: str) -> RequestCheck | None:
+        """A request no registered gate claims. ``None`` unless a registered agent is in ``enforce``.
+
+        Which agent's policy applies is unknown, so none is run. When any registered agent enforces, the
+        request is recorded as not evaluated and follows that agent's posture; with several enforcing
+        agents the strictest posture wins (``fail_closed`` over ``fail_open``), so naming no agent, or an
+        unknown one, is never looser than naming a real one. Never raises."""
+        try:
+            chosen: tuple[Any, RequestPolicy] | None = None
+            for gate in gates:
+                policy = self.policy_for(gate)
+                if policy is None or policy.mode != "enforce":
+                    continue
+                if chosen is None or (gate.posture == Posture.FAIL_CLOSED
+                                      and chosen[0].posture != Posture.FAIL_CLOSED):
+                    chosen = (gate, policy)
+            if chosen is None:
+                return None
+            return self.not_evaluated(chosen[1], chosen[0], run_id=run_id, reason=reason, model=_model(body))
+        except Exception:  # noqa: BLE001 - a check must never break the request it is checking
+            log.exception("coriqo: the request risk check failed for a request with no agent")
             return None
+
+    def not_evaluated(self, policy: RequestPolicy, gate: Any, *, run_id: str, reason: str,
+                      status: str = "skipped", model: str = "unknown-model") -> RequestCheck:
+        """Record a request that was not scored, and decide it by the agent's posture. Never raises.
+
+        ``status`` is ``skipped`` (nothing was attempted: no policy applies to this route) or ``error``
+        (the check broke). Under ``enforce`` and ``fail_closed`` the result has ``refuse`` set; under
+        ``fail_open`` it is flagged and forwarded. Either way one verdict is recorded with the reason."""
+        trace_id = new_trace_id()
+        posture = getattr(gate, "posture", None) or Posture.FAIL_OPEN
+        word, why, refuse = _decide(policy, status, None, posture=posture)
+        evaluation: dict[str, Any] = {
+            "status": status, "mode": policy.mode, "evaluator": policy.evaluator,
+            "evaluator_version": BUILTIN_VERSION if policy.evaluator == BUILTIN else None,
+            "risk_score": None, "categories": [], "settings_sha256": policy.sha256, "latency_ms": 0.0,
+            "lineage": Lineage().wire(), "not_evaluated_reason": reason,
+        }
+        if policy.mode == "enforce" and word != "allowed":
+            evaluation["block_class_source"] = "settings"
+        try:
+            self._record(gate, word, why, evaluation, run_id=run_id, trace_id=trace_id, model=model)
+        except Exception:  # noqa: BLE001 - the refusal must stand even if the record cannot be written
+            log.exception("coriqo: failed to record a request that was not evaluated")
+        return RequestCheck(trace_id, status, word, None, (), 0.0, refuse=refuse)
 
     def _run(self, policy: RequestPolicy, body: Any, headers: Any, *, gate: Any, run_id: str,
              provider_body: Any = None, protocol: str = "anthropic.messages") -> RequestCheck:
@@ -312,8 +378,10 @@ class RequestChecker:
         try:
             header = headers.get(LINEAGE_HEADER) if hasattr(headers, "get") else None
             if isinstance(body, dict) and body.get(_UNREADABLE) is True:
-                raise ValueError("the request input has no item the check can read")
-            texts = request_texts(body)
+                raise _UnreadableInput
+            texts, truncated = request_texts_checked(body)
+            if truncated and policy.evaluator == BUILTIN:
+                raise _PartlyRead
             lineage = extract_lineage(texts, policy.lineage, header=header)
             if policy.evaluator == "openguardrails":
                 outcome = self._ogr.evaluate(OgrRequest(
@@ -334,6 +402,11 @@ class RequestChecker:
         except TimeoutError:
             status, reason, score, labels = (
                 "timeout", f"the built-in rules ran past the {policy.timeout_ms} ms limit", None, ())
+        except _PartlyRead:
+            status, reason, score, labels = (
+                "error", "the request is larger than the built-in rules read, so part of it was not checked", None, ())
+        except _UnreadableInput:
+            status, reason, score, labels = "error", "the request input has no item the check can read", None, ()
         except Exception:  # noqa: BLE001
             log.exception("coriqo: the built-in request rules failed")
             status, reason, score, labels = "error", "the built-in rules raised an error", None, ()
@@ -372,7 +445,7 @@ class RequestChecker:
             "reason": why, "tool": model,
             "mandate_version_id": None if snapshot is None else snapshot.mandate_version_id,
             "snapshot_age_s": age if age is None else round(age, 3),
-            "posture": gate.posture, "enforcement": "observe",
+            "posture": gate.posture, "enforcement": evaluation["mode"],
             "detail": _detail(evaluation),
         }
         verdict = Allow(**common) if word == "allowed" else Flag(**common)
@@ -411,6 +484,20 @@ def _decide(policy: RequestPolicy, status: str, score: float | None, *, posture:
 _UNREADABLE = object()
 
 
+class _PartlyRead(Exception):
+    """A size cap cut or skipped part of the request, so the built-in rules did not read all of it."""
+
+
+class _UnreadableInput(Exception):
+    """The request carries nothing the check can read. Recorded as not evaluated, never as clean."""
+
+
+def unreadable_shape(model: Any = None) -> dict[str, Any]:
+    """A request body the check cannot read (not JSON, or not an object), in the shape :meth:`RequestChecker.check`
+    takes. It is recorded as not evaluated and follows the agent's posture."""
+    return {"model": model, "system": [], "messages": [], _UNREADABLE: True}
+
+
 def openai_request_shape(path: str, body: Any) -> dict[str, Any] | None:
     """An OpenAI request in the shape :func:`request_texts` reads, or ``None`` for a path that is not scored.
 
@@ -432,7 +519,8 @@ def openai_request_shape(path: str, body: Any) -> dict[str, Any] | None:
     else:
         return None
     system: list[str] = [instructions] if isinstance(instructions, str) else []
-    turns: list[dict[str, Any]] = []
+    turns: list[dict[str, Any]] = []  # the readable user and tool items
+    messages: list[dict[str, Any]] = []  # the same, with an assistant marker where the model spoke
     for item in items if isinstance(items, list) else ():
         if not isinstance(item, dict):
             continue
@@ -441,12 +529,17 @@ def openai_request_shape(path: str, body: Any) -> dict[str, Any] | None:
         if isinstance(kind, str) and kind.endswith("_call_output"):
             # function, custom-tool, computer and shell outputs: all are tool results
             turns.append({"role": "tool", "content": item.get("output")})
+            messages.append(turns[-1])
+        elif role == "assistant" or (isinstance(kind, str) and (kind == "reasoning" or kind.endswith("_call"))):
+            # What the model said or called earlier. It ends the previous turn; it is not scored.
+            messages.append({"role": "assistant", "content": None})
         elif role in ("system", "developer"):
             as_turn = {"messages": [{"role": "user", "content": item.get("content")}]}
             system.extend(text for _role, text in request_texts(as_turn))
         elif role in ("user", "tool"):
             turns.append({"role": role, "content": item.get("content")})
-    shaped: dict[str, Any] = {"model": body.get("model"), "system": system, "messages": turns}
+            messages.append(turns[-1])
+    shaped: dict[str, Any] = {"model": body.get("model"), "system": system, "messages": messages}
     if isinstance(items, list) and items and not turns:
         # Input the check cannot read (an unknown item type): not evaluated, so fail_closed refuses it.
         shaped[_UNREADABLE] = True

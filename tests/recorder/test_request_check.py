@@ -48,11 +48,11 @@ def policy(**over) -> dict:
             "block_threshold": 0.7, "lineage_patterns": list(DEFAULT_PATTERNS), "sha256": SHA, **over}
 
 
-def make_gate(pol: dict | None, *, posture: str = Posture.FAIL_OPEN) -> MandateGate:
+def make_gate(pol: dict | None, *, posture: str = Posture.FAIL_OPEN, agent_id: str = AGENT) -> MandateGate:
     async def never(_etag):  # pragma: no cover
         raise AssertionError("no refresh in these tests")
 
-    gate = MandateGate(never, agent_id=AGENT)
+    gate = MandateGate(never, agent_id=agent_id)
     payload = {"mandate_version_id": "mv_1", "allowed_tools": None, "status": "approved",
                "mandate_enforcement": "enforce", "enforcement_posture": posture, "max_staleness_s": 60}
     if pol is not None:
@@ -316,7 +316,7 @@ def test_a_large_request_stops_at_the_limit_instead_of_finishing(outbox):
     started = time.perf_counter()
     result, sent = run_check(policy(timeout_ms=50), "", outbox, body=big)
     assert result is not None and time.perf_counter() - started < 1
-    assert sent[0]["evaluation"]["status"] in ("evaluated", "timeout")
+    assert sent[0]["evaluation"]["status"] in ("evaluated", "timeout", "error")  # error: part was cut, so not all read
 
 
 def test_policies_for_several_agents_are_each_kept():

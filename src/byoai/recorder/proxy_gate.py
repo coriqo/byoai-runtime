@@ -68,6 +68,7 @@ __all__ = [
     "enforce_response_body",
     "proxy_enforcement_enabled",
     "register_proxy_gate",
+    "registered_gates",
     "resolve_enforcer",
 ]
 
@@ -168,6 +169,12 @@ def clear_proxy_gates() -> None:
     """Forget every registered gate. Startup reconfiguration and tests."""
     with _gates_lock:
         _gates.clear()
+
+
+def registered_gates() -> list[MandateGate]:
+    """The gates registered on this proxy, for a request that resolves to none of them."""
+    with _gates_lock:
+        return list(_gates.values())
 
 
 def _lookup(agent_id: str | None) -> tuple[MandateGate | None, str]:
