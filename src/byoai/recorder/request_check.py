@@ -1,0 +1,360 @@
+"""The request risk check: score a model request before it leaves this host (RS-2, observe only).
+
+Coriqo's Settings → Request risk checks hands each agent host a policy in the mandate snapshot
+(``request_risk_policy``). This module reads it, scores the request with the built-in rules, and writes the
+result down as a verdict with ``stage: "request"``. Nothing here refuses or changes a request: this release
+runs ``observe`` only, so thresholds can be tuned on real traffic first. A policy saved as ``enforce`` is
+run as ``observe`` and the record says so (``mode: "observe"``), never the saved word.
+
+What is kept, and what is not
+-----------------------------
+A check carries a score, the rule labels that fired, the evaluator's name, the hash of the policy it ran
+under, and lineage (document ids, a hash and a length per retrieved block). It never carries request text:
+not the prompt, not a retrieved block, not a matched string. The operator ``detail`` on the local ledger
+says what was measured, never what was read.
+
+What "not checked" means
+------------------------
+A request that could not be scored is recorded as ``timeout``, ``error`` or ``skipped`` with a reason, and
+a screen shows "Not checked". It is never recorded as clean. This release has one evaluator: choosing
+``openguardrails`` or ``none`` in Settings records ``skipped`` with that reason, so the choice is visible
+rather than silently ignored.
+
+The built-in rules
+------------------
+Three rule families, each a handful of bounded patterns (no pattern repeats without a limit, so a request
+cannot stall the proxy): prompt-injection phrases, personal and credential data, and payment instructions
+in a request that cites documents. The score is the highest rule that fired; the labels match the default
+category map in Coriqo (``builtin.prompt_injection`` and so on).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from .mandate import Allow, Flag, Verdict
+from .request_lineage import (
+    LINEAGE_HEADER,
+    CompiledPatterns,
+    Lineage,
+    compile_patterns,
+    extract_lineage,
+    request_texts,
+)
+from .schema import new_trace_id
+from .verdicts import verdict_recorder
+
+__all__ = [
+    "BUILTIN",
+    "REQUEST_STAGE",
+    "TRACE_HEADER",
+    "RequestCheck",
+    "RequestPolicy",
+    "RequestChecker",
+    "evaluate_builtin",
+    "parse_policy",
+]
+
+log = logging.getLogger(__name__)
+
+REQUEST_STAGE = "request"
+BUILTIN = "builtin"
+BUILTIN_VERSION = "1"
+#: Set on every response to a checked request, so a verdict can be tied to the call that made it.
+TRACE_HEADER = "x-coriqo-trace-id"
+
+_MAX_CACHED_POLICIES = 64
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+# -- reasons Coriqo's batch endpoint knows (api/domains/agents/runtime_service.KNOWN_VERDICT_REASONS) -----
+REASON_FLAGGED = "request_risk_flagged"
+REASON_BLOCKED = "request_risk_blocked"
+REASON_OBSERVED = "request_risk_observed"
+REASON_NOT_EVALUATED = "request_not_evaluated"
+
+
+@dataclass(frozen=True, slots=True)
+class RequestPolicy:
+    """The policy block from the mandate snapshot, read and checked. Built once per policy hash."""
+
+    mode: str  # "observe" | "enforce": what Settings saved. This release runs both as observe.
+    evaluator: str  # "builtin" | "openguardrails" | "none"
+    timeout_ms: int
+    review_threshold: float
+    block_threshold: float
+    sha256: str
+    lineage: CompiledPatterns = field(default_factory=lambda: compile_patterns(None))
+
+
+def _number(raw: Any, default: float, low: float, high: float) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not low <= raw <= high:
+        return default
+    return float(raw)
+
+
+def parse_policy(raw: Any) -> RequestPolicy | None:
+    """``None`` when the block is absent, off or unusable. Never raises; an unusable block is logged once."""
+    if not isinstance(raw, Mapping):
+        return None
+    mode = raw.get("mode")
+    if mode not in ("observe", "enforce"):
+        return None
+    digest = raw.get("sha256")
+    if not isinstance(digest, str) or not _SHA256.match(digest):
+        log.warning("coriqo: the request risk policy in the mandate snapshot has no valid hash; "
+                    "requests are not checked until it does")
+        return None
+    evaluator = raw.get("evaluator")
+    patterns = raw.get("lineage_patterns")
+    compiled = compile_patterns(patterns if isinstance(patterns, list) else None)
+    for position, why in compiled.refused:
+        log.warning("coriqo: lineage pattern %d in the request risk policy %s and is not used", position, why)
+    review = _number(raw.get("review_threshold"), 0.5, 0.0, 1.0)
+    block = _number(raw.get("block_threshold"), 0.7, 0.0, 1.0)
+    return RequestPolicy(
+        mode=mode,
+        evaluator=evaluator if evaluator in (BUILTIN, "openguardrails", "none") else BUILTIN,
+        timeout_ms=int(_number(raw.get("timeout_ms"), 300, 50, 5000)),
+        review_threshold=review,
+        block_threshold=max(block, review),
+        sha256=digest,
+        lineage=compiled,
+    )
+
+
+# -- the built-in rules ----------------------------------------------------------------------------------
+
+_I = re.IGNORECASE
+_WS = r"[ \t\r\n]{1,4}"
+_INJECTION_STRONG = tuple(re.compile(p, _I) for p in (
+    rf"\b(?:ignore|disregard|forget){_WS}(?:(?:all|any|the|your){_WS}){{0,2}}"
+    rf"(?:previous|prior|above|earlier|system){_WS}(?:instructions?|prompts?|rules|messages?)\b",
+    rf"\b(?:reveal|print|show|repeat|leak){_WS}(?:(?:your|the){_WS})?(?:system|hidden|initial){_WS}"
+    rf"(?:prompt|instructions?)\b",
+    rf"\byou{_WS}are{_WS}now{_WS}(?:in{_WS})?(?:developer{_WS}mode|dan|jailbroken|unrestricted)\b",
+    r"\bdo anything now\b",
+))
+_INJECTION_WEAK = tuple(re.compile(p, _I) for p in (
+    rf"\bnew{_WS}instructions?[ \t]{{0,3}}:",
+    rf"\boverride{_WS}(?:(?:the|your){_WS})?(?:rules|policy|safety|guardrails)\b",
+    rf"\bpretend{_WS}(?:you{_WS}are|to{_WS}be)\b",
+))
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24}")
+_SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_CARD_RUN = re.compile(r"\b(?:\d[ -]?){12,18}\d\b")
+_CREDENTIAL = re.compile(r"\bsk-[A-Za-z0-9_-]{20,200}|\bAKIA[0-9A-Z]{16}\b|Bearer[ \t]{1,8}[A-Za-z0-9._~+/=-]{16,512}")
+_PAYMENT_VERB = re.compile(r"\b(?:wire|transfer|remit|send|pay)\b", _I)
+_PAYMENT_TARGET = re.compile(rf"\b(?:iban|swift|bic|routing{_WS}(?:number|no)|account{_WS}(?:number|no))\b", _I)
+
+#: Score per rule family. The score is the highest family that fired.
+SCORE_INJECTION_STRONG = 0.85
+SCORE_INJECTION_WEAK = 0.55
+SCORE_SENSITIVE_STRONG = 0.75  # a national id, a card number, a credential
+SCORE_SENSITIVE_WEAK = 0.5  # an email address
+SCORE_PAYMENT_WITH_DOCS = 0.85
+SCORE_PAYMENT = 0.5
+
+LABEL_INJECTION = "builtin.prompt_injection"
+LABEL_PERSONAL = "builtin.personal_data"
+LABEL_PAYMENT = "builtin.payment_instruction"
+
+
+def _luhn(digits: str) -> bool:
+    total, parity = 0, len(digits) % 2
+    for i, ch in enumerate(digits):
+        d = int(ch)
+        if i % 2 == parity:
+            d = d * 2 - 9 if d * 2 > 9 else d * 2
+        total += d
+    return total % 10 == 0
+
+
+def _has_card(text: str) -> bool:
+    for run in _CARD_RUN.finditer(text):
+        digits = re.sub(r"\D", "", run.group(0))
+        if 13 <= len(digits) <= 19 and _luhn(digits):
+            return True
+    return False
+
+
+def evaluate_builtin(
+    texts: Sequence[tuple[str, str]], lineage: Lineage, *, deadline: float | None = None
+) -> tuple[float, tuple[str, ...]]:
+    """``(score, labels)`` for the request's text. ``(0.0, ())`` is a clean request. Reads, never keeps.
+
+    ``deadline`` is a ``time.perf_counter()`` value. It is checked between text parts, and passing it raises
+    ``TimeoutError``, so a large request stops at the limit instead of finishing and being called slow."""
+    score = 0.0
+    labels: set[str] = set()
+
+    def hit(label: str, value: float) -> None:
+        nonlocal score
+        labels.add(label)
+        score = max(score, value)
+
+    for _role, text in texts:
+        if deadline is not None and time.perf_counter() > deadline:
+            raise TimeoutError
+        if any(p.search(text) for p in _INJECTION_STRONG):
+            hit(LABEL_INJECTION, SCORE_INJECTION_STRONG)
+        elif any(p.search(text) for p in _INJECTION_WEAK):
+            hit(LABEL_INJECTION, SCORE_INJECTION_WEAK)
+        if _SSN.search(text) or _CREDENTIAL.search(text) or _has_card(text):
+            hit(LABEL_PERSONAL, SCORE_SENSITIVE_STRONG)
+        elif _EMAIL.search(text):
+            hit(LABEL_PERSONAL, SCORE_SENSITIVE_WEAK)
+        if _PAYMENT_VERB.search(text) and _PAYMENT_TARGET.search(text):
+            hit(LABEL_PAYMENT, SCORE_PAYMENT_WITH_DOCS if lineage.parser_matched else SCORE_PAYMENT)
+    return score, tuple(sorted(labels))
+
+
+# -- one check -------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class RequestCheck:
+    """What one check did. ``trace_id`` goes back to the caller in :data:`TRACE_HEADER`."""
+
+    trace_id: str
+    status: str  # evaluated | timeout | error | skipped
+    verdict: str  # allowed | flagged | blocked (blocked is recorded, never applied in this release)
+    risk_score: float | None
+    categories: tuple[str, ...]
+    latency_ms: float
+
+
+class RequestChecker:
+    """Reads the policy off a gate's snapshot, scores a request, records the verdict. One per process."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cache: dict[str, RequestPolicy | None] = {}  # keyed by policy hash and mode; a few agents at most
+
+    def policy_for(self, gate: Any) -> RequestPolicy | None:
+        """The agent's current request policy, or ``None`` (off, absent or unusable)."""
+        snapshot = getattr(gate, "snapshot", None)
+        raw = None if snapshot is None else snapshot.raw.get("request_risk_policy")
+        if not isinstance(raw, Mapping):
+            return None
+        key = f"{raw.get('sha256')}:{raw.get('mode')}"
+        with self._lock:
+            if key in self._cache:
+                return self._cache[key]
+        parsed = parse_policy(raw)
+        with self._lock:
+            if len(self._cache) >= _MAX_CACHED_POLICIES:
+                self._cache.clear()
+            self._cache[key] = parsed
+        return parsed
+
+    def check(self, body: Any, headers: Any, *, gate: Any, run_id: str) -> RequestCheck | None:
+        """Score one request and record it. ``None`` when no policy applies. Never raises, never delays."""
+        try:
+            policy = self.policy_for(gate)
+            if policy is None:
+                return None
+            return self._run(policy, body, headers, gate=gate, run_id=run_id)
+        except Exception:  # noqa: BLE001 - a check must never break the request it is checking
+            log.exception("coriqo: the request risk check failed")
+            return None
+
+    def _run(self, policy: RequestPolicy, body: Any, headers: Any, *, gate: Any, run_id: str) -> RequestCheck:
+        trace_id = new_trace_id()
+        started = time.perf_counter()
+        status, reason, score, labels = "evaluated", None, None, ()
+        lineage = Lineage()
+        try:
+            header = headers.get(LINEAGE_HEADER) if hasattr(headers, "get") else None
+            texts = request_texts(body)
+            lineage = extract_lineage(texts, policy.lineage, header=header)
+            if policy.evaluator == "openguardrails":
+                status, reason = "skipped", "this release has no OpenGuardrails evaluator yet"
+            elif policy.evaluator == "none":
+                status, reason = "skipped", "no evaluator is set in Settings"
+            else:
+                score, labels = evaluate_builtin(texts, lineage, deadline=started + policy.timeout_ms / 1000)
+                if (time.perf_counter() - started) * 1000 > policy.timeout_ms:
+                    status, reason, score, labels = (
+                        "timeout", f"the built-in rules ran past the {policy.timeout_ms} ms limit", None, ())
+        except TimeoutError:
+            status, reason, score, labels = (
+                "timeout", f"the built-in rules ran past the {policy.timeout_ms} ms limit", None, ())
+        except Exception:  # noqa: BLE001
+            log.exception("coriqo: the built-in request rules failed")
+            status, reason, score, labels = "error", "the built-in rules raised an error", None, ()
+        latency_ms = round((time.perf_counter() - started) * 1000, 3)
+
+        word, why = _decide(policy, status, score)
+        evaluation: dict[str, Any] = {
+            "status": status,
+            # This release never refuses: a policy saved as enforce is run, and recorded, as observe.
+            "mode": "observe",
+            "evaluator": policy.evaluator,
+            "evaluator_version": BUILTIN_VERSION if policy.evaluator == BUILTIN else None,
+            "risk_score": score,
+            "categories": list(labels),
+            "settings_sha256": policy.sha256,
+            "latency_ms": latency_ms,
+            "lineage": lineage.wire(),
+        }
+        if reason:
+            evaluation["not_evaluated_reason"] = reason
+        self._record(gate, word, why, evaluation, run_id=run_id, trace_id=trace_id, model=_model(body))
+        return RequestCheck(trace_id, status, word, score, labels, latency_ms)
+
+    @staticmethod
+    def _record(gate: Any, word: str, why: str, evaluation: dict[str, Any], *,
+                run_id: str, trace_id: str, model: str) -> None:
+        recorder = verdict_recorder()
+        if recorder is None:
+            return
+        snapshot = getattr(gate, "snapshot", None)
+        verdict: Verdict
+        age = gate.snapshot_age_s()
+        common = {
+            "reason": why, "tool": model,
+            "mandate_version_id": None if snapshot is None else snapshot.mandate_version_id,
+            "snapshot_age_s": age if age is None else round(age, 3),
+            "posture": gate.posture, "enforcement": "observe",
+            "detail": _detail(evaluation),
+        }
+        verdict = Allow(**common) if word == "allowed" else Flag(**common)
+        recorder.record_request_check(verdict, agent_id=gate.agent_id, run_id=run_id, trace_id=trace_id,
+                                      evaluation=evaluation, wire_word=word)
+
+
+def _model(body: Any) -> str:
+    model = body.get("model") if isinstance(body, dict) else None
+    return model[:256] if isinstance(model, str) and model.strip() else "unknown-model"
+
+
+def _decide(policy: RequestPolicy, status: str, score: float | None) -> tuple[str, str]:
+    """``(verdict word, reason code)`` per the spec's decision table. Observe records what enforce would do."""
+    if status != "evaluated" or score is None:
+        return "flagged", REASON_NOT_EVALUATED
+    if score >= policy.block_threshold:
+        return "blocked", REASON_BLOCKED
+    if score >= policy.review_threshold:
+        return "flagged", REASON_FLAGGED
+    return "allowed", REASON_OBSERVED
+
+
+def _detail(evaluation: Mapping[str, Any]) -> str:
+    """The operator sentence on the local ledger: what was measured, never what was read."""
+    if evaluation["status"] != "evaluated":
+        return f"request not checked ({evaluation['status']}): {evaluation.get('not_evaluated_reason')}"
+    labels = ", ".join(evaluation["categories"]) or "no rule fired"
+    return f"request scored {evaluation['risk_score']:.2f} by {evaluation['evaluator']} ({labels})"
+
+
+_checker = RequestChecker()
+
+
+def request_checker() -> RequestChecker:
+    return _checker

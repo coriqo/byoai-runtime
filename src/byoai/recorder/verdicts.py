@@ -596,13 +596,40 @@ class VerdictRecorder:
                 definition_sha256=definition_sha256,
                 server=server,
             )
-            entry = self._append(verdict, payload)
-            if entry is not None and self._checkpointer is not None:
-                self._checkpointer.note(entry.seq)
+            entry = self._seal(verdict, payload)
             self._enqueue(agent_id, verdict, decided_at, pin_status, definition_sha256, server)
             return entry
         except Exception:  # noqa: BLE001 - policy: recording never breaks a call
             log.exception("coriqo: failed to record a mandate verdict")
+            return None
+
+    def record_request_check(
+        self,
+        verdict: Verdict,
+        *,
+        agent_id: str | None,
+        run_id: str | None,
+        trace_id: str,
+        evaluation: dict[str, Any],
+        wire_word: str,
+    ) -> LedgerEntry | None:
+        """Record one request check (RS-2): a verdict with ``stage: "request"`` and its evaluation.
+
+        ``wire_word`` is the verdict word to record (``allowed``, ``flagged`` or ``blocked``). The ``blocked``
+        a request check records in ``observe`` mode was not applied, and ``evaluation.mode`` says so. The
+        evaluation carries scores, labels, hashes and document ids, never request text. Never raises.
+        """
+        try:
+            decided_at = now_ts_device()
+            payload = ledger_payload(verdict, agent_id=agent_id, run_id=run_id, decided_at=decided_at)
+            payload.update(verdict=wire_word, stage="request", evaluation=evaluation, trace_id=trace_id)
+            entry = self._seal(verdict, payload)
+            if self._outbox is not None and agent_id:
+                self._outbox.add(agent_id, {**wire_verdict(verdict, decided_at=decided_at),
+                                            "verdict": wire_word, "stage": "request", "evaluation": evaluation})
+            return entry
+        except Exception:  # noqa: BLE001 - policy: recording never breaks a request
+            log.exception("coriqo: failed to record a request check")
             return None
 
     def record_tool_use(
@@ -660,6 +687,13 @@ class VerdictRecorder:
         except Exception:  # noqa: BLE001 - recording never undoes the stop
             log.exception("coriqo: failed to record a worker's suspend acknowledgement")
             return None
+
+    def _seal(self, verdict: Verdict, payload: dict[str, Any]) -> LedgerEntry | None:
+        """Write ``payload`` to the ledger and note the entry for a checkpoint. Shared by every kind of verdict."""
+        entry = self._append(verdict, payload)
+        if entry is not None and self._checkpointer is not None:
+            self._checkpointer.note(entry.seq)
+        return entry
 
     def _append(self, verdict: Verdict, payload: dict[str, Any]) -> LedgerEntry | None:
         """Seal the ``AgentEvent`` for one verdict.

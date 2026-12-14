@@ -273,6 +273,38 @@ Do not read proxy coverage as total coverage. It covers the tools the model
 chooses, which for a model-driven agent is most of them, and it covers them
 without touching the agent's source. The rest is `@governed_tool`.
 
+## Checking requests before they leave the host
+
+The proxy can also score the **request** a client sends to the model. Coriqo's Settings → Request risk
+checks hands each agent the policy in its mandate snapshot (`request_risk_policy`). With proxy enforcement on
+and a policy that is not Off, each `POST /v1/messages` (and, with the Shield guard on, each OpenAI
+`chat/completions`) is scored before it is forwarded.
+
+This release runs **observe only**. The request is always forwarded, unchanged. A policy saved as *Enforce*
+is run as observe, and the record says `mode: observe`. Nothing is refused until a later release.
+
+What a check records, as a verdict with `stage: "request"` in the same batch as the tool verdicts:
+
+- the score (0 to 1), the rule labels that fired, the evaluator and its version, and the hash of the policy
+  it ran under;
+- lineage: document ids, and a SHA-256 and character count for each `<context>…</context>` block. A document
+  id is read from `[doc_id: …]`, `[chunk_id: …]` and `[source: …]`, from patterns the tenant adds, or from an
+  `x-coriqo-lineage` header holding a JSON list of ids, which replaces pattern matching;
+- never the request text: not the prompt, not a retrieved block, not a matched string.
+
+The built-in rules cover prompt-injection phrases, personal and credential data (national id, card number
+that passes the Luhn check, email address, API keys) and payment instructions, which score higher when the
+request also cites documents. Only the system prompt and the current turn are read, each cut at 64 KB.
+A pattern a tenant adds must be bounded (no `+`, `*` or `{n,}`, no repeat inside a repeat, no backreference
+or lookaround); one that is not is refused with a warning and never run.
+
+A request that could not be scored is recorded as `timeout`, `error` or `skipped` with a reason, never as
+clean. Choosing `openguardrails` or `none` in Settings records `skipped` in this release, because the only
+evaluator is the built-in one. Every response to a checked request carries `x-coriqo-trace-id`.
+
+The release reports `request_check: true` in the `runtime` block of the batches it ships, so Coriqo can show
+how many hosts check requests. A host that does not send it is counted as "older release".
+
 ## Enforcing in front of an MCP server
 
 `coriqo-mcp` is a third seam, for tools an agent reaches through MCP. It starts

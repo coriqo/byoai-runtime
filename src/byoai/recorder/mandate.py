@@ -538,6 +538,9 @@ UNDERSTOOD_SNAPSHOT_KEYS = frozenset({
 #: itself and the envelope Coriqo adds around the mandate (informational).
 KNOWN_SNAPSHOT_KEYS = UNDERSTOOD_SNAPSHOT_KEYS | frozenset({
     "required_fields",
+    # RS-2: the request risk check policy. Read by recorder/request_check.py from `raw`; it is never
+    # listed in `required_fields`, so a runtime that cannot read it still enforces the mandate.
+    "request_risk_policy",
     "agent_id", "agent_name", "mandate", "scope_source", "capability_digest",
 })
 #: Fallback for a snapshot that carries a pinning key without listing it.
