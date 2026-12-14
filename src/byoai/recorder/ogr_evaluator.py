@@ -142,9 +142,16 @@ def _mask(value: Any, depth: int = 0) -> Any:
         raise _TooDeep
     if isinstance(value, str):
         return _mask_text(value)
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e19:
+        # 4111111111111111.0 is the same card number as a float (NaN and infinity are not integral).
+        value, was_float = int(value), True
+    else:
+        was_float = False
     if isinstance(value, int) and not isinstance(value, bool):
         # A card number sent as a JSON number (a tool input, say) has no string to scan.
         digits = str(abs(value))
+        if was_float:
+            return "[REDACTED:credit_card]" if 13 <= len(digits) <= 19 and _luhn_valid(digits) else float(value)
         return "[REDACTED:credit_card]" if 13 <= len(digits) <= 19 and _luhn_valid(digits) else value
     if isinstance(value, list):
         return [_mask(v, depth + 1) for v in value]

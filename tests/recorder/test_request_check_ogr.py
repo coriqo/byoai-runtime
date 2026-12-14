@@ -271,3 +271,13 @@ def test_a_card_number_sent_as_a_json_number_is_masked_too():
     assert sent == {"card": "[REDACTED:credit_card]", "qty": 3, "id": 1234567890123456, "ok": True}
     client.evaluate(request(body, send_full=True))
     assert json.loads(seen[1].content)["payload"]["tool_use"]["input"]["card"] == 4111111111111111
+
+
+def test_a_card_number_sent_as_a_float_is_masked_too():
+    body = {"messages": [], "tool_use": {"input": {"card": 4111111111111111.0, "price": 12.5, "big": 1e300,
+                                                   "n": float("nan"), "other": 1234567890123456.0}}}
+    client, seen = client_for(ok(verdict()))
+    client.evaluate(request(body))
+    sent = json.loads(seen[0].content)["payload"]["tool_use"]["input"]
+    assert sent["card"] == "[REDACTED:credit_card]"
+    assert sent["price"] == 12.5 and sent["big"] == 1e300 and sent["other"] == 1234567890123456.0
