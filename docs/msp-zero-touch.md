@@ -36,7 +36,7 @@ Copy button and the ServerUrl to use; the push in Step 2 is the same. Defaults:
 | `byoai-shield enrol` accepts a reusable client key in the same place as a single-use token (`EnrolToken`, `--token`, `--token-file`), with random start delay and retry of a busy server | Built (this repo). Nothing in the command is specific to the key |
 | One reusable enrolment key per client, with a device limit, an end date, a second person's approval, revoke and an audit record per enrolment | Built in Coriqo, merged, ships with Coriqo's next release. Not in this repo |
 | The same key for a direct customer's own workspace (no MSP) | Built in Coriqo, merged (coriqo#2869), same release |
-| Expiry warnings (14 and 3 days), a notice when a computer is refused by an expired key, and **Replace key** with a 7-day overlap | Built in Coriqo, open PR coriqo#2876 |
+| Expiry warnings (14 and 3 days), a notice when a computer is refused by an expired key, and **Replace key** with a 7-day overlap | Built in Coriqo, merged (coriqo#2876), same release |
 | One server address for all devices, shown on the client's Enrol tab | Built in Coriqo, same release |
 | Extension reads `shield_port` and `managed_by` from managed storage (`managed_schema.json`); the port is then not changeable by the person | Built (this repo), ships in the next extension release |
 | Extension force-install by Chrome policy | Works with any extension id. The Chrome Web Store listing is not published, so there is no store id to put in the policy (see "Where the extension comes from") |
