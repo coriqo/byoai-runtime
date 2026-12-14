@@ -277,11 +277,44 @@ without touching the agent's source. The rest is `@governed_tool`.
 
 The proxy can also score the **request** a client sends to the model. Coriqo's Settings → Request risk
 checks hands each agent the policy in its mandate snapshot (`request_risk_policy`). With proxy enforcement on
-and a policy that is not Off, each `POST /v1/messages` (and, with the Shield guard on, each OpenAI
-`chat/completions`) is scored before it is forwarded.
+and a policy that is not Off, each `POST /v1/messages` and each OpenAI `chat/completions` or `responses` is
+scored before it is forwarded. In **observe** mode the OpenAI routes are scored when the Shield guard is on; in
+**enforce** mode they are scored whether or not it is.
 
-This release runs **observe only**. The request is always forwarded, unchanged. A policy saved as *Enforce*
-is run as observe, and the record says `mode: observe`. Nothing is refused until a later release.
+In **observe** mode the request is always forwarded, unchanged, and the record says what *enforce* would
+have done. In **enforce** mode:
+
+- a score at or above the block threshold refuses the request, or only flags it when the policy says
+  *Flag it for review* (`action_above_block: review`);
+- a request that could not be scored follows the agent's posture: refused under `fail_closed`, flagged and
+  forwarded under `fail_open`;
+- a score between the review and block thresholds is flagged and forwarded; anything lower goes on.
+
+A refused request is not forwarded. The caller gets the provider's own error shape (Anthropic
+`permission_error`, or an OpenAI `request_blocked` error), HTTP 403, with one fixed sentence and the trace id.
+It carries no score, no category and no rule name: a refusal that explained itself would be a hint sheet for
+getting around the control. The verdict records `mode: enforce` and `block_class_source: settings`.
+
+In **enforce** mode these gaps are closed (the list is not a promise that no route can reach a model; a model-calling
+route that is not named here, such as image or audio generation, is not scored):
+
+- **No agent.** A request with no agent header, an unregistered agent, or arriving while proxy enforcement is
+  off, when a registered agent is in enforce, is recorded as not evaluated and follows the strictest posture
+  among the enforcing agents. With no agent in enforce, nothing changes.
+- **Other routes.** `POST /v1/complete`, `/v1/completions`, `/v1/batches` and `/v1/messages/batches` carry
+  requests the check cannot read. They are recorded as not evaluated and follow the posture. A POST that calls
+  no model (files, `count_tokens`) passes. Case and trailing-slash variants of `/v1/messages` are scored.
+- **Every new turn.** The check reads all user and tool messages after the last assistant message, not only the
+  last one. Text is capped per part and in total; when the cap is reached the newest turn has been read first.
+- **Oversized requests.** With the built-in rules, a request with a text part over 64 KB, or more than 256 KB in
+  all, is recorded as not evaluated (part of it was not checked) and follows the posture, not scored as clean.
+- **Odd paths.** A POST whose path has an empty or dot segment (`//`, `/./`, `/../`, or their percent-encoded
+  forms) is refused with a 400 in enforce, so a path cannot be routed one way here and another upstream.
+- **Compressed bodies.** A request body with a content encoding (for example gzip) on the unguarded OpenAI
+  route is recorded as unreadable and follows the posture.
+- **The mode** is on the verdict: `evaluation.mode` on the batch, and `enforcement` on the local ledger entry.
+
+Scoring responses (the model's answer) and the `hold` review action are not in this release.
 
 What a check records, as a verdict with `stage: "request"` in the same batch as the tool verdicts:
 
@@ -294,18 +327,50 @@ What a check records, as a verdict with `stage: "request"` in the same batch as 
 
 The built-in rules cover prompt-injection phrases, personal and credential data (national id, card number
 that passes the Luhn check, email address, API keys) and payment instructions, which score higher when the
-request also cites documents. Only the system prompt and the current turn are read, each cut at 64 KB.
+request also cites documents. Only the system prompt and the new turn (the messages after the last assistant message) are read, each part cut at 64 KB.
 A pattern a tenant adds must be bounded: one repeat at most, written `{1,64}` rather than `+`, `*` or `{n,}`,
 with no alternation inside it, no backreference and no lookaround. One that is not is refused with a warning
 and never run. A captured id is sent only if it looks like an id (letters, digits and `._:/#~+=-`, up to 128
 characters); anything else, such as prose or a name, is sent as `unparsed:` and 12 characters of its hash.
 
 A request that could not be scored is recorded as `timeout`, `error` or `skipped` with a reason, never as
-clean. Choosing `openguardrails` or `none` in Settings records `skipped` in this release, because the only
-evaluator is the built-in one. Every response to a checked request carries `x-coriqo-trace-id`.
+clean. That includes a check that itself fails and, on the OpenAI routes, a body that is not JSON: under
+`enforce` they follow the posture like any other unscored request, so an error inside the check is not a way
+past it. Choosing `none` in Settings records `skipped`. Every response to a checked request carries `x-coriqo-trace-id`.
 
-The release reports `request_check: true` in the `runtime` block of the batches it ships, so Coriqo can show
-how many hosts check requests. A host that does not send it is counted as "older release".
+The release reports `request_check: true` and `request_enforce: true` in the `runtime` block of the batches
+it ships, so Coriqo can show how many hosts check requests and how many can refuse one. A host that sends
+only `request_check` records requests but never refuses them, and Settings says so when the mode is Enforce.
+
+### The OpenGuardrails evaluator
+
+With `evaluator: openguardrails`, each request is sent to the OpenGuardrails runtime at the address in
+Settings (`POST <address>/v1/evaluate`, `https` only, no redirects followed). Coriqo never holds the key:
+Settings holds a secret *name*, and the host holds the secret in the environment variable
+`CORIQO_SECRET_<NAME>`, the name in upper case with every character outside A-Z and 0-9 replaced by `_`.
+For the name `ogr/prod-key` that is `CORIQO_SECRET_OGR_PROD_KEY`. A second variable, the same name with
+`_ENDPOINT` added, lists the address or addresses (`https://host[:port]`, comma separated) the key may be sent
+to. Settings is edited in Coriqo, so it cannot decide where this host's key goes: with no listed address, or an
+address that is not listed, nothing is sent and the check is recorded as `error`. A missing secret is recorded
+the same way ("the OpenGuardrails secret is not set on this host").
+
+- **What is sent.** The provider request body and a closed set of identity fields (the agent id, the trace id
+  as `step_id`, the protocol). With `send_body_to_evaluator: redacted` (the default) every text value is
+  masked first: email addresses, national ids, card numbers (with or without spaces or dashes, and as JSON numbers, including ones written with a decimal point), API keys and
+  AWS keys become `[REDACTED:<kind>]`. Names and other free-form personal data have no fixed shape and are
+  **not** masked; choose `full` only if the evaluator is yours to trust, and keep `redacted` knowing that limit.
+- **The score.** OpenGuardrails returns `allow` or `block` and a list of findings with a score each, not one
+  score. The risk score is the highest finding score that is not a false positive or whitelisted, and a
+  `block` decision counts as at least the block threshold. The finding categories are recorded as the labels.
+- **Not judged is not clean.** A verdict that lists unjudged parts, unless a finding already reaches the block
+  threshold, is recorded as not evaluated and follows the agent's posture. So do a timeout, a `429`, a `5xx`,
+  a network error, an unreadable answer, and a `400`, `401`, `402` or `413` (these four say "see Settings").
+- **Limits on the host.** One shared connection pool, at most 16 checks in flight (the rest are not
+  evaluated, not queued), a pause of 30 seconds after 5 failures in a row, nothing retried, a request
+  larger than 4 MB is not sent, an answer is read in chunks and dropped past 1 MB, and a request nested too
+  deeply to mask is not evaluated rather than sent with part of it hidden.
+- **Not done yet.** Redactions the evaluator proposes are not applied, the model's response is not scored,
+  and the evaluator's `event_id` is not yet recorded on the verdict.
 
 ## Enforcing in front of an MCP server
 

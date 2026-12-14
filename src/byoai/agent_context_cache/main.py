@@ -12,21 +12,36 @@ from typing import Any
 import httpx
 import redis.asyncio as redis
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from ..recorder.integration import get_recorder
 from ..recorder.ledger import LedgerWriteError
 from ..recorder.proxy_gate import (
+    AGENT_ID_HEADER,
     SseEnforcer,
     enforce_response_body,
     proxy_enforcement_enabled,
+    registered_gates,
     resolve_enforcer,
     start_proxy_enforcement,
     stop_proxy_enforcement,
 )
-from ..recorder.request_check import TRACE_HEADER, RequestCheck, request_checker
+from ..recorder.request_check import (
+    TRACE_HEADER,
+    RequestCheck,
+    denial_response,
+    openai_request_shape,
+    request_checker,
+    unreadable_shape,
+)
 from ..recorder.schema import new_span_id, new_trace_id
 from ..session_hash import RedisHashStore
 from ..shield_guard import gateway as shield_gw
@@ -498,33 +513,75 @@ async def _shield_gate(request: Request, body_bytes: bytes, shape: str, provider
     return _Gate(outcome.parse, outcome.forward, outcome.drop_encoding, active=True)
 
 
-async def _check_request(request: Request, body: Any, run_id: str) -> RequestCheck | None:
-    """RS-2: score the request against the agent's request risk policy and record it. Observe only: the
-    request is always forwarded. ``None`` when enforcement is off, no gate is registered or no policy applies."""
-    if not proxy_enforcement_enabled():
-        return None
-    gate = resolve_enforcer(request.headers, run_id=run_id).gate
+async def _check_request(request: Request, body: Any, run_id: str, *, provider_body: Any = None,
+                         protocol: str = "anthropic.messages", unscored: str | None = None) -> RequestCheck | None:
+    """RS-2: score the request against the agent's request risk policy and record it. In observe the request is
+    always forwarded. ``None`` when no policy applies.
+
+    A request that resolves to no agent (no agent header, an unregistered one, or proxy enforcement off) is not
+    waved through when a registered agent is in enforce mode: it is recorded as not evaluated and follows that
+    agent's posture. With no registered agent in enforce, nothing changes. ``unscored`` names why a route cannot be
+    scored at all: the request is then recorded as not evaluated and follows the posture."""
+    gate = resolve_enforcer(request.headers, run_id=run_id).gate if proxy_enforcement_enabled() else None
     if gate is None:
-        return None
+        if not proxy_enforcement_enabled():
+            why = "proxy enforcement is switched off on this proxy, so no agent's request policy was applied"
+        elif request.headers.get(AGENT_ID_HEADER, "").strip():
+            why = "the request named an agent that is not registered on this proxy, so no request policy was applied"
+        else:
+            why = "the request named no agent and the proxy cannot tell which agent's policy applies"
+        return await run_in_threadpool(
+            request_checker().check_unresolved, registered_gates(), body, run_id=run_id, reason=why)
     # Off the event loop: the scan and the ledger write are blocking work, and no other request waits on them.
     return await run_in_threadpool(
-        request_checker().check, body, request.headers, gate=gate, run_id=run_id)
+        request_checker().check, body, request.headers, gate=gate, run_id=run_id,
+        provider_body=provider_body, protocol=protocol, unscored=unscored)
+
+
+def _enforcing(request: Request) -> bool:
+    """Whether a request check in ``enforce`` mode applies to this request: its agent enforces, or it names no
+    resolvable agent and a registered one does. With the mode off or observe this is False and the routes
+    behave as they always did."""
+    gate = resolve_enforcer(request.headers, run_id="").gate if proxy_enforcement_enabled() else None
+    checker = request_checker()
+    for g in [gate] if gate is not None else registered_gates():
+        policy = checker.policy_for(g)
+        if policy is not None and policy.mode == "enforce":
+            return True
+    return False
+
+
+#: Model-calling POST routes the request check cannot score. Under enforce they follow the agent's posture.
+_UNSCORABLE_ROUTES = {"complete": "anthropic", "messages/batches": "anthropic", "batches": "anthropic",
+                      "completions": "openai"}
+_UNSCORABLE_WHY = "this route carries a request the check cannot read, so it was not scored"
 
 
 async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> RequestCheck | None:
-    """RS-2 for OpenAI chat completions: the same check, on the same agent policy. Other OpenAI paths pass.
+    """RS-2 for OpenAI chat completions and responses: the same check, on the same agent policy. Other
+    OpenAI paths pass.
 
-    Only the Shield-guarded route forwards OpenAI traffic to OpenAI. With the guard off, `/v1/*` goes to the
-    Anthropic catch-all, which is not an OpenAI path, so there is nothing to check there."""
-    if path.rstrip("/") != "chat/completions" or not body_bytes:
+    With the Shield guard on, the guarded route calls this. With the guard off it is called only when an agent
+    is in enforce (R2); otherwise `/v1/*` goes to the catch-all and nothing is checked."""
+    if not body_bytes:
         return None
     try:
         body = json.loads(body_bytes)
     except (ValueError, RecursionError):
-        return None
-    if not isinstance(body, dict):
-        return None
-    return await _check_request(request, body, request.headers.get("x-byoai-session-id") or "openai-chat")
+        body = None
+    # A body that is not JSON, or not an object, cannot be scored. It is not skipped: it is recorded as not
+    # evaluated and follows the agent's posture, so a malformed body is not a way past the check.
+    shaped = openai_request_shape(path, body) or unreadable_shape()
+    return await _check_request(
+        request, shaped, request.headers.get("x-byoai-session-id") or "openai-chat", provider_body=body,
+        protocol="openai.responses" if path.strip("/").lower() == "responses" else "openai.chat")
+
+
+def _refused(check: RequestCheck, shape: str) -> Response:
+    """The provider-shaped refusal for a request the policy blocks in enforce mode. Nothing is forwarded."""
+    status, body = denial_response(shape, check.trace_id)
+    return Response(content=json.dumps(body), status_code=status, media_type=JSON_MEDIA_TYPE,
+                    headers={TRACE_HEADER: check.trace_id})
 
 
 def _traced(headers: dict, check: RequestCheck | None) -> dict:
@@ -864,6 +921,8 @@ async def proxy_claude_messages(request: Request):
 
     # RS-2: the request is checked as the client sent it, before any remap or optimisation changes it.
     request_check = await _check_request(request, raw_body, derive_session_id(request, raw_body))
+    if request_check is not None and request_check.refuse:
+        return _refused(request_check, "anthropic")
 
     if requested_model in OPENAI_COMPAT_MODELS:
         return await proxy_openai_compat_request(request, raw_body, request_check)
@@ -1398,7 +1457,13 @@ async def proxy_openai_guarded(request: Request):
     is streamed back as it arrives."""
     path = request.url.path.strip("/").lower()[len("v1/"):]
     if shield_gw.mode() == "off":
-        return await proxy_catch_all(request, path)
+        if not _enforcing(request):
+            return await proxy_catch_all(request, path)
+        # Request checks in enforce do not depend on the Shield guard: score, then pass through as before.
+        request_check = await _check_openai_chat(request, await request.body(), path)
+        if request_check is not None and request_check.refuse:
+            return _refused(request_check, "openai")
+        return await _passthrough(request, path, request_check)
     gate = await _shield_gate(request, await request.body(), "openai", "openai")
     if gate.response is not None:
         return gate.response
@@ -1407,6 +1472,8 @@ async def proxy_openai_guarded(request: Request):
     if gate.drop_encoding:
         headers["content-type"] = "application/json"
     request_check = await _check_openai_chat(request, gate.parse, path)
+    if request_check is not None and request_check.refuse:
+        return _refused(request_check, "openai")
     url = f"{shield_gw.openai_upstream()}/v1/{path}"
     if request.url.query:
         url = f"{url}?{request.url.query}"
@@ -1447,14 +1514,34 @@ async def proxy_catch_all(request: Request, path: str):
     /v1/messages/count_tokens, /v1/stats, /v1/config, /v1/toggle).
     """
     norm = path.strip("/").lower()
-    if shield_gw.mode() != "off" and request.method == "POST":
-        # Trailing-slash and case variants of the guarded routes take the same road.
-        if norm in shield_gw.OPENAI_PATHS:
-            return await proxy_openai_guarded(request)
-        if norm == "messages":
-            return await proxy_claude_messages(request)
-        if norm == "messages/count_tokens":
-            return await proxy_count_tokens(request)
+    request_check = None
+    if request.method == "POST":
+        # A path with an empty or dot segment ("messages//batches", "messages/../batches") could be routed one
+        # way here and normalised to another route upstream. Under enforce such a path is refused, not guessed at.
+        if _enforcing(request) and any(seg in ("", ".", "..") for seg in norm.split("/")):
+            return JSONResponse(status_code=400, content={"error": {
+                "type": "invalid_request_error", "message": "This request path is not accepted."}})
+        # Trailing-slash and case variants of the guarded routes take the same road. They are guarded when the
+        # Shield guard is on, and also whenever a request check in enforce applies.
+        enforcing = _enforcing(request)
+        if shield_gw.mode() != "off" or enforcing:
+            if norm in shield_gw.OPENAI_PATHS:
+                return await proxy_openai_guarded(request)
+            if norm == "messages":
+                return await proxy_claude_messages(request)
+            if norm == "messages/count_tokens":
+                return await proxy_count_tokens(request)
+        if enforcing and norm in _UNSCORABLE_ROUTES:
+            request_check = await _check_request(
+                request, {}, request.headers.get("x-byoai-session-id") or "unscored-route", unscored=_UNSCORABLE_WHY)
+            if request_check is not None and request_check.refuse:
+                return _refused(request_check, _UNSCORABLE_ROUTES[norm])
+    return await _passthrough(request, path, request_check)
+
+
+async def _passthrough(request: Request, path: str, request_check: RequestCheck | None = None) -> Response:
+    """Send a ``/v1/*`` request to Anthropic as it came (after the Shield guard), with the trace id of its
+    request check when it had one."""
     gate = await _shield_gate(request, await request.body(), "anthropic", "anthropic")
     if gate.response is not None:
         return gate.response
@@ -1477,7 +1564,7 @@ async def proxy_catch_all(request: Request, path: str):
     return Response(
         content=res.content,
         status_code=res.status_code,
-        headers=clean_response_headers(dict(res.headers)),
+        headers=_traced(clean_response_headers(dict(res.headers)), request_check),
     )
 
 
