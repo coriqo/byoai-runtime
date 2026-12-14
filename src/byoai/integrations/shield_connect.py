@@ -238,10 +238,17 @@ class Connector:
             grant_body.update(device_nonce=nonce, device_proof=sig)
         status, body = self.http("POST", f"{base}/v1/enroll/self", auth, grant_body)
         detail = body.get("detail") if isinstance(body, dict) and isinstance(body.get("detail"), dict) else body
-        if status in (402, 409):
+        if status == 402:
             limit = detail.get("limit") if isinstance(detail, dict) else None
             raise ConnectError("Your plan's device limit is reached" + (f" ({limit})" if isinstance(limit, int) else "")
                                + ". Nothing was connected.")
+        if status == 409:
+            # A conflict, not a limit: usually this computer is already linked in that workspace.
+            # Coriqo's own sentence says which and what to do; show it as written.
+            said = detail if isinstance(detail, str) else (detail.get("detail") if isinstance(detail, dict) else None)
+            raise ConnectError((said.strip()[:300] if isinstance(said, str) and said.strip()
+                                else "This computer is already linked in that workspace.")
+                               + " Nothing was changed.")
         if status in (401, 403):
             raise ConnectError("Your sign-in expired. Start again from Shield.")
         grant = body.get("token") if status in (200, 201) and isinstance(body, dict) else None
@@ -258,17 +265,95 @@ class Connector:
 
 # --- pages -------------------------------------------------------------------------------------
 
-def page(title: str, body_html: str) -> bytes:
-    return f"""<!doctype html><html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title>
-<style>:root{{color-scheme:light dark}}body{{font:15px/1.5 -apple-system,system-ui,sans-serif;max-width:560px;
-margin:56px auto;padding:0 16px;color:#1d1d1f;background:#f9f8f4}}h1{{font:500 26px Georgia,serif}}
-a.ws{{display:block;padding:12px 14px;margin:8px 0;border:1px solid #d9d6cc;border-radius:10px;
-color:inherit;text-decoration:none;background:#fff}}a.ws:hover{{border-color:#1f4fd1}}
-.btn{{font:600 15px -apple-system,system-ui,sans-serif;padding:12px 20px;min-height:44px;border:0;
-border-radius:10px;background:#0b1730;color:#fff;cursor:pointer}}
-@media (prefers-color-scheme:dark){{body{{background:#111214;color:#ececec}}a.ws{{background:#1b1c1f;
-border-color:#34363b}}}}</style></head><body><h1>{html.escape(title)}</h1>{body_html}</body></html>""".encode()
+_TOKENS_CSS: str | None = None
+
+
+def _tokens_css() -> str:
+    """Shield's design tokens (the extension's generated copy of web/src/styles/tokens.css),
+    inlined so these pages match the extension and the Shield window."""
+    global _TOKENS_CSS
+    if _TOKENS_CSS is None:
+        from pathlib import Path
+        try:
+            _TOKENS_CSS = (Path(__file__).resolve().parent.parent / "browser_extension"
+                           / "shield-tokens.css").read_text(encoding="utf-8")
+        except OSError:
+            _TOKENS_CSS = ""
+    return _TOKENS_CSS
+
+
+# Layout only: every colour, size and radius names a token from shield-tokens.css.
+_PAGE_CSS = """
+*{box-sizing:border-box}
+body{margin:0;padding:var(--space-xxl) var(--space-xl);background:var(--paper);color:var(--ink);
+ font:var(--text-base)/1.6 var(--font-ui);-webkit-font-smoothing:antialiased}
+main{max-width:520px;margin:0 auto}
+.brand{display:flex;align-items:center;gap:var(--space-sm);margin:0 0 var(--space-xl);
+ font-weight:var(--weight-semibold);font-size:var(--text-md);letter-spacing:-.02em}
+.brand svg{flex:none;width:var(--icon-nav);height:var(--icon-nav);color:var(--seal)}
+.card{background:var(--field);border:1px solid var(--line);border-radius:var(--radius);
+ box-shadow:var(--shadow-sm);padding:var(--space-xl)}
+.card.ok{border-color:var(--validated)}
+.card.err{border-color:var(--off-scope)}
+.status{display:flex;align-items:center;gap:var(--space-sm);margin:0 0 var(--space-sm)}
+.status svg{flex:none;width:var(--icon-nav);height:var(--icon-nav)}
+.ok .status svg{color:var(--validated)}
+.err .status svg{color:var(--off-scope)}
+h1{font-family:var(--font-display);font-weight:500;font-size:var(--text-title);letter-spacing:-.015em;
+ line-height:1.25;margin:0}
+p{margin:0;color:var(--ink-soft)}
+p+p,.card>p:first-of-type{margin-top:var(--space-sm)}
+p b{color:var(--ink);font-weight:var(--weight-semibold)}
+.actions{display:flex;flex-wrap:wrap;gap:var(--space-sm);margin-top:var(--space-xl)}
+.btn,a.btn{display:inline-flex;align-items:center;justify-content:center;font:inherit;
+ font-weight:var(--weight-semibold);min-height:var(--target-min);padding:var(--space-sm) var(--space-xl);
+ border-radius:var(--radius-sm);cursor:pointer;text-decoration:none;
+ background:var(--action);color:var(--on-action);border:1px solid var(--action)}
+.btn:hover{background:var(--action-hover);border-color:var(--action-hover)}
+.btn.secondary{background:var(--field);color:var(--ink);border-color:var(--control)}
+.btn.secondary:hover{background:var(--field);border-color:var(--azure)}
+:focus-visible{outline:3px solid var(--azure);outline-offset:2px}
+a.ws{display:block;padding:var(--space-md) var(--space-lg);margin:var(--space-sm) 0 0;border:1px solid var(--line);
+ border-radius:var(--radius-sm);color:var(--ink);text-decoration:none;font-weight:var(--weight-semibold)}
+a.ws:hover{border-color:var(--azure);background:var(--paper-2)}
+.addr{display:flex;justify-content:space-between;gap:var(--space-md);margin-top:var(--space-lg);
+ padding:var(--space-sm) var(--space-md);background:var(--paper-2);border:1px solid var(--line);
+ border-radius:var(--radius-sm);font-size:var(--text-sm)}
+.addr span{color:var(--ink-soft)}
+.addr code{font:var(--text-sm) var(--font-mono);color:var(--ink)}
+details{margin-top:var(--space-md);font-size:var(--text-sm)}
+summary{cursor:pointer;color:var(--azure-soft)}
+input{width:100%;min-height:var(--target-min);margin-top:var(--space-sm);padding:var(--space-sm) var(--space-md);
+ font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--control);border-radius:var(--radius-sm)}
+#msg{margin-top:var(--space-md);font-size:var(--text-sm)}
+#msg:empty{display:none}
+.fine{margin-top:var(--space-lg);font-size:var(--text-sm);color:var(--ink-soft);text-align:center}
+"""
+
+_SEAL = ('<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" '
+         'stroke="currentColor" stroke-width="3.6"/><circle cx="16" cy="16" r="4.6" fill="currentColor"/></svg>')
+_TONE_ICON = {
+    "ok": ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" '
+           'stroke="currentColor" stroke-width="2"/><path d="M7.5 12.5l3 3 6-6.5" fill="none" '
+           'stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'),
+    "err": ('<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10" fill="none" '
+            'stroke="currentColor" stroke-width="2"/><path d="M12 7v6M12 16.5v.5" fill="none" '
+            'stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'),
+}
+
+
+def page(title: str, body_html: str, tone: str | None = None, footer: str | None = None) -> bytes:
+    """One Shield page: brand, a card with the title and body, an optional footer line.
+    ``tone`` is "ok" (done) or "err" (not done); it colours the card and adds an icon."""
+    icon = _TONE_ICON.get(tone or "", "")
+    cls = f"card {tone}" if tone in _TONE_ICON else "card"
+    foot = f'<p class="fine">{footer}</p>' if footer else ""
+    return (f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)} · Coriqo Shield</title>
+<style>{_tokens_css()}{_PAGE_CSS}</style></head><body><main>
+<div class="brand">{_SEAL}Coriqo Shield</div>
+<div class="{cls}"><div class="status">{icon}<h1>{html.escape(title)}</h1></div>{body_html}</div>{foot}
+</main></body></html>""").encode()
 
 
 def workspace_label(slug: str) -> str:
