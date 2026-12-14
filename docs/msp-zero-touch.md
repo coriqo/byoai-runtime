@@ -40,7 +40,7 @@ Copy button and the ServerUrl to use; the push in Step 2 is the same. Defaults:
 | One server address for all devices, shown on the client's Enrol tab | Built in Coriqo, same release |
 | Extension reads `shield_port` and `managed_by` from managed storage (`managed_schema.json`); the port is then not changeable by the person | Built (this repo), ships in the next extension release |
 | Extension force-install by Chrome policy | Built. Use the Chrome Web Store id `jmfkiapbjoeaacihimbafjpogjajgmdn` (see "Where the extension comes from"); Shield pairs with it on sight through the browser helper |
-| Shield install on many computers | Built (this repo), unsigned: a standalone `.pkg` (macOS arm64, x64) and a silent `setup.exe` (Windows x64) that need no Python, start Shield and run `enrol` at each login, and register the browser helper. Code signing and notarization are missing (CONFIGURATION.md, "Deploying Shield with an MDM") |
+| Shield install on many computers | Built (this repo), unsigned: a standalone `.pkg` (macOS arm64, x64) and a silent `setup.exe` (Windows x64) that need no Python, start Shield and run `enrol` at each login, and register the browser helper. The signing pipeline is built; the certificates are not in yet (see "Signed installers") |
 | Creating many clients at once, and exporting their keys as a CSV | Not built. Each client is created in the console and its key is created one client at a time |
 | Licence metering of enrolled devices | Partly built in Coriqo: a billing sync sets the quantity for the clients an MSP owns. The full device meter in the billing spec is not built. Enrolment is never blocked by the licence |
 | Trusting Shield's capture proxy (CA certificate, proxy settings) by profile | Not built. The browser-extension route below needs neither |
@@ -371,8 +371,18 @@ Chrome force-install needs an `update_url`.
 - Chrome Web Store: use `https://clients2.google.com/service/update2/crx` with the store id `jmfkiapbjoeaacihimbafjpogjajgmdn`. The listing is published. Simplest for admins, and what `packaging/mdm/macos/coriqo-shield-browser-extension.mobileconfig` does.
 - Self-hosted: host a signed `.crx` plus an update XML over https and point `update_url` at it. Chrome on Windows and macOS only accepts this for managed (domain-joined or MDM-enrolled) machines. The manifest `key` pins id `jbbongpiablbbmfflcaafjbeejeododc` for the unpacked build; the matching private key must be held by whoever signs the `.crx`.
 
-## What a signed installer needs (not built here)
+## Signed installers
 
-- macOS `.pkg`: an Apple Developer ID Installer certificate, Developer ID Application certificate for the bundled Python and binaries, notarisation (an app-specific password or API key), and a Jamf/Intune-friendly payload (the venv, the `byoai-shield` launcher, the login item, a postinstall that runs `enrol`).
-- Windows `.msi`: an Authenticode code-signing certificate (EV preferred, for SmartScreen), a bundled Python runtime, WiX or equivalent, a per-user install path, and a custom action that runs `enrol`.
-- Both: a build pipeline that pins the Shield version, produces checksums, and publishes to a location the MDM can fetch from over https.
+The signing pipeline is built: `.github/workflows/shield-standalone.yml` signs
+and notarises the macOS `.pkg` (Developer ID Application and Installer,
+`notarytool`) and signs the Windows `.exe`, `setup.exe` and `.msi` with Azure
+Trusted Signing over OIDC. It runs in the `release-signing` GitHub
+environment, which needs a reviewer's approval and accepts only `main` and
+`v*` tags; only admins can push `v*` tags.
+
+What is missing is the accounts, not code: the Apple Developer ID
+certificates and notary key, the Azure Trusted Signing account and identity
+validation, and the secrets for `release-signing`. Until they are in, builds
+are unsigned (v0.1.0 is). Once they are, set `SHIELD_REQUIRE_SIGNING=1` so a
+tag build fails rather than publishing unsigned. Setup steps are in
+[signing.md](signing.md).
