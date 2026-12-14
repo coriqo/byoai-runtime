@@ -73,6 +73,7 @@ __all__ = [
     "RequestPolicy",
     "RequestChecker",
     "denial_response",
+    "openai_request_shape",
     "evaluate_builtin",
     "parse_policy",
 ]
@@ -377,6 +378,42 @@ def _decide(policy: RequestPolicy, status: str, score: float | None, *, posture:
     if score >= policy.review_threshold:
         return "flagged", REASON_FLAGGED, False
     return "allowed", REASON_OBSERVED, False
+
+
+def openai_request_shape(path: str, body: Any) -> dict[str, Any] | None:
+    """An OpenAI request in the shape :func:`request_texts` reads, or ``None`` for a path that is not scored.
+
+    ``chat/completions`` carries its system prompt as a ``system`` or ``developer`` message; ``responses``
+    carries ``instructions`` and an ``input`` that is a string or a list of items (messages, and
+    ``function_call_output`` items, which are tool results). Both are scored, so the guarded route has no
+    sibling path that skips the check."""
+    if not isinstance(body, dict):
+        return None
+    route = path.strip("/").lower()
+    if route == "chat/completions":
+        items = body.get("messages")
+        instructions = None
+    elif route == "responses":
+        items = body.get("input")
+        instructions = body.get("instructions")
+        if isinstance(items, str):
+            items = [{"role": "user", "content": items}]
+    else:
+        return None
+    system: list[str] = [instructions] if isinstance(instructions, str) else []
+    turns: list[dict[str, Any]] = []
+    for item in items if isinstance(items, list) else ():
+        if not isinstance(item, dict):
+            continue
+        role = item.get("role")
+        if item.get("type") == "function_call_output":
+            turns.append({"role": "tool", "content": item.get("output")})
+        elif role in ("system", "developer"):
+            as_turn = {"messages": [{"role": "user", "content": item.get("content")}]}
+            system.extend(text for _role, text in request_texts(as_turn))
+        elif role in ("user", "tool"):
+            turns.append({"role": role, "content": item.get("content")})
+    return {"system": system, "messages": turns}
 
 
 #: The only sentence a refused caller reads. No score, no category, no policy: see the module docstring.

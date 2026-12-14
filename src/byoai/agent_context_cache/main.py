@@ -26,7 +26,13 @@ from ..recorder.proxy_gate import (
     start_proxy_enforcement,
     stop_proxy_enforcement,
 )
-from ..recorder.request_check import TRACE_HEADER, RequestCheck, denial_response, request_checker
+from ..recorder.request_check import (
+    TRACE_HEADER,
+    RequestCheck,
+    denial_response,
+    openai_request_shape,
+    request_checker,
+)
 from ..recorder.schema import new_span_id, new_trace_id
 from ..session_hash import RedisHashStore
 from ..shield_guard import gateway as shield_gw
@@ -512,19 +518,21 @@ async def _check_request(request: Request, body: Any, run_id: str) -> RequestChe
 
 
 async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> RequestCheck | None:
-    """RS-2 for OpenAI chat completions: the same check, on the same agent policy. Other OpenAI paths pass.
+    """RS-2 for OpenAI chat completions and responses: the same check, on the same agent policy. Other
+    OpenAI paths pass.
 
     Only the Shield-guarded route forwards OpenAI traffic to OpenAI. With the guard off, `/v1/*` goes to the
     Anthropic catch-all, which is not an OpenAI path, so there is nothing to check there."""
-    if path.rstrip("/") != "chat/completions" or not body_bytes:
+    if not body_bytes:
         return None
     try:
         body = json.loads(body_bytes)
     except (ValueError, RecursionError):
+        return None  # not JSON: the provider rejects it, nothing reaches a model
+    shaped = openai_request_shape(path, body)
+    if shaped is None:
         return None
-    if not isinstance(body, dict):
-        return None
-    return await _check_request(request, body, request.headers.get("x-byoai-session-id") or "openai-chat")
+    return await _check_request(request, shaped, request.headers.get("x-byoai-session-id") or "openai-chat")
 
 
 def _refused(check: RequestCheck, shape: str) -> Response:
