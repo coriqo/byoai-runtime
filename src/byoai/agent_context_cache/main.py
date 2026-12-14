@@ -37,6 +37,8 @@ from ..recorder.proxy_gate import (
 from ..recorder.request_check import (
     TRACE_HEADER,
     RequestCheck,
+    anthropic_batch_shape,
+    anthropic_complete_shape,
     denial_response,
     openai_request_shape,
     request_checker,
@@ -552,8 +554,9 @@ def _enforcing(request: Request) -> bool:
 
 
 #: Model-calling POST routes the request check cannot score. Under enforce they follow the agent's posture.
-_UNSCORABLE_ROUTES = {"complete": "anthropic", "messages/batches": "anthropic", "batches": "anthropic",
-                      "completions": "openai"}
+_UNSCORABLE_ROUTES = {"batches": "anthropic", "completions": "openai"}
+#: Anthropic model-calling routes the check reads, with the function that shapes their body.
+_SCORED_ANTHROPIC_ROUTES = {"complete": anthropic_complete_shape, "messages/batches": anthropic_batch_shape}
 _UNSCORABLE_WHY = "this route carries a request the check cannot read, so it was not scored"
 
 
@@ -575,6 +578,17 @@ async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> 
     return await _check_request(
         request, shaped, request.headers.get("x-byoai-session-id") or "openai-chat", provider_body=body,
         protocol="openai.responses" if path.strip("/").lower() == "responses" else "openai.chat")
+
+
+async def _check_anthropic_route(request: Request, norm: str) -> RequestCheck | None:
+    """The request check for an Anthropic route outside ``/v1/messages`` (a batch, a legacy completion). A body
+    that is not JSON is recorded as not evaluated and follows the agent's posture, as on the OpenAI routes."""
+    try:
+        body = json.loads(await request.body())
+    except (ValueError, RecursionError):
+        body = None
+    return await _check_request(
+        request, _SCORED_ANTHROPIC_ROUTES[norm](body), request.headers.get("x-byoai-session-id") or "anthropic-route")
 
 
 def _refused(check: RequestCheck, shape: str) -> Response:
@@ -1531,7 +1545,11 @@ async def proxy_catch_all(request: Request, path: str):
                 return await proxy_claude_messages(request)
             if norm == "messages/count_tokens":
                 return await proxy_count_tokens(request)
-        if enforcing and norm in _UNSCORABLE_ROUTES:
+        if enforcing and norm in _SCORED_ANTHROPIC_ROUTES:
+            request_check = await _check_anthropic_route(request, norm)
+            if request_check is not None and request_check.refuse:
+                return _refused(request_check, "anthropic")
+        elif enforcing and norm in _UNSCORABLE_ROUTES:
             request_check = await _check_request(
                 request, {}, request.headers.get("x-byoai-session-id") or "unscored-route", unscored=_UNSCORABLE_WHY)
             if request_check is not None and request_check.refuse:

@@ -546,6 +546,61 @@ def openai_request_shape(path: str, body: Any) -> dict[str, Any] | None:
     return shaped
 
 
+#: A batch is read up to this many entries; one with more is recorded as not evaluated.
+MAX_BATCH_ENTRIES = 10_000
+
+
+def anthropic_batch_shape(body: Any) -> dict[str, Any]:
+    """An Anthropic message batch (``POST /v1/messages/batches``) in the shape :func:`request_texts` reads.
+
+    Every entry is a full message request under ``requests[].params``. The shape carries each entry's system
+    prompt and its new turn (the user and tool messages after its last assistant message), so one check reads
+    what every entry would send. A body the check cannot read (no ``requests`` list, an entry without
+    ``params`` or ``messages``, or more than :data:`MAX_BATCH_ENTRIES` entries) is marked unreadable and
+    follows the posture."""
+    entries = body.get("requests") if isinstance(body, dict) else None
+    if not isinstance(entries, list):
+        return unreadable_shape()
+    system: list[Any] = []
+    messages: list[Any] = []
+    model: Any = None
+    unreadable = len(entries) > MAX_BATCH_ENTRIES
+    for entry in entries[:MAX_BATCH_ENTRIES]:
+        params = entry.get("params") if isinstance(entry, dict) else None
+        history = params.get("messages") if isinstance(params, dict) else None
+        if not isinstance(history, list):
+            unreadable = True
+            continue
+        model = model or params.get("model")
+        entry_system = params.get("system")
+        if isinstance(entry_system, str):
+            system.append(entry_system)
+        elif isinstance(entry_system, list):
+            system.extend(entry_system)
+        new_turn: list[Any] = []
+        for message in reversed(history):
+            role = message.get("role") if isinstance(message, dict) else None
+            if role in ("user", "tool"):
+                new_turn.append(message)
+            elif role == "assistant" and new_turn:
+                break
+        messages.extend(reversed(new_turn))
+    shaped: dict[str, Any] = {"model": model, "system": system, "messages": messages}
+    if unreadable:
+        shaped[_UNREADABLE] = True
+    return shaped
+
+
+def anthropic_complete_shape(body: Any) -> dict[str, Any]:
+    """A legacy Anthropic text completion (``POST /v1/complete``): its ``prompt`` is one user turn. A body with
+    no string prompt is marked unreadable and follows the posture."""
+    prompt = body.get("prompt") if isinstance(body, dict) else None
+    model = body.get("model") if isinstance(body, dict) else None
+    if not isinstance(prompt, str):
+        return unreadable_shape(model)
+    return {"model": model, "system": [], "messages": [{"role": "user", "content": prompt}]}
+
+
 #: The only sentence a refused caller reads. No score, no category, no policy: see the module docstring.
 DENIAL_MESSAGE = "This request was blocked by your organization's AI policy."
 
