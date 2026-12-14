@@ -123,38 +123,50 @@ def _blocks(content: Any) -> Iterable[str]:
 
 
 def request_texts(body: Any) -> list[tuple[str, str]]:
-    """``[(role, text)]`` for the system prompt and the **current turn**: the last user or tool message.
+    """``[(role, text)]`` for the system prompt and **every new turn**: the user and tool messages after the
+    last assistant message.
 
-    Earlier turns were scored when they were sent, so a long chat is not re-read in full on every call.
-    Each part is cut at :data:`MAX_PART_CHARS` and the total at :data:`MAX_TOTAL_CHARS`. Never raises.
+    A turn can be several messages (a tool result per call the model made, or two user messages in a row), and
+    a payload in any of them reaches the model, so all of them are read. Earlier turns were scored when they
+    were sent, so a long chat is not re-read in full on every call. A final assistant message (a prefill) is
+    skipped: the turn is the user and tool messages before it.
+    Each part is cut at :data:`MAX_PART_CHARS` and the total at :data:`MAX_TOTAL_CHARS`; when the total runs out
+    the newest turn has been read first, and the system prompt is read last. Never raises.
     """
-    out: list[tuple[str, str]] = []
+    if not isinstance(body, dict):
+        return []
+    # Collect in priority order, newest turn first and the system prompt last, so padding earlier messages
+    # cannot use up the character budget before the final message is read. Then restore reading order.
+    picked: list[tuple[int, str, str]] = []  # (reading position, role, text)
     total = 0
 
-    def add(role: str, text: str) -> None:
+    def add(role: str, text: str, pos: int) -> None:
         nonlocal total
         if not text or total >= MAX_TOTAL_CHARS:
             return
         text = text[: min(MAX_PART_CHARS, MAX_TOTAL_CHARS - total)]
         total += len(text)
-        out.append((role, text))
+        picked.append((pos, role, text))
 
-    if not isinstance(body, dict):
-        return out
-    system = body.get("system")
-    for text in _blocks(system) if system is not None else ():
-        add("system", text)
     messages = body.get("messages")
     if isinstance(messages, list):
-        last_turn = None
+        new_turns: list[dict[str, Any]] = []
         for message in reversed(messages):
-            if isinstance(message, dict) and message.get("role") in ("user", "tool"):
-                last_turn = message
+            if not isinstance(message, dict):
+                continue
+            role = message.get("role")
+            if role in ("user", "tool"):
+                new_turns.append(message)
+            elif role == "assistant" and new_turns:
                 break
-        if last_turn is not None:
-            for text in _blocks(last_turn.get("content")):
-                add(str(last_turn.get("role")), text)
-    return out
+        for index, message in enumerate(new_turns):  # newest first
+            for sub, text in enumerate(_blocks(message.get("content"))):
+                add(str(message.get("role")), text, 1_000_000 - index * 1_000 + sub)
+    system = body.get("system")
+    for sub, text in enumerate(_blocks(system) if system is not None else ()):
+        add("system", text, sub)
+    picked.sort(key=lambda item: item[0])
+    return [(role, text) for _, role, text in picked]
 
 
 # -- patterns ------------------------------------------------------------------

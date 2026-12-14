@@ -277,8 +277,9 @@ without touching the agent's source. The rest is `@governed_tool`.
 
 The proxy can also score the **request** a client sends to the model. Coriqo's Settings → Request risk
 checks hands each agent the policy in its mandate snapshot (`request_risk_policy`). With proxy enforcement on
-and a policy that is not Off, each `POST /v1/messages` (and, with the Shield guard on, each OpenAI
-`chat/completions`) is scored before it is forwarded.
+and a policy that is not Off, each `POST /v1/messages` and each OpenAI `chat/completions` or `responses` is
+scored before it is forwarded. In **observe** mode the OpenAI routes are scored when the Shield guard is on; in
+**enforce** mode they are scored whether or not it is.
 
 In **observe** mode the request is always forwarded, unchanged, and the record says what *enforce* would
 have done. In **enforce** mode:
@@ -294,6 +295,21 @@ A refused request is not forwarded. The caller gets the provider's own error sha
 It carries no score, no category and no rule name: a refusal that explained itself would be a hint sheet for
 getting around the control. The verdict records `mode: enforce` and `block_class_source: settings`.
 
+In **enforce** mode these gaps are closed (the list is not a promise that no route can reach a model; a model-calling
+route that is not named here, such as image or audio generation, is not scored):
+
+- **No agent.** A request with no agent header, an unregistered agent, or arriving while proxy enforcement is
+  off, when a registered agent is in enforce, is recorded as not evaluated and follows the strictest posture
+  among the enforcing agents. With no agent in enforce, nothing changes.
+- **Other routes.** `POST /v1/complete`, `/v1/completions`, `/v1/batches` and `/v1/messages/batches` carry
+  requests the check cannot read. They are recorded as not evaluated and follow the posture. A POST that calls
+  no model (files, `count_tokens`) passes. Case and trailing-slash variants of `/v1/messages` are scored.
+- **Every new turn.** The check reads all user and tool messages after the last assistant message, not only the
+  last one. Text is capped per part and in total; when the cap is reached the newest turn has been read first.
+- **Compressed bodies.** A request body with a content encoding (for example gzip) on the unguarded OpenAI
+  route is recorded as unreadable and follows the posture.
+- **The mode** is on the verdict: `evaluation.mode` on the batch, and `enforcement` on the local ledger entry.
+
 Scoring responses (the model's answer) and the `hold` review action are not in this release.
 
 What a check records, as a verdict with `stage: "request"` in the same batch as the tool verdicts:
@@ -307,14 +323,16 @@ What a check records, as a verdict with `stage: "request"` in the same batch as 
 
 The built-in rules cover prompt-injection phrases, personal and credential data (national id, card number
 that passes the Luhn check, email address, API keys) and payment instructions, which score higher when the
-request also cites documents. Only the system prompt and the current turn are read, each cut at 64 KB.
+request also cites documents. Only the system prompt and the new turn (the messages after the last assistant message) are read, each part cut at 64 KB.
 A pattern a tenant adds must be bounded: one repeat at most, written `{1,64}` rather than `+`, `*` or `{n,}`,
 with no alternation inside it, no backreference and no lookaround. One that is not is refused with a warning
 and never run. A captured id is sent only if it looks like an id (letters, digits and `._:/#~+=-`, up to 128
 characters); anything else, such as prose or a name, is sent as `unparsed:` and 12 characters of its hash.
 
 A request that could not be scored is recorded as `timeout`, `error` or `skipped` with a reason, never as
-clean. Choosing `none` in Settings records `skipped`. Every response to a checked request carries `x-coriqo-trace-id`.
+clean. That includes a check that itself fails and, on the OpenAI routes, a body that is not JSON: under
+`enforce` they follow the posture like any other unscored request, so an error inside the check is not a way
+past it. Choosing `none` in Settings records `skipped`. Every response to a checked request carries `x-coriqo-trace-id`.
 
 The release reports `request_check: true` and `request_enforce: true` in the `runtime` block of the batches
 it ships, so Coriqo can show how many hosts check requests and how many can refuse one. A host that sends
