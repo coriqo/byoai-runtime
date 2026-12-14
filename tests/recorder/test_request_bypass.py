@@ -478,3 +478,26 @@ def test_observe_mode_leaves_batches_and_completions_alone(proxy):
     for path, body in (("/v1/messages/batches", batch(BAD)), ("/v1/complete", {"prompt": BAD})):
         assert client.post(path, headers=HEADERS, json=body).status_code == 200
     assert len(seen) == 2 and rows(box) == []
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
+def test_a_compressed_batch_is_read_as_the_provider_will_read_it(proxy, encoding):
+    import gzip
+    import zlib
+    client, seen, box = proxy
+    set_gate(posture=Posture.FAIL_OPEN)  # the posture must not be what saves it
+    raw = json.dumps(batch("hello", BAD)).encode()
+    packed = gzip.compress(raw) if encoding == "gzip" else zlib.compress(raw)
+    res = client.post("/v1/messages/batches", headers={**HEADERS, "content-encoding": encoding}, content=packed)
+    assert res.status_code == 403 and seen == []
+    [row] = rows(box)
+    assert row["verdict"] == "blocked" and row["evaluation"]["status"] == "evaluated"
+
+
+@pytest.mark.parametrize("path", ["/v1/messages/batches", "/v1/complete"])
+def test_an_encoding_the_proxy_cannot_undo_follows_the_posture(proxy, path):
+    client, seen, box = proxy
+    set_gate()
+    res = client.post(path, headers={**HEADERS, "content-encoding": "br"}, content=b"\x00\x01")
+    assert res.status_code == 403 and seen == []
+    assert_not_evaluated(rows(box)[0])

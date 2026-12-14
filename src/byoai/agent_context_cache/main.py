@@ -46,6 +46,7 @@ from ..recorder.request_check import (
 )
 from ..recorder.schema import new_span_id, new_trace_id
 from ..session_hash import RedisHashStore
+from ..shield_guard import decode_body
 from ..shield_guard import gateway as shield_gw
 from ..stages import PromptCacheInjection, SessionDedup
 from ..stages import _count_cache_control_markers as _stage_count_cache_control_markers
@@ -582,9 +583,11 @@ async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> 
 
 async def _check_anthropic_route(request: Request, norm: str) -> RequestCheck | None:
     """The request check for an Anthropic route outside ``/v1/messages`` (a batch, a legacy completion). A body
-    that is not JSON is recorded as not evaluated and follows the agent's posture, as on the OpenAI routes."""
+    that is not JSON, or has an encoding the proxy cannot undo, is recorded as not evaluated and follows the
+    agent's posture. A gzip or deflate body is read as the provider will read it (bounded), so compressing a
+    request does not hide its text from the check."""
     try:
-        body = json.loads(await request.body())
+        body = json.loads(decode_body(await request.body(), request.headers.get("content-encoding")))
     except (ValueError, RecursionError):
         body = None
     return await _check_request(
