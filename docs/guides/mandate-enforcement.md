@@ -294,8 +294,7 @@ A refused request is not forwarded. The caller gets the provider's own error sha
 It carries no score, no category and no rule name: a refusal that explained itself would be a hint sheet for
 getting around the control. The verdict records `mode: enforce` and `block_class_source: settings`.
 
-Scoring responses (the model's answer), the `hold` review action and the OpenGuardrails evaluator are not in
-this release.
+Scoring responses (the model's answer) and the `hold` review action are not in this release.
 
 What a check records, as a verdict with `stage: "request"` in the same batch as the tool verdicts:
 
@@ -315,12 +314,41 @@ and never run. A captured id is sent only if it looks like an id (letters, digit
 characters); anything else, such as prose or a name, is sent as `unparsed:` and 12 characters of its hash.
 
 A request that could not be scored is recorded as `timeout`, `error` or `skipped` with a reason, never as
-clean. Choosing `openguardrails` or `none` in Settings records `skipped` in this release, because the only
-evaluator is the built-in one. Every response to a checked request carries `x-coriqo-trace-id`.
+clean. Choosing `none` in Settings records `skipped`. Every response to a checked request carries `x-coriqo-trace-id`.
 
 The release reports `request_check: true` and `request_enforce: true` in the `runtime` block of the batches
 it ships, so Coriqo can show how many hosts check requests and how many can refuse one. A host that sends
 only `request_check` records requests but never refuses them, and Settings says so when the mode is Enforce.
+
+### The OpenGuardrails evaluator
+
+With `evaluator: openguardrails`, each request is sent to the OpenGuardrails runtime at the address in
+Settings (`POST <address>/v1/evaluate`, `https` only, no redirects followed). Coriqo never holds the key:
+Settings holds a secret *name*, and the host holds the secret in the environment variable
+`CORIQO_SECRET_<NAME>`, the name in upper case with every character outside A-Z and 0-9 replaced by `_`.
+For the name `ogr/prod-key` that is `CORIQO_SECRET_OGR_PROD_KEY`. A second variable, the same name with
+`_ENDPOINT` added, lists the address or addresses (`https://host[:port]`, comma separated) the key may be sent
+to. Settings is edited in Coriqo, so it cannot decide where this host's key goes: with no listed address, or an
+address that is not listed, nothing is sent and the check is recorded as `error`. A missing secret is recorded
+the same way ("the OpenGuardrails secret is not set on this host").
+
+- **What is sent.** The provider request body and a closed set of identity fields (the agent id, the trace id
+  as `step_id`, the protocol). With `send_body_to_evaluator: redacted` (the default) every text value is
+  masked first: email addresses, national ids, card numbers (with or without spaces or dashes), API keys and
+  AWS keys become `[REDACTED:<kind>]`. Names and other free-form personal data have no fixed shape and are
+  **not** masked; choose `full` only if the evaluator is yours to trust, and keep `redacted` knowing that limit.
+- **The score.** OpenGuardrails returns `allow` or `block` and a list of findings with a score each, not one
+  score. The risk score is the highest finding score that is not a false positive or whitelisted, and a
+  `block` decision counts as at least the block threshold. The finding categories are recorded as the labels.
+- **Not judged is not clean.** A verdict that lists unjudged parts, unless a finding already reaches the block
+  threshold, is recorded as not evaluated and follows the agent's posture. So do a timeout, a `429`, a `5xx`,
+  a network error, an unreadable answer, and a `400`, `401`, `402` or `413` (these four say "see Settings").
+- **Limits on the host.** One shared connection pool, at most 16 checks in flight (the rest are not
+  evaluated, not queued), a pause of 30 seconds after 5 failures in a row, nothing retried, a request
+  larger than 4 MB is not sent, an answer is read in chunks and dropped past 1 MB, and a request nested too
+  deeply to mask is not evaluated rather than sent with part of it hidden.
+- **Not done yet.** Redactions the evaluator proposes are not applied, the model's response is not scored,
+  and the evaluator's `event_id` is not yet recorded on the verdict.
 
 ## Enforcing in front of an MCP server
 
