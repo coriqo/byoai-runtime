@@ -267,6 +267,16 @@ error, fails at once with exit 1 and the reason on stderr. Retrying a refusal do
 - A second person approves every key, and the approval is part of the client's
   audit record.
 
+## Reimaged computers
+
+At enrolment Shield also sends a hardware ID: a one-way SHA-256 hash of the
+computer's hardware UUID (IOPlatformUUID on macOS, the SMBIOS UUID or
+MachineGuid on Windows), salted with the workspace so it cannot be matched
+across workspaces. The raw UUID is never sent, logged or stored. When a
+reimaged computer enrols again, Coriqo flags it as "Possible reimage of X";
+an admin confirms in Devices (one click, or Confirm all) to retire the old
+record and free its seat.
+
 ## Fallback: single-use tokens
 
 Use this for an older Coriqo (without reusable keys), one computer, or a
