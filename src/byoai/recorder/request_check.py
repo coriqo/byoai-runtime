@@ -294,7 +294,7 @@ class RequestChecker:
         lineage = Lineage()
         try:
             header = headers.get(LINEAGE_HEADER) if hasattr(headers, "get") else None
-            if isinstance(body, dict) and body.get("unreadable") is True:
+            if isinstance(body, dict) and body.get(_UNREADABLE) is True:
                 raise ValueError("the request input has no item the check can read")
             texts = request_texts(body)
             lineage = extract_lineage(texts, policy.lineage, header=header)
@@ -382,6 +382,11 @@ def _decide(policy: RequestPolicy, status: str, score: float | None, *, posture:
     return "allowed", REASON_OBSERVED, False
 
 
+#: Marks input the check cannot read. A key object, not a string: client JSON can only carry string keys,
+#: so a caller cannot set it on a body to skip scoring.
+_UNREADABLE = object()
+
+
 def openai_request_shape(path: str, body: Any) -> dict[str, Any] | None:
     """An OpenAI request in the shape :func:`request_texts` reads, or ``None`` for a path that is not scored.
 
@@ -420,7 +425,7 @@ def openai_request_shape(path: str, body: Any) -> dict[str, Any] | None:
     shaped: dict[str, Any] = {"model": body.get("model"), "system": system, "messages": turns}
     if isinstance(items, list) and items and not turns:
         # Input the check cannot read (an unknown item type): not evaluated, so fail_closed refuses it.
-        shaped["unreadable"] = True
+        shaped[_UNREADABLE] = True
     return shaped
 
 
