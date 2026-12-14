@@ -294,6 +294,8 @@ class RequestChecker:
         lineage = Lineage()
         try:
             header = headers.get(LINEAGE_HEADER) if hasattr(headers, "get") else None
+            if isinstance(body, dict) and body.get("unreadable") is True:
+                raise ValueError("the request input has no item the check can read")
             texts = request_texts(body)
             lineage = extract_lineage(texts, policy.lineage, header=header)
             if policy.evaluator == "openguardrails":
@@ -406,14 +408,20 @@ def openai_request_shape(path: str, body: Any) -> dict[str, Any] | None:
         if not isinstance(item, dict):
             continue
         role = item.get("role")
-        if item.get("type") == "function_call_output":
+        kind = item.get("type")
+        if isinstance(kind, str) and kind.endswith("_call_output"):
+            # function, custom-tool, computer and shell outputs: all are tool results
             turns.append({"role": "tool", "content": item.get("output")})
         elif role in ("system", "developer"):
             as_turn = {"messages": [{"role": "user", "content": item.get("content")}]}
             system.extend(text for _role, text in request_texts(as_turn))
         elif role in ("user", "tool"):
             turns.append({"role": role, "content": item.get("content")})
-    return {"system": system, "messages": turns}
+    shaped: dict[str, Any] = {"model": body.get("model"), "system": system, "messages": turns}
+    if isinstance(items, list) and items and not turns:
+        # Input the check cannot read (an unknown item type): not evaluated, so fail_closed refuses it.
+        shaped["unreadable"] = True
+    return shaped
 
 
 #: The only sentence a refused caller reads. No score, no category, no policy: see the module docstring.

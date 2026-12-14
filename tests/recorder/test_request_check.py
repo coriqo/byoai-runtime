@@ -468,12 +468,16 @@ def test_with_no_policy_the_proxy_is_unchanged(monkeypatch, proxy):
 def test_openai_requests_are_read_in_the_shape_the_check_scores():
     chat = {"messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hi"}]}
     shaped = openai_request_shape("chat/completions", chat)
-    assert shaped == {"system": ["be brief"], "messages": [{"role": "user", "content": "hi"}]}
+    assert shaped == {"model": None, "system": ["be brief"], "messages": [{"role": "user", "content": "hi"}]}
     resp = {"instructions": "rules", "input": [{"role": "user", "content": [{"type": "input_text", "text": "x"}]},
                                                {"type": "function_call_output", "output": "tool says"}]}
     shaped = openai_request_shape("/responses/", resp)
     assert shaped["system"] == ["rules"] and shaped["messages"][-1] == {"role": "tool", "content": "tool says"}
     assert openai_request_shape("responses", {"input": "plain"})["messages"][0]["content"] == "plain"
+    assert shaped["model"] is None and openai_request_shape("chat/completions", {"model": "gpt-x", "messages": []})["model"] == "gpt-x"
+    out = openai_request_shape("responses", {"input": [{"type": "computer_call_output", "output": "x"}]})
+    assert out["messages"] == [{"role": "tool", "content": "x"}] and "unreadable" not in out
+    assert openai_request_shape("responses", {"input": [{"type": "reasoning"}]})["unreadable"] is True
     assert openai_request_shape("embeddings", chat) is None and openai_request_shape("responses", "x") is None
 
 
@@ -489,3 +493,9 @@ def test_the_guarded_openai_routes_refuse_in_enforce_and_never_reach_upstream(pr
     res = client.post(path, headers={"authorization": "Bearer k"}, json={"model": "gpt-x", **body})
     assert res.status_code == 403 and seen == [], "a refused request is not forwarded"
     assert res.json()["error"]["code"] == "request_blocked"
+
+
+def test_unreadable_openai_input_is_not_evaluated_and_fail_closed_refuses_it():
+    body = openai_request_shape("responses", {"model": "gpt-x", "input": [{"type": "reasoning"}]})
+    check = RequestChecker().check(body, {}, gate=make_gate(policy(mode="enforce"), posture=Posture.FAIL_CLOSED), run_id="r")
+    assert check is not None and check.status == "error" and check.refuse
