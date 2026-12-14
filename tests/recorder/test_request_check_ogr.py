@@ -260,3 +260,14 @@ def test_an_endless_answer_is_abandoned_at_the_size_cap():
         return httpx.Response(200, content=gen())
 
     assert client_for(endless)[0].evaluate(request()).status == "error"
+
+
+def test_a_card_number_sent_as_a_json_number_is_masked_too():
+    body = {"messages": [], "tool_use": {"input": {"card": 4111111111111111, "qty": 3, "id": 1234567890123456,
+                                                   "ok": True}}}
+    client, seen = client_for(ok(verdict()))
+    client.evaluate(request(body))
+    sent = json.loads(seen[0].content)["payload"]["tool_use"]["input"]
+    assert sent == {"card": "[REDACTED:credit_card]", "qty": 3, "id": 1234567890123456, "ok": True}
+    client.evaluate(request(body, send_full=True))
+    assert json.loads(seen[1].content)["payload"]["tool_use"]["input"]["card"] == 4111111111111111

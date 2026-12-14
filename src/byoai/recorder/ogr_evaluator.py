@@ -137,11 +137,15 @@ def _mask_text(text: str) -> str:
 
 
 def _mask(value: Any, depth: int = 0) -> Any:
-    """``value`` with every string leaf masked by the host's own redaction. Structure and keys are kept."""
+    """``value`` with every string leaf, and every integer that is a card number, masked. Structure and keys are kept."""
     if depth > 64:
         raise _TooDeep
     if isinstance(value, str):
         return _mask_text(value)
+    if isinstance(value, int) and not isinstance(value, bool):
+        # A card number sent as a JSON number (a tool input, say) has no string to scan.
+        digits = str(abs(value))
+        return "[REDACTED:credit_card]" if 13 <= len(digits) <= 19 and _luhn_valid(digits) else value
     if isinstance(value, list):
         return [_mask(v, depth + 1) for v in value]
     if isinstance(value, dict):

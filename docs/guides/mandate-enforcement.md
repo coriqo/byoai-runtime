@@ -334,7 +334,7 @@ the same way ("the OpenGuardrails secret is not set on this host").
 
 - **What is sent.** The provider request body and a closed set of identity fields (the agent id, the trace id
   as `step_id`, the protocol). With `send_body_to_evaluator: redacted` (the default) every text value is
-  masked first: email addresses, national ids, card numbers (with or without spaces or dashes), API keys and
+  masked first: email addresses, national ids, card numbers (with or without spaces or dashes, and as JSON numbers), API keys and
   AWS keys become `[REDACTED:<kind>]`. Names and other free-form personal data have no fixed shape and are
   **not** masked; choose `full` only if the evaluator is yours to trust, and keep `redacted` knowing that limit.
 - **The score.** OpenGuardrails returns `allow` or `block` and a list of findings with a score each, not one
