@@ -108,12 +108,23 @@ def test_hostile_input_cannot_stall_the_default_scanners():
         assert time.perf_counter() - started < 0.25, attack[:12]
 
 
-@pytest.mark.parametrize("pattern", [r"(a+)+$", r"id:(.*)", r"id:(.+?)x", r"(a*)*b", r"(\w+)\1", r"(?=x)(a)", "(a", "",
+@pytest.mark.parametrize("pattern", [r"(a{1,1000})(a{1,1000})b(c)", r"x(a|aa){1,100}(b)", r"a{1,9}(b{1,9})",
+                                     r"(a+)+$", r"id:(.*)", r"id:(.+?)x", r"(a*)*b", r"(\w+)\1", r"(?=x)(a)", "(a", "",
                                      "x" * 201, r"[a-z]{1,5000}(a)", r"no group here"])
 def test_risky_tenant_patterns_are_refused_not_run(pattern):
     assert check_pattern(pattern) is not None
     compiled = compile_patterns([pattern])
     assert compiled.matchers == () and compiled.refused
+
+
+def test_a_capture_that_is_prose_is_hashed_not_sent():
+    text = "[source: the customer Jane Roe, SSN 123 45 6789, asked about her loan] [doc_id: policy-17]"
+    lin = extract_lineage([("user", text)], compile_patterns(None))
+    hashed = [i for i in lin.doc_ids if i.startswith("unparsed:")]
+    assert "policy-17" in lin.doc_ids and len(hashed) == 1 and len(hashed[0]) == 21
+    assert "Jane" not in json.dumps(lin.wire()) and "123" not in json.dumps(lin.wire())
+    header = extract_lineage([], compile_patterns(None), header='["ok-1", "call me on 555 0100"]')
+    assert header.doc_ids[0] == "ok-1" and header.doc_ids[1].startswith("unparsed:")
 
 
 def test_a_bounded_tenant_pattern_runs():

@@ -62,7 +62,9 @@ LINEAGE_HEADER = "x-coriqo-lineage"
 MAX_PART_CHARS = 65_536
 MAX_TOTAL_CHARS = 262_144
 MAX_IDS = 50
-MAX_ID_CHARS = 256
+MAX_ID_CHARS = 128
+#: What a document id may look like. A captured value outside it is not sent: only a short hash of it is.
+_ID_OK = re.compile(r"^[A-Za-z0-9._:/#~+=-]{1,128}$")
 MAX_CHUNKS = 50
 MAX_PATTERNS = 20
 MAX_PATTERN_CHARS = 200
@@ -182,7 +184,11 @@ _FORBIDDEN = {
 }
 
 
-def _walk(items: Any, *, in_repeat: bool) -> str | None:
+def _walk(items: Any, *, in_repeat: bool, repeats: list[int] | None = None) -> str | None:
+    """One bounded repeat per pattern, and no alternation inside it: the cost is then at most the input size
+    times :data:`MAX_REPEAT_BOUND`. Two repeats in sequence multiply (``a{1,1000}a{1,1000}b`` is cubic on a
+    long run of ``a``) and an alternation inside a repeat can branch at every step."""
+    repeats = [0] if repeats is None else repeats
     for op, arg in items:
         if op in _FORBIDDEN:
             return "uses a backreference, lookaround or atomic group"
@@ -191,18 +197,21 @@ def _walk(items: Any, *, in_repeat: bool) -> str | None:
             del low
             if high >= _sre_constants.MAXREPEAT or high > MAX_REPEAT_BOUND:
                 return f"repeats without a limit of at most {MAX_REPEAT_BOUND} (use {{1,{MAX_REPEAT_BOUND}}} rather than + or *)"
-            if in_repeat:
-                return "repeats inside a repeat"
-            found = _walk(sub, in_repeat=True)
+            repeats[0] += 1
+            if in_repeat or repeats[0] > 1:
+                return "has more than one repeat (a repeat inside a repeat, or two in a row)"
+            found = _walk(sub, in_repeat=True, repeats=repeats)
             if found:
                 return found
         elif op == _sre_constants.SUBPATTERN:
-            found = _walk(arg[-1], in_repeat=in_repeat)
+            found = _walk(arg[-1], in_repeat=in_repeat, repeats=repeats)
             if found:
                 return found
         elif op == _sre_constants.BRANCH:
+            if in_repeat:
+                return "has an alternation inside a repeat"
             for branch in arg[1]:
-                found = _walk(branch, in_repeat=in_repeat)
+                found = _walk(branch, in_repeat=in_repeat, repeats=repeats)
                 if found:
                     return found
     return None
@@ -255,6 +264,16 @@ def compile_patterns(patterns: Sequence[Any] | None) -> CompiledPatterns:
 # -- reading lineage out -------------------------------------------------------
 
 
+def _clean_id(value: str) -> str:
+    """The value if it looks like an id; otherwise ``unparsed:<12 hex of its SHA-256>``. A pattern a tenant
+    wrote, or a bracket a user typed, can capture prose or personal data. Prose is not shipped, so a capture
+    that is not an id leaves as a hash that still proves a reference was there."""
+    value = value.strip()
+    if _ID_OK.match(value):
+        return value
+    return "unparsed:" + _sha(value)[:12]
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
 
@@ -300,9 +319,9 @@ def _header_ids(raw: Any) -> tuple[str, ...] | None:
         ids = json.loads(raw)
     except ValueError:
         return None
-    if not isinstance(ids, list) or not all(isinstance(i, str) and 0 < len(i.strip()) <= MAX_ID_CHARS for i in ids):
+    if not isinstance(ids, list) or not all(isinstance(i, str) and 0 < len(i.strip()) <= 1024 for i in ids):
         return None
-    return tuple(dict.fromkeys(i.strip() for i in ids))[:MAX_IDS]
+    return tuple(dict.fromkeys(_clean_id(i) for i in ids))[:MAX_IDS]
 
 
 def extract_lineage(
@@ -328,12 +347,12 @@ def extract_lineage(
                         chunks.append(Chunk(_sha(block), len(block), role))
             elif matcher.kind == "marker":
                 for value in _marker_values(text, matcher.name):
-                    ids.setdefault(value[:MAX_ID_CHARS], None)
+                    ids.setdefault(_clean_id(value[:1024]), None)
             elif matcher.regex is not None:
                 for found in matcher.regex.finditer(text):
                     value = (found.group(1) or "").strip()
                     if value:
-                        ids.setdefault(value[:MAX_ID_CHARS], None)
+                        ids.setdefault(_clean_id(value[:1024]), None)
                     if time.perf_counter() - started > TIME_BUDGET_S or len(ids) >= MAX_IDS:
                         break
     doc_ids = tuple(ids)[:MAX_IDS]

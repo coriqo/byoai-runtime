@@ -295,8 +295,10 @@ What a check records, as a verdict with `stage: "request"` in the same batch as 
 The built-in rules cover prompt-injection phrases, personal and credential data (national id, card number
 that passes the Luhn check, email address, API keys) and payment instructions, which score higher when the
 request also cites documents. Only the system prompt and the current turn are read, each cut at 64 KB.
-A pattern a tenant adds must be bounded (no `+`, `*` or `{n,}`, no repeat inside a repeat, no backreference
-or lookaround); one that is not is refused with a warning and never run.
+A pattern a tenant adds must be bounded: one repeat at most, written `{1,64}` rather than `+`, `*` or `{n,}`,
+with no alternation inside it, no backreference and no lookaround. One that is not is refused with a warning
+and never run. A captured id is sent only if it looks like an id (letters, digits and `._:/#~+=-`, up to 128
+characters); anything else, such as prose or a name, is sent as `unparsed:` and 12 characters of its hash.
 
 A request that could not be scored is recorded as `timeout`, `error` or `skipped` with a reason, never as
 clean. Choosing `openguardrails` or `none` in Settings records `skipped` in this release, because the only
