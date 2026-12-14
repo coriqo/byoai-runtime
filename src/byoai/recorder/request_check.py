@@ -53,6 +53,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .mandate import Allow, Flag, Posture, Verdict
+from .ogr_evaluator import OgrClient, OgrRequest
 from .request_lineage import (
     LINEAGE_HEADER,
     CompiledPatterns,
@@ -108,6 +109,10 @@ class RequestPolicy:
     sha256: str
     #: "deny" refuses a request at or above the block threshold; "review" flags it and lets it go on.
     action_above_block: str = "deny"
+    #: OpenGuardrails settings, read only when ``evaluator`` is ``openguardrails``.
+    evaluator_endpoint: str = ""
+    evaluator_credential_ref: str = ""
+    send_full_body: bool = False  # Settings "full"; anything else is masked before it leaves the host
     lineage: CompiledPatterns = field(default_factory=lambda: compile_patterns(None))
 
 
@@ -115,6 +120,10 @@ def _number(raw: Any, default: float, low: float, high: float) -> float:
     if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not low <= raw <= high:
         return default
     return float(raw)
+
+
+def _text(raw: Any) -> str:
+    return raw.strip()[:512] if isinstance(raw, str) else ""
 
 
 def parse_policy(raw: Any) -> RequestPolicy | None:
@@ -144,6 +153,9 @@ def parse_policy(raw: Any) -> RequestPolicy | None:
         block_threshold=max(block, review),
         sha256=digest,
         action_above_block="review" if raw.get("action_above_block") == "review" else "deny",
+        evaluator_endpoint=_text(raw.get("evaluator_endpoint")),
+        evaluator_credential_ref=_text(raw.get("evaluator_credential_ref")),
+        send_full_body=raw.get("send_body_to_evaluator") == "full",
         lineage=compiled,
     )
 
@@ -258,6 +270,7 @@ class RequestChecker:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._cache: dict[str, RequestPolicy | None] = {}  # keyed by policy hash and mode; a few agents at most
+        self._ogr = OgrClient()
 
     def policy_for(self, gate: Any) -> RequestPolicy | None:
         """The agent's current request policy, or ``None`` (off, absent or unusable)."""
@@ -276,21 +289,25 @@ class RequestChecker:
             self._cache[key] = parsed
         return parsed
 
-    def check(self, body: Any, headers: Any, *, gate: Any, run_id: str) -> RequestCheck | None:
+    def check(self, body: Any, headers: Any, *, gate: Any, run_id: str,
+              provider_body: Any = None, protocol: str = "anthropic.messages") -> RequestCheck | None:
         """Score one request and record it. ``None`` when no policy applies. Never raises, never delays."""
         try:
             policy = self.policy_for(gate)
             if policy is None:
                 return None
-            return self._run(policy, body, headers, gate=gate, run_id=run_id)
+            return self._run(policy, body, headers, gate=gate, run_id=run_id,
+                             provider_body=body if provider_body is None else provider_body, protocol=protocol)
         except Exception:  # noqa: BLE001 - a check must never break the request it is checking
             log.exception("coriqo: the request risk check failed")
             return None
 
-    def _run(self, policy: RequestPolicy, body: Any, headers: Any, *, gate: Any, run_id: str) -> RequestCheck:
+    def _run(self, policy: RequestPolicy, body: Any, headers: Any, *, gate: Any, run_id: str,
+             provider_body: Any = None, protocol: str = "anthropic.messages") -> RequestCheck:
         trace_id = new_trace_id()
         started = time.perf_counter()
         status, reason, score, labels = "evaluated", None, None, ()
+        evaluator_version = BUILTIN_VERSION if policy.evaluator == BUILTIN else None
         lineage = Lineage()
         try:
             header = headers.get(LINEAGE_HEADER) if hasattr(headers, "get") else None
@@ -299,7 +316,14 @@ class RequestChecker:
             texts = request_texts(body)
             lineage = extract_lineage(texts, policy.lineage, header=header)
             if policy.evaluator == "openguardrails":
-                status, reason = "skipped", "this release has no OpenGuardrails evaluator yet"
+                outcome = self._ogr.evaluate(OgrRequest(
+                    endpoint=policy.evaluator_endpoint, credential_ref=policy.evaluator_credential_ref,
+                    send_full=policy.send_full_body, timeout_ms=policy.timeout_ms,
+                    block_threshold=policy.block_threshold, trace_id=trace_id,
+                    agent_id=str(getattr(gate, "agent_id", "") or ""), protocol=protocol,
+                    body=provider_body if isinstance(provider_body, Mapping) else {}))
+                status, reason, score, labels = outcome.status, outcome.reason, outcome.score, outcome.categories
+                evaluator_version = outcome.version
             elif policy.evaluator == "none":
                 status, reason = "skipped", "no evaluator is set in Settings"
             else:
@@ -320,7 +344,7 @@ class RequestChecker:
             "status": status,
             "mode": policy.mode,
             "evaluator": policy.evaluator,
-            "evaluator_version": BUILTIN_VERSION if policy.evaluator == BUILTIN else None,
+            "evaluator_version": evaluator_version,
             "risk_score": score,
             "categories": list(labels),
             "settings_sha256": policy.sha256,

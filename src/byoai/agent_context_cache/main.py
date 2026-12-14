@@ -504,7 +504,8 @@ async def _shield_gate(request: Request, body_bytes: bytes, shape: str, provider
     return _Gate(outcome.parse, outcome.forward, outcome.drop_encoding, active=True)
 
 
-async def _check_request(request: Request, body: Any, run_id: str) -> RequestCheck | None:
+async def _check_request(request: Request, body: Any, run_id: str, *, provider_body: Any = None,
+                         protocol: str = "anthropic.messages") -> RequestCheck | None:
     """RS-2: score the request against the agent's request risk policy and record it. Observe only: the
     request is always forwarded. ``None`` when enforcement is off, no gate is registered or no policy applies."""
     if not proxy_enforcement_enabled():
@@ -514,7 +515,8 @@ async def _check_request(request: Request, body: Any, run_id: str) -> RequestChe
         return None
     # Off the event loop: the scan and the ledger write are blocking work, and no other request waits on them.
     return await run_in_threadpool(
-        request_checker().check, body, request.headers, gate=gate, run_id=run_id)
+        request_checker().check, body, request.headers, gate=gate, run_id=run_id,
+        provider_body=provider_body, protocol=protocol)
 
 
 async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> RequestCheck | None:
@@ -532,7 +534,9 @@ async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> 
     shaped = openai_request_shape(path, body)
     if shaped is None:
         return None
-    return await _check_request(request, shaped, request.headers.get("x-byoai-session-id") or "openai-chat")
+    return await _check_request(
+        request, shaped, request.headers.get("x-byoai-session-id") or "openai-chat", provider_body=body,
+        protocol="openai.responses" if path.strip("/").lower() == "responses" else "openai.chat")
 
 
 def _refused(check: RequestCheck, shape: str) -> Response:

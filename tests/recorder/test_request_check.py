@@ -287,12 +287,13 @@ def test_a_refusal_is_the_providers_error_shape_and_says_nothing_about_why():
             assert leak not in text.replace("ai policy", "")
 
 
-@pytest.mark.parametrize("evaluator, why", [("openguardrails", "OpenGuardrails"), ("none", "no evaluator")])
-def test_an_evaluator_this_release_cannot_run_is_recorded_as_not_checked(outbox, evaluator, why):
+@pytest.mark.parametrize("evaluator, status, why", [("openguardrails", "error", "OpenGuardrails address"),
+                                                     ("none", "skipped", "no evaluator")])
+def test_an_evaluator_that_cannot_run_is_recorded_as_not_checked(outbox, evaluator, status, why):
     result, sent = run_check(policy(evaluator=evaluator), "hello", outbox)
     ev = sent[0]["evaluation"]
-    assert result is not None and result.status == "skipped"
-    assert ev["status"] == "skipped" and ev["risk_score"] is None and why in ev["not_evaluated_reason"]
+    assert result is not None and result.status == status
+    assert ev["status"] == status and ev["risk_score"] is None and why in ev["not_evaluated_reason"]
     assert sent[0]["verdict"] == "flagged" and sent[0]["reason"] == "request_not_evaluated"
 
 
