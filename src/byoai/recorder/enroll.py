@@ -18,6 +18,7 @@ from pathlib import Path
 
 import httpx
 
+from byoai.recorder.hardware_id import hardware_id_for_token
 from byoai.recorder.keys import (
     InsecureKeyPermissions,
     atomic_write_bytes,
@@ -89,6 +90,12 @@ def enroll(
             return existing
 
     key = load_or_create_device_key(key_dir)
+    body = {"public_key": key.public_key_b64, "token": token}
+    # One-way, workspace-salted hash so Coriqo can spot a reimaged computer.
+    # Omitted (never empty) when the platform UUID or slug can't be read.
+    hwid = hardware_id_for_token(token)
+    if hwid:
+        body["hardware_id"] = hwid
 
     owns_client = http_client is None
     client = http_client if http_client is not None else httpx.Client()
@@ -96,7 +103,7 @@ def enroll(
         try:
             response = client.post(
                 f"{coriqo_base_url.rstrip('/')}/v1/enroll",
-                json={"public_key": key.public_key_b64, "token": token},
+                json=body,
             )
         except httpx.HTTPError as exc:
             raise EnrollmentError(f"enrollment request failed: {exc}") from exc

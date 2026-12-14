@@ -2858,10 +2858,12 @@ def browser_pair_ok(cfg: ShieldConfig, origin: object, presented: object) -> boo
     return hmac.compare_digest(hashlib.sha256(presented.encode()).hexdigest(), rec["sha256"])
 
 
-#: Extension IDs this Shield pairs with on sight: the published build's fixed ID
-#: (the manifest `key`). Anything in BYOAI_SHIELD_EXTENSION_IDS is added; any other
-#: extension waits for the user (`byoai-shield approve-browser`).
-OFFICIAL_EXTENSION_IDS = ("jbbongpiablbbmfflcaafjbeejeododc",)
+#: Extension IDs this Shield pairs with on sight: the Chrome Web Store listing's ID (the
+#: store assigns it; the store upload leaves the manifest `key` out) and the development
+#: build's fixed ID (the manifest `key`). Anything in BYOAI_SHIELD_EXTENSION_IDS is added;
+#: any other extension waits for the user (`byoai-shield approve-browser`).
+CHROME_WEB_STORE_EXTENSION_ID = "jmfkiapbjoeaacihimbafjpogjajgmdn"
+OFFICIAL_EXTENSION_IDS = (CHROME_WEB_STORE_EXTENSION_ID, "jbbongpiablbbmfflcaafjbeejeododc")
 
 
 def _extension_id(origin: str) -> str:
@@ -4169,18 +4171,20 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if enrolled is not None:
                 ws = html.escape(sc.workspace_label(str(enrolled.tenant_slug or "")))
                 where = html.escape(str(enrolled.coriqo_base_url or ""))
-                body = (f"<p>This computer is connected to <b>{ws}</b> ({where}). Shield sends its sealed "
-                        "record there.</p>")
+                body = (f"<p>This computer is connected to <b>{ws}</b>. Shield sends its sealed "
+                        "record there.</p>"
+                        f'<div class="addr"><span>Coriqo address</span><code>{where}</code></div>')
                 if managed:
                     body += f"<p>This connection is managed by {html.escape(managed)}, so it can't be changed here.</p>"
                 else:
                     body += ("<p>Disconnecting stops Shield sending to this workspace. The record stays on this "
                              "computer, and you can connect again.</p>"
-                             '<p><button id="dc" class="btn">Disconnect from Coriqo</button></p><p id="msg"></p>'
+                             '<div class="actions"><button id="dc" class="btn secondary">Disconnect from Coriqo'
+                             '</button></div><p id="msg"></p>'
                              + js + "<script>document.getElementById('dc').onclick=async()=>{"
                              "if(!confirm('Disconnect this computer from Coriqo?'))return;"
                              "if(await post('/api/coriqo/disconnect'))location.reload()}</script>")
-                show(200, "Connected to Coriqo", body)
+                show(200, "Connected to Coriqo", body, "ok")
                 return
             try:
                 base = _desktop_base(cfg)
@@ -4192,16 +4196,17 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             host = html.escape((base or sc.DEFAULT_BASE).split("://", 1)[1])
             change = ""
             if source != "environment" and not managed:
-                change = ('<details><summary>Change</summary><p>For testing, or a private Coriqo. Most people '
-                          'never change this.</p><p><input id="addr" style="width:100%;padding:10px;'
-                          'min-height:44px;box-sizing:border-box" value="' + html.escape(base or "") + '" '
-                          'placeholder="https://app.coriqo.io"></p><p><button id="save" class="btn">Save address'
-                          '</button> <button id="reset" class="btn" style="background:#6b6f78">Use app.coriqo.io'
-                          '</button></p></details>')
-            body = (f"<p>Sign in to Coriqo to link this computer to your workspace. Shield then sends its "
-                    f"sealed record there.</p><p>Coriqo address: <b>{host}</b></p>{change}"
+                change = ('<details><summary>Change address</summary><p>For testing, or a '
+                          'private Coriqo. Most people never change this.</p><input id="addr" aria-label="Coriqo '
+                          'address" value="' + html.escape(base or "") + '" placeholder="https://app.coriqo.io">'
+                          '<div class="actions"><button id="save" class="btn secondary">Save address</button>'
+                          '<button id="reset" class="btn secondary">Use app.coriqo.io</button></div></details>')
+            body = ("<p>Sign in to Coriqo to link this computer to your workspace. Shield then sends its "
+                    f'sealed record there.</p><div class="addr"><span>Coriqo address</span><code>{host}</code>'
+                    f"</div>{change}"
                     + (f"<p>{html.escape(problem)}</p>" if problem else "")
-                    + '<p><button id="go" class="btn">Sign in to Coriqo</button></p><p id="msg"></p>' + js
+                    + '<div class="actions"><button id="go" class="btn">Sign in to Coriqo</button></div>'
+                    '<p id="msg"></p>' + js
                     + "<script>document.getElementById('go').onclick=async()=>{"
                     "document.getElementById('msg').textContent='Opening Coriqo…';"
                     "const b=await post('/api/coriqo/connect');if(b&&b.url)location.href=b.url};"
@@ -4263,9 +4268,10 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             from byoai.integrations import shield_connect as sc
             qs = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
 
-            def show(code: int, title: str, body: str) -> None:
+            def show(code: int, title: str, body: str, tone: str | None = None,
+                     footer: str | None = None) -> None:
                 # Never inside another site's frame: a click on these pages is the person's choice.
-                data = sc.page(title, body)
+                data = sc.page(title, body, tone, footer)
                 self.send_response(code)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
@@ -4286,7 +4292,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                     out = {"done": connector.choose(qs.get("choice"), qs.get("tenant"))}
             except sc.ConnectError as exc:
                 show(400, "Not connected", f"<p>{html.escape(str(exc))}</p>"
-                     '<p><a href="/coriqo/connect">Try again</a></p>')
+                     '<div class="actions"><a class="btn" href="/coriqo/connect">Try again</a></div>', "err")
                 return
             if "choose" in out:
                 links = "".join(
@@ -4296,9 +4302,11 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                      f"Connect this computer to:</p>{links}")
                 return
             st = out["done"]
-            show(200, "Connected", f"<p>This computer is connected to "
+            show(200, "Connected to Coriqo", f"<p>This computer is connected to "
                  f"<b>{html.escape(sc.workspace_label(str(st.get('tenant') or '')))}</b>. "
-                 "Shield sends its sealed record there from now on. You can close this tab.</p>")
+                 "Shield sends its sealed record there from now on.</p>"
+                 "<p>You can close this tab and carry on in the Shield app or your browser extension.</p>",
+                 "ok", "Nothing else to do here.")
 
         def _browser_hmac(self) -> None:
             """Keyed hash of one message for the paired extension. The proxy's own

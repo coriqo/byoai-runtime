@@ -101,3 +101,10 @@ def _no_public_rekor(monkeypatch):
     """No test may anchor to the real public Rekor log."""
     monkeypatch.setenv("BYOAI_SHIELD_REKOR", "off")
     monkeypatch.setenv("BYOAI_SHIELD_NO_LINK_PROMPT", "1")  # never a real macOS dialog from a test
+
+
+@pytest.fixture(autouse=True)
+def _no_real_hardware_id(monkeypatch):
+    """Enrolment must never read this machine's real hardware UUID in tests."""
+    for name in ("_run", "_read_file", "_windows_machine_guid"):
+        monkeypatch.setattr(f"byoai.recorder.hardware_id.{name}", lambda *_a, **_k: None)

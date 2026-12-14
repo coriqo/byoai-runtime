@@ -8,7 +8,7 @@ from pathlib import Path
 from byoai.integrations import shield_enrol
 
 MDM = Path(__file__).resolve().parents[1] / "packaging" / "mdm"
-EXT = "jbbongpiablbbmfflcaafjbeejeododc"
+EXT = "jmfkiapbjoeaacihimbafjpogjajgmdn"  # the Chrome Web Store ID: force-install pulls from the store
 
 
 def _profiles():

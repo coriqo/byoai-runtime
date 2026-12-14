@@ -321,6 +321,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as required, so they are never silently ignored. A test fails if the reader gains a field that is not
   mapped.
 
+## [0.1.1] - 2026-12-13
+
+### Fixed
+- Shield now pairs on sight with the Chrome Web Store build of the extension (id `jmfkiapbjoeaacihimbafjpogjajgmdn`). The store assigns its own ID (the upload drops the manifest `key`), so Shield 0.1.0 knew only the development ID `jbbongpiablbbmfflcaafjbeejeododc`: the browser helper refused the store build a ticket and it waited for `byoai-shield approve-browser`. Both IDs are now official (`OFFICIAL_EXTENSION_IDS`), and the helper's `allowed_origins` lists both. The macOS MDM profile (`coriqo-shield-browser-extension.mobileconfig`) force-installed the development ID from the store, where it does not exist; it now names the store ID. Docs no longer say the store listing is unpublished.
+
 ## [0.1.0] - 2026-11-17
 
 First release without a pre-release suffix: `pip install byoai-runtime` no longer

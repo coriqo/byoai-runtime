@@ -70,6 +70,12 @@
           <?endif?>
         </RegistryKey>
       </Component>
+      <!-- byoai-shield on the system PATH, so admins and Intune scripts can run `byoai-shield enrol`
+           by name. Appended, and removed again on uninstall. -->
+      <Component Id="SystemPath" Guid="5b0f3c52-8f7e-4d8e-9a3c-2f1c6c0e7d41">
+        <Environment Id="ShieldOnPath" Name="PATH" Value="[INSTALLFOLDER]" Part="last" Action="set"
+                     System="yes" Permanent="no" />
+      </Component>
       <Component Id="PolicyServer" Condition="SERVER_URL" Permanent="yes" Transitive="yes">
         <RegistryValue Root="HKLM" Key="SOFTWARE\Policies\Coriqo\Shield" Name="ServerUrl" Type="string" Value="[SERVER_URL]" KeyPath="yes" />
       </Component>

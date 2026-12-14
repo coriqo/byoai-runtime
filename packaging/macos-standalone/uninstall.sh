@@ -16,5 +16,9 @@ for uid in $(ps -axo uid=,comm= | awk '/loginwindow/ {print $1}' | sort -u); do
 done
 rm -f /Library/LaunchAgents/com.coriqo.shield.plist /Library/LaunchAgents/com.coriqo.shield.enrol.plist
 rm -rf "$DIR/byoai-shield" "$DIR/uninstall.sh"
+# The PATH link, only if it is ours.
+case "$(readlink /usr/local/bin/byoai-shield 2>/dev/null)" in
+  "$DIR/byoai-shield/"*) rm -f /usr/local/bin/byoai-shield ;;
+esac
 pkgutil --forget com.coriqo.shield.standalone >/dev/null 2>&1 || true
 echo "Coriqo Shield is removed. Each user's record is still in ~/.byoai/shield."

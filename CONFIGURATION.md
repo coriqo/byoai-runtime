@@ -469,9 +469,9 @@ them once, as before.
 stapled, so Intune for Mac and Gatekeeper accept them), the Windows programs, `setup.exe`
 and `.msi` with Azure Trusted Signing. Until then the release notes say to check, and the
 builds are unsigned: Gatekeeper blocks the `.pkg` on a double-click, Intune for Mac refuses
-it, and SmartScreen warns on Windows. There is no Linux package. The extension itself still
-comes from Chrome policy (`docs/msp-zero-touch.md`); its Chrome Web Store listing is
-not published yet.
+it, and SmartScreen warns on Windows. There is no Linux package. The extension itself comes
+from the Chrome Web Store (id `jmfkiapbjoeaacihimbafjpogjajgmdn`, force-installed by Chrome policy, see
+`docs/msp-zero-touch.md`) or Firefox Browser Add-ons (add-on id `shield@coriqo.io`).
 
 ### Shield base catalogs and `load_app_catalog`
 
