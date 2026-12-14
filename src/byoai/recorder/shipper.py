@@ -266,6 +266,9 @@ class Shipper:
                 name="byoai-runtime", version=__version__, payload_mode=self._payload_mode
             )
         if block:
+            # RS-2: this release can check model requests. Coriqo counts hosts that say so, so Settings
+            # never reads a saved mode as coverage.
+            block["request_check"] = True
             body["runtime"] = block
 
     # -- single batch attempt ------------------------------------------------

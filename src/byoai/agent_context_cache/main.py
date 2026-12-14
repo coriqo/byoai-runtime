@@ -7,6 +7,7 @@ import os
 import random
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 import redis.asyncio as redis
@@ -25,6 +26,7 @@ from ..recorder.proxy_gate import (
     start_proxy_enforcement,
     stop_proxy_enforcement,
 )
+from ..recorder.request_check import TRACE_HEADER, RequestCheck, request_checker
 from ..recorder.schema import new_span_id, new_trace_id
 from ..session_hash import RedisHashStore
 from ..shield_guard import gateway as shield_gw
@@ -496,6 +498,40 @@ async def _shield_gate(request: Request, body_bytes: bytes, shape: str, provider
     return _Gate(outcome.parse, outcome.forward, outcome.drop_encoding, active=True)
 
 
+async def _check_request(request: Request, body: Any, run_id: str) -> RequestCheck | None:
+    """RS-2: score the request against the agent's request risk policy and record it. Observe only: the
+    request is always forwarded. ``None`` when enforcement is off, no gate is registered or no policy applies."""
+    if not proxy_enforcement_enabled():
+        return None
+    gate = resolve_enforcer(request.headers, run_id=run_id).gate
+    if gate is None:
+        return None
+    # Off the event loop: the scan and the ledger write are blocking work, and no other request waits on them.
+    return await run_in_threadpool(
+        request_checker().check, body, request.headers, gate=gate, run_id=run_id)
+
+
+async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> RequestCheck | None:
+    """RS-2 for OpenAI chat completions: the same check, on the same agent policy. Other OpenAI paths pass.
+
+    Only the Shield-guarded route forwards OpenAI traffic to OpenAI. With the guard off, `/v1/*` goes to the
+    Anthropic catch-all, which is not an OpenAI path, so there is nothing to check there."""
+    if path.rstrip("/") != "chat/completions" or not body_bytes:
+        return None
+    try:
+        body = json.loads(body_bytes)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(body, dict):
+        return None
+    return await _check_request(request, body, request.headers.get("x-byoai-session-id") or "openai-chat")
+
+
+def _traced(headers: dict, check: RequestCheck | None) -> dict:
+    """``headers`` plus the trace id of the request check, so a caller can tie a call to its verdict."""
+    return headers if check is None else {**headers, TRACE_HEADER: check.trace_id}
+
+
 _BASE_DROP = ("host", "content-length", "accept-encoding", "connection")
 
 
@@ -559,7 +595,7 @@ async def proxy_count_tokens(request: Request):
 
 
 async def proxy_openai_compat_request(
-    request: Request, raw_body: dict
+    request: Request, raw_body: dict, request_check: RequestCheck | None = None
 ) -> Response | StreamingResponse:
     """
     Handle a request whose model is configured to route to an OpenAI-spec
@@ -667,7 +703,8 @@ async def proxy_openai_compat_request(
                 await res.aclose()
 
         return StreamingResponse(
-            stream_translated(), status_code=200, media_type="text/event-stream"
+            stream_translated(), status_code=200, media_type="text/event-stream",
+            headers=_traced({}, request_check),
         )
     else:
         try:
@@ -686,7 +723,8 @@ async def proxy_openai_compat_request(
             )
         )
         return Response(
-            content=json.dumps(anthropic_resp), status_code=200, media_type=JSON_MEDIA_TYPE
+            content=json.dumps(anthropic_resp), status_code=200, media_type=JSON_MEDIA_TYPE,
+            headers=_traced({}, request_check),
         )
 
 
@@ -824,8 +862,11 @@ async def proxy_claude_messages(request: Request):
 
     requested_model = raw_body.get("model", "")
 
+    # RS-2: the request is checked as the client sent it, before any remap or optimisation changes it.
+    request_check = await _check_request(request, raw_body, derive_session_id(request, raw_body))
+
     if requested_model in OPENAI_COMPAT_MODELS:
-        return await proxy_openai_compat_request(request, raw_body)
+        return await proxy_openai_compat_request(request, raw_body, request_check)
 
     if requested_model in MODEL_MAP:
         remapped = MODEL_MAP[requested_model]
@@ -1032,7 +1073,7 @@ async def proxy_claude_messages(request: Request):
         return StreamingResponse(
             stream_and_close(),
             status_code=res.status_code,
-            headers=clean_response_headers(dict(res.headers)),
+            headers=_traced(clean_response_headers(dict(res.headers)), request_check),
         )
     else:
         try:
@@ -1087,7 +1128,7 @@ async def proxy_claude_messages(request: Request):
                         return Response(
                             content=json.dumps(gated),
                             status_code=res.status_code,
-                            headers=clean_response_headers(dict(res.headers)),
+                            headers=_traced(clean_response_headers(dict(res.headers)), request_check),
                             media_type=JSON_MEDIA_TYPE,
                         )
             except (json.JSONDecodeError, AttributeError):
@@ -1097,7 +1138,7 @@ async def proxy_claude_messages(request: Request):
         return Response(
             content=res.content,
             status_code=res.status_code,
-            headers=clean_response_headers(dict(res.headers)),
+            headers=_traced(clean_response_headers(dict(res.headers)), request_check),
         )
 
 
@@ -1365,6 +1406,7 @@ async def proxy_openai_guarded(request: Request):
     headers = _fwd_headers(request, gate.drop_encoding)
     if gate.drop_encoding:
         headers["content-type"] = "application/json"
+    request_check = await _check_openai_chat(request, gate.parse, path)
     url = f"{shield_gw.openai_upstream()}/v1/{path}"
     if request.url.query:
         url = f"{url}?{request.url.query}"
@@ -1387,7 +1429,7 @@ async def proxy_openai_guarded(request: Request):
             await res.aclose()
 
     return StreamingResponse(relay(), status_code=res.status_code,
-                             headers=clean_response_headers(dict(res.headers)))
+                             headers=_traced(clean_response_headers(dict(res.headers)), request_check))
 
 
 @app.api_route("/v1/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
