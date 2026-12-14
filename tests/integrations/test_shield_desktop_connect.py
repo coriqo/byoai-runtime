@@ -298,3 +298,19 @@ def test_windows_registry_enrolment_counts_as_managed(tmp_path, monkeypatch):
     from byoai.integrations import shield_enrol
     monkeypatch.setattr(shield_enrol, "_read_registry", lambda: {"EnrolToken": "x"})
     assert sh.coriqo_managed_reason(make_cfg(tmp_path)) == "your organisation's device management"
+
+
+@pytest.mark.parametrize("status, answer, says", [
+    (409, {"detail": "This computer is already linked."}, "This computer is already linked."),
+    (409, {}, "already linked in that workspace"),
+    (402, {"detail": {"limit": 3}}, "device limit is reached (3)"),
+])
+def test_a_refused_link_says_what_coriqo_said(status, answer, says):
+    """A 409 is a conflict (usually already linked), not a plan limit: Shield shows Coriqo's reason."""
+    def http(method, url, headers, body):
+        return (200, {"nonce": "n"}) if url.endswith("/nonce") else (status, answer)
+    c = sc.Connector(http=http, prove=lambda n, t: ("pk", "sig"), enrol=lambda b, t: {})
+    with pytest.raises(sc.ConnectError) as e:
+        c._finish("https://coriqo.test", "tok", "acme")
+    assert says in str(e.value)
+    assert ("device limit" in str(e.value)) == (status == 402)
