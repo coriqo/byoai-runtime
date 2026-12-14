@@ -4539,6 +4539,11 @@ def main() -> None:  # console-script entrypoint: byoai-shield
         from byoai.integrations import shield_enrol
         raise SystemExit(shield_enrol.run_enrol(_sys.argv[2:]))
 
+    if len(_sys.argv) > 1 and _sys.argv[1] == "doctor":
+        # `byoai-shield doctor [--json]`: what is wrong with this computer's Shield, and the fix.
+        from byoai.integrations import shield_doctor
+        raise SystemExit(shield_doctor.main(_sys.argv[2:]))
+
     if len(_sys.argv) > 1 and _sys.argv[1] == "link-host":
         # `byoai-shield link-host [allow|deny <host>]`: the Coriqo addresses waiting for this person.
         from byoai.integrations import shield_link_hosts
