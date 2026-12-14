@@ -306,6 +306,10 @@ route that is not named here, such as image or audio generation, is not scored):
   no model (files, `count_tokens`) passes. Case and trailing-slash variants of `/v1/messages` are scored.
 - **Every new turn.** The check reads all user and tool messages after the last assistant message, not only the
   last one. Text is capped per part and in total; when the cap is reached the newest turn has been read first.
+- **Oversized requests.** With the built-in rules, a request with a text part over 64 KB, or more than 256 KB in
+  all, is recorded as not evaluated (part of it was not checked) and follows the posture, not scored as clean.
+- **Odd paths.** A POST whose path has an empty or dot segment (`//`, `/./`, `/../`, or their percent-encoded
+  forms) is refused with a 400 in enforce, so a path cannot be routed one way here and another upstream.
 - **Compressed bodies.** A request body with a content encoding (for example gzip) on the unguarded OpenAI
   route is recorded as unreadable and follows the posture.
 - **The mode** is on the verdict: `evaluation.mode` on the batch, and `enforcement` on the local ledger entry.

@@ -123,6 +123,11 @@ def _blocks(content: Any) -> Iterable[str]:
 
 
 def request_texts(body: Any) -> list[tuple[str, str]]:
+    """The texts of :func:`request_texts_checked`, without the truncation flag."""
+    return request_texts_checked(body)[0]
+
+
+def request_texts_checked(body: Any) -> tuple[list[tuple[str, str]], bool]:
     """``[(role, text)]`` for the system prompt and **every new turn**: the user and tool messages after the
     last assistant message.
 
@@ -131,20 +136,28 @@ def request_texts(body: Any) -> list[tuple[str, str]]:
     were sent, so a long chat is not re-read in full on every call. A final assistant message (a prefill) is
     skipped: the turn is the user and tool messages before it.
     Each part is cut at :data:`MAX_PART_CHARS` and the total at :data:`MAX_TOTAL_CHARS`; when the total runs out
-    the newest turn has been read first, and the system prompt is read last. Never raises.
+    the newest turn has been read first, and the system prompt is read last. Never raises. The second value is
+    ``True`` when any text was cut or skipped by those caps, so the caller can treat the request as only partly read.
     """
     if not isinstance(body, dict):
-        return []
+        return [], False
     # Collect in priority order, newest turn first and the system prompt last, so padding earlier messages
     # cannot use up the character budget before the final message is read. Then restore reading order.
     picked: list[tuple[int, str, str]] = []  # (reading position, role, text)
     total = 0
+    truncated = False
 
     def add(role: str, text: str, pos: int) -> None:
-        nonlocal total
-        if not text or total >= MAX_TOTAL_CHARS:
+        nonlocal total, truncated
+        if not text:
             return
-        text = text[: min(MAX_PART_CHARS, MAX_TOTAL_CHARS - total)]
+        if total >= MAX_TOTAL_CHARS:
+            truncated = True
+            return
+        room = min(MAX_PART_CHARS, MAX_TOTAL_CHARS - total)
+        if len(text) > room:
+            truncated = True
+        text = text[:room]
         total += len(text)
         picked.append((pos, role, text))
 
@@ -166,7 +179,7 @@ def request_texts(body: Any) -> list[tuple[str, str]]:
     for sub, text in enumerate(_blocks(system) if system is not None else ()):
         add("system", text, sub)
     picked.sort(key=lambda item: item[0])
-    return [(role, text) for _, role, text in picked]
+    return [(role, text) for _, role, text in picked], truncated
 
 
 # -- patterns ------------------------------------------------------------------

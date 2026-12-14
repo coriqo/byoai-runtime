@@ -345,3 +345,29 @@ def test_padding_earlier_messages_cannot_starve_the_final_message():
     texts = [t for _role, t in request_texts(body)]
     assert any("FINAL-PAYLOAD" in t for t in texts)
     assert texts[-1] == "FINAL-PAYLOAD"  # reading order is kept
+
+
+def test_text_cut_by_a_size_cap_is_reported():
+    from byoai.recorder.request_lineage import request_texts_checked
+    _texts, cut = request_texts_checked({"messages": [{"role": "user", "content": "x" * 70_000}]})
+    assert cut is True
+    _texts, cut = request_texts_checked({"messages": [{"role": "user", "content": "hello"}]})
+    assert cut is False
+
+
+@pytest.mark.parametrize("path", ["/v1/messages//batches", "/v1/messages/%2e%2e/batches", "/v1/%2e/complete"])
+def test_a_path_with_empty_or_dot_segments_is_refused_in_enforce(proxy, path):
+    client, seen, box = proxy
+    set_gate()
+    res = client.post(path, headers={"x-api-key": "k"}, json=anthropic_body("hi"))
+    assert res.status_code == 400 and seen == []
+
+
+def test_a_request_larger_than_the_builtin_rules_read_is_not_evaluated(proxy, monkeypatch):
+    client, seen, box = proxy
+    monkeypatch.delenv("BYOAI_SHIELD_GUARD", raising=False)
+    set_gate()
+    res = client.post("/v1/messages", headers={"x-api-key": "k"}, json=anthropic_body("x" * 70_000 + BAD))
+    assert res.status_code == 403 and seen == []
+    [row] = rows(box)
+    assert_not_evaluated(row) and "not checked" in row["evaluation"]["not_evaluated_reason"]

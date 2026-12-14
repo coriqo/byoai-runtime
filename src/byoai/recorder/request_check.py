@@ -62,6 +62,7 @@ from .request_lineage import (
     compile_patterns,
     extract_lineage,
     request_texts,
+    request_texts_checked,
 )
 from .schema import new_trace_id
 from .verdicts import verdict_recorder
@@ -378,7 +379,9 @@ class RequestChecker:
             header = headers.get(LINEAGE_HEADER) if hasattr(headers, "get") else None
             if isinstance(body, dict) and body.get(_UNREADABLE) is True:
                 raise _UnreadableInput
-            texts = request_texts(body)
+            texts, truncated = request_texts_checked(body)
+            if truncated and policy.evaluator == BUILTIN:
+                raise _PartlyRead
             lineage = extract_lineage(texts, policy.lineage, header=header)
             if policy.evaluator == "openguardrails":
                 outcome = self._ogr.evaluate(OgrRequest(
@@ -399,6 +402,9 @@ class RequestChecker:
         except TimeoutError:
             status, reason, score, labels = (
                 "timeout", f"the built-in rules ran past the {policy.timeout_ms} ms limit", None, ())
+        except _PartlyRead:
+            status, reason, score, labels = (
+                "error", "the request is larger than the built-in rules read, so part of it was not checked", None, ())
         except _UnreadableInput:
             status, reason, score, labels = "error", "the request input has no item the check can read", None, ()
         except Exception:  # noqa: BLE001
@@ -476,6 +482,10 @@ def _decide(policy: RequestPolicy, status: str, score: float | None, *, posture:
 #: Marks input the check cannot read. A key object, not a string: client JSON can only carry string keys,
 #: so a caller cannot set it on a body to skip scoring.
 _UNREADABLE = object()
+
+
+class _PartlyRead(Exception):
+    """A size cap cut or skipped part of the request, so the built-in rules did not read all of it."""
 
 
 class _UnreadableInput(Exception):

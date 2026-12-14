@@ -12,7 +12,13 @@ from typing import Any
 import httpx
 import redis.asyncio as redis
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -1510,6 +1516,11 @@ async def proxy_catch_all(request: Request, path: str):
     norm = path.strip("/").lower()
     request_check = None
     if request.method == "POST":
+        # A path with an empty or dot segment ("messages//batches", "messages/../batches") could be routed one
+        # way here and normalised to another route upstream. Under enforce such a path is refused, not guessed at.
+        if _enforcing(request) and any(seg in ("", ".", "..") for seg in norm.split("/")):
+            return JSONResponse(status_code=400, content={"error": {
+                "type": "invalid_request_error", "message": "This request path is not accepted."}})
         # Trailing-slash and case variants of the guarded routes take the same road. They are guarded when the
         # Shield guard is on, and also whenever a request check in enforce applies.
         enforcing = _enforcing(request)
