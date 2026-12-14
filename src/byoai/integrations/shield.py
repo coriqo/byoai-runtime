@@ -4591,6 +4591,13 @@ def main() -> None:  # console-script entrypoint: byoai-shield
     ap.add_argument("--remove-login-item", action="store_true",
                     help="stop starting Shield at login (macOS), then exit")
     args = ap.parse_args()
+    # A bare word is a mistyped or newer command, not a ledger path: say so
+    # rather than starting a second service that fails on the port.
+    if "/" not in args.ledger and "\\" not in args.ledger and "." not in args.ledger \
+            and not Path(args.ledger).exists():
+        ap.error(f"unknown command {args.ledger!r}. Commands: enrol, doctor, link-host, "
+                 "approve-browser, install-native-host, unpair-browser, capture, discover. "
+                 "An older Shield may not have this command yet.")
     from byoai.integrations.shield_launcher import log_output_without_console
     log_output_without_console(DATA_DIR)
     if args.install_login_item or args.remove_login_item:
