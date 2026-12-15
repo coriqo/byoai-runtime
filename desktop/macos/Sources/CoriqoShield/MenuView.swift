@@ -19,7 +19,11 @@ struct MenuView: View {
                 if model.coriqo != nil && model.state != .stopped {
                     // Shield's own Coriqo page (/coriqo/connect), in the browser: sign in (no token to
                     // paste) and the address it uses; once connected, the workspace and Disconnect.
-                    SecondaryButton(title: model.coriqo?.connected == true ? "Coriqo connection" : "Connect to Coriqo") {
+                    // Connected: the workspace and Disconnect. Skipped: a quiet "Sign in",
+                    // since they already said Shield alone is enough. Otherwise: the offer.
+                    SecondaryButton(title: model.coriqo?.connected == true ? "Coriqo connection"
+                                    : model.coriqo?.skipped == true ? "Sign in to Coriqo"
+                                    : "Connect to Coriqo") {
                         NSWorkspace.shared.open(URL(string: "coriqo/connect", relativeTo: ShieldModel.base)!)
                     }
                 }
@@ -184,7 +188,8 @@ struct MenuView: View {
 struct SecondaryButton: View {
     let title: String
     let action: () -> Void
-    @State private var hover = false
+    @StateObject private var hoverFlag = HoverFlag()
+    private var hover: Bool { hoverFlag.on }
     var body: some View {
         Button(action: action) {
             Text(title).font(.system(size: Size.textSm, weight: .medium))
@@ -195,7 +200,7 @@ struct SecondaryButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { hoverFlag.on = $0 }
     }
 }
 
@@ -204,7 +209,8 @@ struct IconButton: View {
     let symbol: String
     let label: String
     let action: () -> Void
-    @State private var hover = false
+    @StateObject private var hoverFlag = HoverFlag()
+    private var hover: Bool { hoverFlag.on }
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: Size.iconRow)).foregroundStyle(Brand.inkSoft)
@@ -213,8 +219,12 @@ struct IconButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover = $0 }
+        .onHover { hoverFlag.on = $0 }
         .help(label)
         .accessibilityLabel(label)
     }
 }
+
+/// Hover state as an ObservableObject: `@State` is a macro in the newest SDKs and needs the
+/// SwiftUIMacros plugin, which the Command Line Tools alone do not ship, so this builds either way.
+final class HoverFlag: ObservableObject { @Published var on = false }

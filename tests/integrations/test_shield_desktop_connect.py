@@ -310,6 +310,83 @@ def test_windows_registry_enrolment_counts_as_managed(tmp_path, monkeypatch):
     assert sh.coriqo_managed_reason(make_cfg(tmp_path)) == "your organisation's device management"
 
 
+def _skip(base, on, origin=None):
+    req = urllib.request.Request(base + "/api/coriqo/skip", method="POST",
+                                 data=json.dumps({"on": on}).encode(),
+                                 headers={"Content-Type": "application/json",
+                                          "Origin": base if origin is None else origin})
+    try:
+        r = urllib.request.urlopen(req, timeout=10)
+        return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def test_skip_for_now_leaves_shield_working_and_stops_the_asking(tmp_path, coriqo):
+    """The person carries on without Coriqo: nothing is sent, nothing is enrolled, and the
+    page and the menu bar app go quiet instead of pressing them to connect."""
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    page = _get(base + "/coriqo/connect")[2]
+    assert "Skip for now" in page and "Sign in to Coriqo" in page
+
+    assert _skip(base, True) == (200, {"skipped": True})
+    assert sc.skipped_at(cfg.key_dir.parent) is not None
+    assert load_enrollment_state(cfg.key_dir) is None          # nothing was enrolled
+    assert json.loads(_get(base + "/api/coriqo")[2])["skipped"] is True
+
+    page = _get(base + "/coriqo/connect")[2]
+    assert "Not signed in. Shield works fully without it." in page
+    assert "You can close this tab." in page
+    assert "Skip for now" not in page                           # nothing left to skip
+    assert "Sign in to Coriqo" in page                          # the way back stays
+
+    # Pressing Sign in is the newer choice, so the skip is forgotten even if it goes no further.
+    _start(base)
+    assert sc.skipped_at(cfg.key_dir.parent) is None
+    assert json.loads(_get(base + "/api/coriqo")[2])["skipped"] is False
+    assert "Skip for now" in _get(base + "/coriqo/connect")[2]
+
+
+def test_a_skip_keeps_the_saved_address_and_only_shields_own_page_can_set_it(tmp_path, coriqo, monkeypatch):
+    """The address and the skip share one file: saving or clearing either leaves the other."""
+    monkeypatch.delenv("BYOAI_CORIQO_URL")
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    data = cfg.key_dir.parent
+    assert _skip(base, True, origin="https://evil.test")[0] == 403   # not from another site
+    assert sc.skipped_at(data) is None
+
+    sc.save_address(data, coriqo.base)
+    assert _skip(base, True) == (200, {"skipped": True})
+    assert sc.saved_address(data) == coriqo.base                     # the skip kept the address
+    sc.save_address(data, "")                                        # back to the default
+    assert sc.saved_address(data) is None and sc.skipped_at(data) is not None
+
+    assert _skip(base, False) == (200, {"skipped": False})            # and the skip can be undone
+    assert sc.skipped_at(data) is None
+    assert not sc.settings_path(data).exists()                        # nothing left to remember
+    for bad in ("yes", 1, None):
+        req = urllib.request.Request(base + "/api/coriqo/skip", method="POST",
+                                     data=json.dumps({"on": bad}).encode(),
+                                     headers={"Content-Type": "application/json", "Origin": base})
+        with pytest.raises(urllib.error.HTTPError) as e:
+            urllib.request.urlopen(req, timeout=10)
+        assert e.value.code == 400, bad
+
+
+def test_a_connected_computer_never_shows_the_skip(tmp_path, coriqo):
+    """Connected wins over a skip left from before: the page still offers Disconnect."""
+    cfg = make_cfg(tmp_path)
+    base = _serve(cfg)
+    assert _skip(base, True)[0] == 200
+    _connect(base)
+    page = _get(base + "/coriqo/connect")[2]
+    assert "Skip for now" not in page and "You can close this tab." not in page
+    assert "Disconnect from Coriqo" in page
+    assert json.loads(_get(base + "/api/coriqo")[2])["connected"] is True
+
+
 @pytest.mark.parametrize("status, answer, says", [
     (409, {"detail": "This computer is already linked."}, "This computer is already linked."),
     (409, {}, "already linked in that workspace"),

@@ -56,29 +56,63 @@ def settings_path(data_dir) -> Path:
     return Path(data_dir) / "coriqo.json"
 
 
-def saved_address(data_dir) -> str | None:
+def _settings(data_dir) -> dict:
+    """What the file holds, or {} when it is missing or unreadable. The address and the
+    skip live together, so saving one never drops the other."""
     import json
     try:
-        v = json.loads(settings_path(data_dir).read_text()).get("coriqo_url")
-    except (OSError, ValueError, AttributeError):
-        return None
+        d = json.loads(settings_path(data_dir).read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _write_settings(data_dir, d: dict) -> None:
+    import json
+    path = settings_path(data_dir)
+    if not d:  # nothing left to remember: leave no file behind
+        path.unlink(missing_ok=True)
+        return
+    Path(data_dir).mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
+    tmp.write_text(json.dumps(d))
+    os.replace(tmp, path)
+
+
+def saved_address(data_dir) -> str | None:
+    v = _settings(data_dir).get("coriqo_url")
     return v if isinstance(v, str) and v.strip() else None
 
 
 def save_address(data_dir, url: str | None) -> str:
     """Keep the person's Coriqo address (checked first), or forget it (None/empty: the default).
     Returns the address now in use."""
-    import json
-    path = settings_path(data_dir)
+    d = _settings(data_dir)
     if not url or not url.strip():
-        path.unlink(missing_ok=True)
+        d.pop("coriqo_url", None)
+        _write_settings(data_dir, d)
         return DEFAULT_BASE
     clean = check_address(url)
-    Path(data_dir).mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}")
-    tmp.write_text(json.dumps({"coriqo_url": clean}))
-    os.replace(tmp, path)
+    _write_settings(data_dir, {**d, "coriqo_url": clean})
     return clean
+
+
+def skipped_at(data_dir) -> float | None:
+    """When the person last chose to carry on without Coriqo, or None if they never did."""
+    v = _settings(data_dir).get("skipped_at")
+    return float(v) if isinstance(v, (int, float)) and v > 0 and not isinstance(v, bool) else None
+
+
+def set_skipped(data_dir, on: bool, now: float | None = None) -> None:
+    """Remember that the person chose to carry on without Coriqo, or forget it. Nothing is
+    sent anywhere and no enrolment is touched: this is only what the UI says next time."""
+    import time
+    d = _settings(data_dir)
+    if on:
+        d["skipped_at"] = float(time.time() if now is None else now)
+    else:
+        d.pop("skipped_at", None)
+    _write_settings(data_dir, d)
 
 
 def address_source(env: dict | None = None, data_dir=None) -> str:
@@ -328,6 +362,8 @@ input{width:100%;min-height:var(--target-min);margin-top:var(--space-sm);padding
 #msg{margin-top:var(--space-md);font-size:var(--text-sm)}
 #msg:empty{display:none}
 .fine{margin-top:var(--space-lg);font-size:var(--text-sm);color:var(--ink-soft);text-align:center}
+.quiet{margin-top:var(--space-xl);padding-top:var(--space-lg);border-top:1px solid var(--line)}
+.quiet .fine{margin-top:var(--space-sm);text-align:left}
 """
 
 _SEAL = ('<svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" '

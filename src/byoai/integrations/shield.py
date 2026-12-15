@@ -3187,6 +3187,17 @@ def _desktop_base(cfg: ShieldConfig | None = None) -> str:
     return base
 
 
+#: The Coriqo page's own buttons: start the sign-in, and save or reset the address. Shared by
+#: the page that asks and the calm one after a skip, so the way back is the same on both.
+_CONNECT_JS = ("<script>document.getElementById('go').onclick=async()=>{"
+               "document.getElementById('msg').textContent='Opening Coriqo…';"
+               "const b=await post('/api/coriqo/connect');if(b&&b.url)location.href=b.url};"
+               "const s=document.getElementById('save');if(s){s.onclick=async()=>{"
+               "if(await post('/api/coriqo/address',{url:document.getElementById('addr').value}))location.reload()};"
+               "document.getElementById('reset').onclick=async()=>{"
+               "if(await post('/api/coriqo/address',{url:''}))location.reload()}}</script>")
+
+
 def _desktop_connector(cfg: ShieldConfig, feed: Any, publisher: Any):
     """The sign-in state for /coriqo/connect, wired to this Shield's key and publisher."""
     import platform
@@ -3591,7 +3602,12 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             marketing link. Nothing secret is stored or returned: the Mac is
             identified by its own key after a one-time enrolment."""
             import os
+
+            from byoai.integrations import shield_connect as sc
             return {**publisher.status(),
+                    # The person chose to carry on without Coriqo: the menu bar app then
+                    # offers a quiet Sign in instead of pressing them to connect.
+                    "skipped": sc.skipped_at(cfg.key_dir.parent) is not None,
                     "marketing_url": os.environ.get("BYOAI_CORIQO_MARKETING_URL")
                     or "https://coriqo.com"}
 
@@ -3788,6 +3804,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             if self.path.split("?")[0] == "/api/coriqo/address":
                 self._coriqo_address()
+                return
+            if self.path.split("?")[0] == "/api/coriqo/skip":
+                self._coriqo_skip()
                 return
             if self.path.split("?")[0] == "/api/coriqo/disconnect":
                 self._coriqo_disconnect()
@@ -4151,6 +4170,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             except sc.ConnectError as exc:
                 self._send(400, json.dumps({"error": str(exc)}).encode())
                 return
+            # Pressing Sign in undoes an earlier Skip: the last deliberate choice is the one
+            # the page and the menu bar app show, whether or not this sign-in is finished.
+            sc.set_skipped(cfg.key_dir.parent, False)
             self._send(200, json.dumps({"url": url}).encode())
 
         def _connect_page(self, show) -> None:
@@ -4201,19 +4223,37 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                           'address" value="' + html.escape(base or "") + '" placeholder="https://app.coriqo.io">'
                           '<div class="actions"><button id="save" class="btn secondary">Save address</button>'
                           '<button id="reset" class="btn secondary">Use app.coriqo.io</button></div></details>')
+            # The person already chose to carry on without Coriqo: say what is true of Shield
+            # here, and leave the way back without pressing for it. Same promise as the
+            # extension's popup after its Skip ("Shield works fully without it").
+            skipped = sc.skipped_at(cfg.key_dir.parent) is not None
+            if skipped:
+                observe = str(load_policy(cfg).get("mode") or "") == "observe"
+                doing = ("It records what you send to AI apps on this Mac, and seals the record here."
+                         if observe else
+                         "It checks what you send to AI apps on this Mac for secrets and personal "
+                         "details, and seals the record here.")
+                body = ("<p><b>Not signed in. Shield works fully without it.</b></p>"
+                        f"<p>{doing} Nothing leaves this Mac while you are not connected.</p>"
+                        "<p>You can close this tab. To connect later, open <b>Coriqo Shield</b> in the "
+                        "menu bar and choose <b>Connect to Coriqo</b>.</p>"
+                        f'<div class="addr"><span>Coriqo address</span><code>{host}</code></div>{change}'
+                        + (f"<p>{html.escape(problem)}</p>" if problem else "")
+                        + '<div class="actions"><button id="go" class="btn secondary">Sign in to Coriqo'
+                        '</button></div><p id="msg"></p>' + js + _CONNECT_JS)
+                show(200, "Not connected to Coriqo", body, "ok")
+                return
             body = ("<p>Sign in to Coriqo to link this computer to your workspace. Shield then sends its "
                     f'sealed record there.</p><div class="addr"><span>Coriqo address</span><code>{host}</code>'
                     f"</div>{change}"
                     + (f"<p>{html.escape(problem)}</p>" if problem else "")
                     + '<div class="actions"><button id="go" class="btn">Sign in to Coriqo</button></div>'
-                    '<p id="msg"></p>' + js
-                    + "<script>document.getElementById('go').onclick=async()=>{"
-                    "document.getElementById('msg').textContent='Opening Coriqo…';"
-                    "const b=await post('/api/coriqo/connect');if(b&&b.url)location.href=b.url};"
-                    "const s=document.getElementById('save');if(s){s.onclick=async()=>{"
-                    "if(await post('/api/coriqo/address',{url:document.getElementById('addr').value}))location.reload()};"
-                    "document.getElementById('reset').onclick=async()=>{"
-                    "if(await post('/api/coriqo/address',{url:''}))location.reload()}}</script>")
+                    '<div class="quiet"><button id="skip" class="btn secondary">Skip for now</button>'
+                    "<p class=\"fine\">Shield keeps checking and sealing on this Mac either way. You can "
+                    "connect later from the Coriqo Shield menu.</p></div>"
+                    '<p id="msg"></p>' + js + _CONNECT_JS
+                    + "<script>document.getElementById('skip').onclick=async()=>{"
+                    "if(await post('/api/coriqo/skip',{on:true}))location.reload()}</script>")
             show(200, "Connect to Coriqo", body)
 
         def _coriqo_address(self) -> None:
@@ -4242,6 +4282,22 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 self._send(400, json.dumps({"error": str(exc)}).encode())
                 return
             self._send(200, json.dumps({"url": now}).encode())
+
+        def _coriqo_skip(self) -> None:
+            """Remember that the person chose to carry on without Coriqo, or forget it
+            ({on: true|false}; own page only). Nothing is sent anywhere, no token is kept and
+            no enrolment is touched: it only decides whether this page and the menu bar app
+            ask again. IT's own enrolment is unaffected and may still connect this Mac."""
+            from byoai.integrations import shield_connect as sc
+            payload = self._read_json(1024)
+            if payload is None:
+                return
+            on = payload.get("on") if isinstance(payload, dict) else None
+            if not isinstance(on, bool):
+                self._send(400, b'{"error":"expected {on: true|false}"}')
+                return
+            sc.set_skipped(cfg.key_dir.parent, on)
+            self._send(200, json.dumps({"skipped": on}).encode())
 
         def _coriqo_disconnect(self) -> None:
             """Disconnect from Coriqo (own page only; never when IT manages the connection)."""
