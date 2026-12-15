@@ -4,7 +4,7 @@
  * Activity, the Ledger or the Timeline.
  */
 import { useEffect, useRef } from 'react'
-import { Banner, FileEvidence, HashChip, Icon, ModelChip, hasModel, modelLabel, ReceiptButton, flagTagClass, ruleLabel, tierLabel, tierTagClass, toolLabel, useFocusTrap } from './shared'
+import { Banner, FileEvidence, HashChip, Icon, ModelChip, hasModel, modelLabel, ReceiptButton, ReceiptPreviewButton, flagTagClass, ruleLabel, tierLabel, tierTagClass, toolLabel, useFocusTrap } from './shared'
 import { ToolStages } from './shared'
 import type { Item } from './shared'
 
@@ -128,6 +128,7 @@ export function Sheet({ item, onClose, onOpenTimeline }: {
           {onOpenTimeline && (
             <button className="btn primary" onClick={() => onOpenTimeline(item.id)}>Open in Timeline</button>
           )}
+          {item.seal && <ReceiptPreviewButton seal={item.seal} />}
           {item.seal && <ReceiptButton seal={item.seal} label="Download receipt" />}
         </div>
 

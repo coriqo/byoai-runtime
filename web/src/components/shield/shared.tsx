@@ -5,10 +5,12 @@
  * button. A screen reaches for these before it writes markup of its own.
  */
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { ReactNode, RefObject } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { fetchFeedPage, fetchReceipt } from '@/api/shield'
 import type { ShieldPolicy } from '@/api/shield'
+type ShieldReceiptData = Awaited<ReturnType<typeof fetchReceipt>>
 import { receiptFileName, renderReceiptHtml } from './receiptHtml'
 
 export type Item = Awaited<ReturnType<typeof fetchFeedPage>>['items'][number]
@@ -101,6 +103,8 @@ const ICON_PATH = {
   'check-circle': 'M12 21a9 9 0 100-18 9 9 0 000 18zM8 12.5l3 3 5-6',
   'alert-circle': 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 7.5v5.5M12 16.5v.1',
   'alert-triangle': 'M12 4l9 16H3zM12 10v4.5M12 17.5v.1',
+  eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 15a3 3 0 100-6 3 3 0 000 6z',
+  print: 'M7 9V4h10v5M7 17H5v-6h14v6h-2M7 14h10v6H7z',
   info: 'M12 21a9 9 0 100-18 9 9 0 000 18zM12 11v5.5M12 7.5v.1',
 } as const
 export type IconName = keyof typeof ICON_PATH
@@ -279,12 +283,7 @@ export function ReceiptButton({ seal, label = 'Receipt' }: { seal: string; label
   const dl = useMutation({
     mutationFn: async (as: 'html' | 'json') => ({ as, receipt: await fetchReceipt(seal) }),
     onSuccess: ({ as, receipt }) => {
-      if (as === 'html') {
-        downloadBlob(new Blob([renderReceiptHtml(receipt)], { type: 'text/html' }), receiptFileName(receipt))
-      } else {
-        const blob = new Blob([JSON.stringify(receipt, null, 1)], { type: 'application/json' })
-        downloadBlob(blob, `byoai-receipt-${seal}.json`)
-      }
+      if (as === 'html') saveHtml(receipt); else saveJson(receipt)
     },
   })
   return (
@@ -298,6 +297,80 @@ export function ReceiptButton({ seal, label = 'Receipt' }: { seal: string; label
       </button>
       {dl.isError && <span className="tag bad" role="alert">No receipt: {dl.error.message}</span>}
     </>
+  )
+}
+
+const saveHtml = (r: ShieldReceiptData) =>
+  downloadBlob(new Blob([renderReceiptHtml(r)], { type: 'text/html' }), receiptFileName(r))
+const saveJson = (r: ShieldReceiptData) =>
+  downloadBlob(new Blob([JSON.stringify(r, null, 1)], { type: 'application/json' }), `byoai-receipt-${r.seal}.json`)
+
+/** Opens the receipt inside the app: the same page the download gives. */
+export function ReceiptPreviewButton({ seal }: { seal: string }) {
+  const [receipt, setReceipt] = useState<ShieldReceiptData | null>(null)
+  const dl = useMutation({ mutationFn: () => fetchReceipt(seal), onSuccess: setReceipt })
+  return (
+    <>
+      <button onClick={() => dl.mutate()} disabled={dl.isPending || !seal} className="btn sm icon">
+        <Icon name="eye" size={16} />{dl.isPending ? 'Preparing…' : 'Preview receipt'}
+      </button>
+      {dl.isError && <span className="tag bad" role="alert">No receipt: {dl.error.message}</span>}
+      {receipt && <ReceiptPreview receipt={receipt} onClose={() => setReceipt(null)} />}
+    </>
+  )
+}
+
+/**
+ * The receipt in a dialog. The page shows in an iframe with `sandbox=""`: no
+ * scripts, no forms, its own opaque origin. Printing goes through a second,
+ * hidden frame that may be printed but still runs nothing. Esc closes it and
+ * focus goes back to the button that opened it.
+ */
+export function ReceiptPreview({ receipt, onClose }: { receipt: ShieldReceiptData; onClose: () => void }) {
+  const html = renderReceiptHtml(receipt)
+  const boxRef = useRef<HTMLDivElement>(null)
+  const closeRef = useRef<HTMLButtonElement>(null)
+  const printRef = useRef<HTMLIFrameElement>(null)
+  useFocusTrap(boxRef, closeRef)
+  useEffect(() => {
+    // Capture phase, so Esc closes the preview and not the record sheet under it.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.stopImmediatePropagation()
+      onClose()
+    }
+    window.addEventListener('keydown', onKey, true)
+    return () => window.removeEventListener('keydown', onKey, true)
+  }, [onClose])
+  const print = () => {
+    const f = printRef.current
+    if (!f) return
+    f.srcdoc = html
+    f.onload = () => { f.contentWindow?.focus(); f.contentWindow?.print() }
+  }
+  return createPortal(
+    <div className="dialog-backdrop receipt-backdrop" onClick={e => { if (e.target === e.currentTarget) onClose() }}>
+      <div ref={boxRef} className="dialog receipt-dialog" role="dialog" aria-modal="true" aria-labelledby="receipt-h">
+        <header className="receipt-dialog-head">
+          <h2 id="receipt-h">Receipt preview</h2>
+          <button ref={closeRef} className="btn ghost sm icon" onClick={onClose} aria-label="Close preview">
+            <Icon name="close" size={16} />
+          </button>
+        </header>
+        <iframe className="receipt-frame" title="Receipt" sandbox="" srcDoc={html} />
+        <iframe ref={printRef} className="receipt-print" title="Receipt for printing" aria-hidden="true" tabIndex={-1}
+          sandbox="allow-same-origin allow-modals" />
+        <div className="dialog-actions">
+          <button className="btn ghost sm" onClick={() => saveJson(receipt)}
+            aria-label="Download JSON (for verification)">JSON</button>
+          <button className="btn sm icon" onClick={print}><Icon name="print" size={16} />Print / Save as PDF</button>
+          <button className="btn primary sm icon" onClick={() => saveHtml(receipt)}>
+            <Icon name="download" size={16} />Download receipt
+          </button>
+        </div>
+      </div>
+    </div>,
+    document.body,
   )
 }
 

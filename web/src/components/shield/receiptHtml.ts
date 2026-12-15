@@ -23,13 +23,54 @@ const EMBED_KEYS = new Set(['chars', 'date', 'flags', 'identity', 'interaction',
 const str = (v: unknown) => (typeof v === 'string' ? v : '')
 
 /** What Shield did with the message, in the app's plain words. */
-export function actionLabel(p: Record<string, unknown>): string {
+export type Outcome = 'unchanged' | 'replaced' | 'blocked'
+
+export function outcomeOf(p: Record<string, unknown>): { kind: Outcome; count?: number } {
   const verdict = str(p.verdict)
-  if (p.status === 'blocked' || verdict === 'blocked') return 'Blocked. The message did not leave this Mac.'
+  if (p.status === 'blocked' || verdict === 'blocked') return { kind: 'blocked' }
   const n = /^redacted\((\d+)\)$/.exec(verdict)?.[1]
-  if (n || verdict === 'redacted')
-    return n ? `Personal details replaced before sending (${n}).` : 'Personal details replaced before sending.'
+  if (n) return { kind: 'replaced', count: Number(n) }
+  if (verdict === 'redacted') return { kind: 'replaced' }
+  return { kind: 'unchanged' }
+}
+
+const BADGE: Record<Outcome, string> = {
+  unchanged: 'Sent unchanged', replaced: 'Personal details replaced', blocked: 'Blocked',
+}
+
+export function actionLabel(p: Record<string, unknown>): string {
+  const o = outcomeOf(p)
+  if (o.kind === 'blocked') return 'Blocked. The message did not leave this Mac.'
+  if (o.kind === 'replaced')
+    return o.count ? `Personal details replaced before sending (${o.count}).` : 'Personal details replaced before sending.'
   return 'Sent unchanged.'
+}
+
+/**
+ * The sealed date and time are UTC. People read local time, so the receipt
+ * shows local time with the zone named, and UTC in small print.
+ */
+export function receiptTime(p: Record<string, unknown>, timeZone?: string) {
+  const date = str(p.date), ts = str(p.ts)
+  const at = /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:\d{2}(:\d{2})?$/.test(ts)
+    ? new Date(`${date}T${ts}Z`) : null
+  if (!at || Number.isNaN(at.getTime())) return null
+  const opt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { timeZone, ...o })
+  const zoneOf = (style: 'short' | 'shortOffset') => new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: style })
+    .formatToParts(at).find(x => x.type === 'timeZoneName')?.value ?? ''
+  const offset = zoneOf('shortOffset').replace(/^GMT/, 'UTC').replace(/^UTC[+-]0$/, 'UTC').replace('-', '\u2212') || 'UTC'
+  const name = zoneOf('short')
+  const zone = !name || /^(GMT|UTC)/.test(name) ? offset : `${name} (${offset})`
+  const ymd = opt({ year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(at)
+  const get = (t: string) => ymd.find(x => x.type === t)?.value ?? ''
+  return {
+    day: opt({ day: 'numeric', month: 'long', year: 'numeric' }).format(at),
+    isoDay: `${get('year')}-${get('month')}-${get('day')}`,
+    short: opt({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at),
+    time: opt({ hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(at),
+    zone,
+    utc: `${date} ${ts.length === 5 ? `${ts}:00` : ts} UTC`,
+  }
 }
 
 /** A flag as stored ("pii:emails") read with the app's rule labels. */
@@ -47,63 +88,137 @@ function appLabel(surface: string) {
   return { app: APP_NAME[app.toLowerCase()] ?? app, via }
 }
 
-export function receiptFileName(r: Receipt) {
-  const date = str(r.payload.date).replace(/[^0-9-]/g, '') || 'undated'
+/** When this Mac last checked the chain, in local time with the zone. */
+export function checkedAt(iso: string, timeZone?: string) {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})/.exec(iso)
+  const t = m ? receiptTime({ date: m[1], ts: m[2] }, timeZone) : null
+  return t ? `${t.day}, ${t.time} ${t.zone}` : iso
+}
+
+export function receiptFileName(r: Receipt, timeZone?: string) {
+  const date = receiptTime(r.payload, timeZone)?.isoDay || str(r.payload.date).replace(/[^0-9-]/g, '') || 'undated'
   return `coriqo-receipt-${date}-${r.seal.replace(/[^0-9a-f]/gi, '').slice(0, 8)}.html`
 }
 
-export function renderReceiptHtml(r: Receipt): string {
+const MARK = '<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="11" fill="none" stroke="currentColor" stroke-width="3.6"/><circle cx="16" cy="16" r="4.6" fill="currentColor"/></svg>'
+const TICK = '<svg class="glyph" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13" fill="currentColor"/><path d="M10.6 16.6l3.6 3.6 7.2-7.6" fill="none" stroke="var(--on-status)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+const CROSS = '<svg class="glyph" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13" fill="currentColor"/><path d="M12 12l8 8M20 12l-8 8" fill="none" stroke="var(--on-status)" stroke-width="3" stroke-linecap="round"/></svg>'
+
+const CSS = `
+:root{color-scheme:light}
+*{box-sizing:border-box}
+html{background:var(--paper-2)}
+body{margin:0;padding:var(--space-xl) var(--space-md);font-family:var(--font-ui);font-size:var(--text-base);line-height:1.55;color:var(--ink);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+.sheet{max-width:720px;margin:0 auto;background:var(--field);border:var(--hairline);border-radius:var(--radius-lg);box-shadow:var(--shadow-md);overflow:hidden}
+.top{display:flex;align-items:center;gap:var(--space-sm);padding:var(--space-md) var(--space-xl);border-bottom:var(--hairline);color:var(--ink-soft);font-size:var(--text-sm)}
+.top .brand{display:flex;align-items:center;gap:var(--space-sm);color:var(--ink);font-weight:var(--weight-semibold)}
+.top .kind{margin-left:auto}
+.mark{width:22px;height:22px;color:var(--seal);flex:none}
+.hero{padding:var(--space-xl) var(--space-xl) var(--space-lg);border-bottom:var(--hairline)}
+.badge{display:inline-flex;align-items:center;gap:var(--space-xs);padding:var(--space-xs) var(--space-md);border-radius:var(--radius-pill);font-size:var(--text-sm);font-weight:var(--weight-semibold);border:1px solid}
+.badge::before{content:"";width:8px;height:8px;border-radius:50%;background:currentColor}
+.b-unchanged{color:var(--validated-ink);background:var(--validated-bg);border-color:var(--validated-line)}
+.b-replaced{color:var(--brand-strong);background:var(--brand-tint);border-color:var(--brand-line)}
+.b-blocked{color:var(--off-scope);background:var(--off-scope-bg);border-color:var(--off-scope-line)}
+h1{font-family:var(--font-display);font-size:var(--text-xxl);font-weight:var(--weight-regular);line-height:1.2;margin:var(--space-md) 0 var(--space-sm)}
+.summary{margin:0;font-size:var(--text-md);color:var(--ink-soft);max-width:56ch}
+section{padding:var(--space-lg) var(--space-xl);border-bottom:var(--hairline);break-inside:avoid}
+h2{margin:0 0 var(--space-md);font-size:var(--text-sm);font-weight:var(--weight-semibold);color:var(--ink-soft)}
+dl{display:grid;grid-template-columns:minmax(120px,32%) 1fr;gap:var(--space-sm) var(--space-lg);margin:0}
+dt{color:var(--ink-soft)}dd{margin:0;overflow-wrap:anywhere}
+.chips{display:flex;flex-wrap:wrap;gap:var(--space-xs);list-style:none;margin:0;padding:0}
+.chips li{padding:2px var(--space-sm);border-radius:var(--radius-pill);background:var(--paper);border:var(--hairline);font-size:var(--text-sm)}
+.small{display:block;font-size:var(--text-xs);color:var(--ink-soft)}
+.proof{display:flex;gap:var(--space-md);align-items:flex-start;padding:var(--space-md) var(--space-lg);border-radius:var(--radius);border:1px solid;margin-bottom:var(--space-md)}
+.proof.ok{background:var(--validated-bg);border-color:var(--validated-line)}
+.proof.bad{background:var(--off-scope-bg);border-color:var(--off-scope-line)}
+.proof .glyph{width:28px;height:28px;flex:none}
+.proof.ok .glyph{color:var(--validated)}.proof.bad .glyph{color:var(--off-scope)}
+.proof strong{display:block;font-size:var(--text-md)}
+.proof p{margin:0;color:var(--ink-soft)}
+code{font-family:var(--font-mono);font-size:var(--text-sm)}
+.seal{display:block;margin-top:var(--space-xs);padding:var(--space-sm) var(--space-md);background:var(--paper);border:var(--hairline);border-radius:var(--radius-sm);font-size:var(--text-xs);word-break:break-all}
+footer{padding:var(--space-lg) var(--space-xl);font-size:var(--text-sm);color:var(--ink-soft)}
+footer p{margin:0 0 var(--space-xs)}
+@media (max-width:560px){
+ body{padding:0}
+ .sheet{border:0;border-radius:0;box-shadow:none}
+ .top,.hero,section,footer{padding-left:var(--space-md);padding-right:var(--space-md)}
+ .top .kind{display:none}
+ h1{font-size:var(--text-xl)}
+ dl{grid-template-columns:1fr;gap:0}
+ dd{margin-bottom:var(--space-sm)}
+}
+@page{margin:14mm}
+@media print{
+ html,body{background:var(--field)}
+ body{padding:0}
+ .sheet{max-width:none;border:0;border-radius:0;box-shadow:none}
+ .top,.hero,section,footer{padding-left:0;padding-right:0}
+}
+`
+
+export function renderReceiptHtml(r: Receipt, opts: { timeZone?: string } = {}): string {
   const p = r.payload
   const { app, via } = appLabel(str(p.surface))
   const model = p.model && typeof p.model === 'object' ? modelLabel({ model: p.model as never }) : 'Not identified'
   const flags = flagLabels(p.flags)
   const ok = r.self_check.entry_hash_ok && r.self_check.chain_intact
-  const when = [str(p.date), str(p.ts)].filter(Boolean).join(' at ') || 'Not recorded'
+  const t = receiptTime(p, opts.timeZone)
+  const out = outcomeOf(p)
   const chars = typeof p.chars === 'number' ? `${p.chars.toLocaleString('en-US')} characters` : null
+  const appName = app || 'an AI app'
+  const did = out.kind === 'blocked' ? 'blocked before it left this Mac'
+    : out.kind === 'replaced' ? 'sent with personal details replaced' : 'sent unchanged'
+  const summary = `${t ? `On ${t.day} at ${t.short}, a` : 'A'} message to ${appName} was checked and ${did}.`
 
   // Data only, never executed. Only known fields go in (never text or text_hmac);
   // "<" is escaped so no tag can close the block.
   const safePayload = Object.fromEntries(Object.entries(p).filter(([k]) => EMBED_KEYS.has(k)))
   const data = JSON.stringify({ ...r, payload: safePayload }).replace(/</g, '\\u003c')
 
-  const row = (k: string, v: string) => `<tr><th scope="row">${esc(k)}</th><td>${v}</td></tr>`
-  const rows = [
-    row('When', esc(when)),
-    row('AI app', esc(app || 'Not recorded') + (via ? ` <span class="soft">(${esc(via)})</span>` : '')),
-    row('Model', esc(model)),
-    row('What Shield did', `<strong>${esc(actionLabel(p))}</strong>`),
-    row('Details found', flags.length
-      ? `<ul>${flags.map(f => `<li>${esc(f)}</li>`).join('')}</ul>`
-      : 'None'),
-    chars ? row('Message length', esc(chars)) : '',
-    row('Sealed record', ok
-      ? '<span class="ok">Verified.</span> The record matches its seal and the sealed chain is intact.'
-      : '<span class="bad">Did not verify.</span> Check the JSON receipt with coriqo-verify.'),
-    row('Record number', esc(`${r.height} of ${r.self_check.chain_height}`)),
-    row('Seal', `<code>${esc(r.seal.slice(0, 12))}</code>`),
-  ].join('')
-
+  const item = (k: string, v: string) => `<dt>${esc(k)}</dt><dd>${v}</dd>`
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Coriqo Shield receipt ${esc(when)}</title>
+<title>Coriqo Shield receipt · ${esc(t ? `${t.day} ${t.time}` : str(p.date))}</title>
 <style>
 ${TOKENS}
-:root{color-scheme:light}
-body{font-family:var(--font-ui);font-size:var(--text-base);line-height:1.5;color:var(--ink);background:var(--paper);max-width:680px;margin:var(--space-xxl) auto;padding:0 var(--space-lg)}
-h1{font-family:var(--font-display);font-size:var(--text-title);margin:0 0 var(--space-xs)}p{margin:0 0 var(--space-md)}.soft{color:var(--ink-soft)}
-table{width:100%;border-collapse:collapse;margin:var(--space-lg) 0}th,td{text-align:left;vertical-align:top;padding:var(--space-sm) 0;border-top:1px solid var(--line)}
-th{width:34%;font-weight:var(--weight-semibold);padding-right:var(--space-md)}ul{margin:0;padding-left:var(--space-lg)}
-.ok{color:var(--validated-ink);font-weight:var(--weight-semibold)}.bad{color:var(--off-scope);font-weight:var(--weight-semibold)}
-code{font-family:var(--font-mono);font-size:var(--text-sm)}.full{font-size:var(--text-xs);color:var(--ink-soft);word-break:break-all}
-@media print{body{margin:0;max-width:none}}
+${CSS}
 </style></head><body>
-<h1>Coriqo Shield receipt</h1>
-<p class="soft">A record of one message sent to an AI app from this Mac.</p>
-<table>${rows}</table>
+<main class="sheet">
+<header class="top"><span class="brand">${MARK}Coriqo Shield</span><span class="kind">Record receipt</span></header>
+<div class="hero">
+<span class="badge b-${out.kind}">${esc(BADGE[out.kind])}</span>
+<h1>Receipt for one AI message</h1>
+<p class="summary">${esc(summary)}</p>
+</div>
+<section aria-labelledby="s-what"><h2 id="s-what">What happened</h2><dl>
+${item('What Shield did', `<strong>${esc(actionLabel(p))}</strong>`)}
+${item('Details found', flags.length ? `<ul class="chips">${flags.map(f => `<li>${esc(f)}</li>`).join('')}</ul>` : 'None')}
+${chars ? item('Message length', esc(chars)) : ''}
+${item('When', t ? `${esc(`${t.day}, ${t.time} ${t.zone}`)}<span class="small">${esc(t.utc)}</span>` : 'Not recorded')}
+</dl></section>
+<section aria-labelledby="s-where"><h2 id="s-where">Where</h2><dl>
+${item('AI app', esc(app || 'Not recorded'))}
+${via ? item('Used through', esc(via)) : ''}
+${item('Model', esc(model))}
+</dl></section>
+<section aria-labelledby="s-proof"><h2 id="s-proof">Proof</h2>
+${ok
+    ? `<div class="proof ok">${TICK}<div><strong>Verified</strong><p>This record matches its seal, and the sealed chain on this Mac is intact.</p></div></div>`
+    : `<div class="proof bad">${CROSS}<div><strong>Did not verify</strong><p>Check the JSON receipt with coriqo-verify before relying on this record.</p></div></div>`}
+<dl>
+${item('Record number', esc(`${r.height} of ${r.self_check.chain_height}`))}
+${item('Seal', `<code>${esc(r.seal.slice(0, 12))}</code><code class="seal">${esc(r.seal)}</code>`)}
+${item('Checked on this Mac', esc(checkedAt(r.self_check.verified_at, opts.timeZone)))}
+</dl></section>
+<footer>
 <p>The message text is not kept. Shield records what it found and what it did, not your words.</p>
-<p class="full">Full seal: <code>${esc(r.seal)}</code><br>Checked on this Mac at ${esc(r.self_check.verified_at)}. To verify independently, use the JSON receipt with coriqo-verify.</p>
+<p>To verify this record independently, use the JSON receipt with coriqo-verify.</p>
+</footer>
+</main>
 <script type="application/json" id="byoai-receipt">${data}</script>
 </body></html>
 `

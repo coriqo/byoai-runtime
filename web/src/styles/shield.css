@@ -357,3 +357,15 @@ section.panel[aria-labelledby^="shield-"] { display: flex; flex-direction: colum
 /* model chip: quiet, never wider than its row; wraps under the app name when narrow */
 .model-chip { font-weight: var(--weight-regular, 400); margin-left: var(--space-xs); max-width: 100%;
   overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+
+/* receipt preview: the downloadable page, shown in a sandboxed frame */
+.receipt-dialog { width: min(820px, 100%); height: min(88vh, 1100px); display: flex; flex-direction: column;
+  gap: var(--space-sm); padding: var(--space-md); }
+.receipt-dialog-head { display: flex; align-items: center; gap: var(--space-sm); }
+.receipt-dialog-head h2 { flex: 1; font-size: var(--text-md); }
+.receipt-frame { flex: 1; width: 100%; min-height: 0; border: var(--hairline); border-radius: var(--radius); background: var(--paper-2); }
+.receipt-print { position: fixed; left: -10000px; top: 0; width: 800px; height: 600px; border: 0; }
+@media (max-width: 560px) {
+  .receipt-backdrop { padding: 0; }
+  .receipt-dialog { height: 100%; border-radius: 0; }
+}
