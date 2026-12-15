@@ -72,6 +72,8 @@ def _macos(run: Runner) -> str | None:
 
 
 def _windows_machine_guid() -> str | None:
+    if sys.platform != "win32":
+        return None
     try:
         import winreg  # type: ignore[import-not-found]
 

@@ -25,9 +25,11 @@ import os
 import plistlib
 import secrets
 import sys
+import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+from typing import NoReturn
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -38,7 +40,7 @@ DEFAULT_HOST_IP = "192.168.64.1"
 PORT = 8443
 
 
-def die(msg: str) -> None:
+def die(msg: str) -> NoReturn:
     print(f"lab: {msg}", file=sys.stderr)
     sys.exit(1)
 
@@ -283,7 +285,6 @@ def cmd_mint_token(a) -> None:
     """Mint a single-use Shield enrolment token on the local Coriqo and save it to a file.
     You type the admin sign-in; the token goes to the file and is never printed."""
     import getpass
-    import urllib.error
 
     def call(path: str, body: dict, bearer: str | None = None) -> dict:
         req = urllib.request.Request(a.coriqo.rstrip("/") + path, data=json.dumps(body).encode(), method="POST",
