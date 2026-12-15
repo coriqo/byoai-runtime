@@ -7,10 +7,17 @@ makes. It does not stop the work your own queue already handed to other
 workers: a Celery task that started before the suspension, a Temporal
 workflow mid-activity, a pool of consumers on a Redis or NATS subject.
 
-Coriqo does not run a broadcast for that, and never will: a Coriqo-run pub/sub
-in the agent's path would make Coriqo a runtime dependency. Instead the gate
-calls hooks you register, on the transition into suspended, and you wire them
-to the queue you already run.
+Coriqo does not broadcast to your workers. It offers one optional channel, to
+this gate only (see :mod:`byoai.recorder.control_channel`): a server-sent
+event stream that tells the gate to refetch its mandate now, so a suspension
+reaches it in about a second instead of at the next refresh. That channel is an
+accelerator and never the source of truth. The suspension is still read from
+the signed mandate snapshot, pulling continues if the stream is off or drops,
+and nothing in the agent's path waits for Coriqo. A Coriqo-run broadcast the agent
+depends on would make Coriqo a runtime dependency, which is why this one is
+optional and has that fallback. The gate calls hooks
+you register, on the transition into suspended, and you wire them to the queue
+you already run, to reach the workers it cannot.
 
 ::
 
