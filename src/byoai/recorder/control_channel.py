@@ -35,7 +35,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from .coriqo_async import (
@@ -81,7 +81,7 @@ MAX_HEARTBEAT_S = 120.0
 STABLE_AFTER_S = 30.0
 
 
-async def _within_silence(stream: Any, window: Callable[[], float]) -> Any:
+async def _within_silence(stream: Any, window: Callable[[], float]) -> AsyncIterator[Any]:
     """Yield the stream's events, raising ``TimeoutError`` when none arrives within ``window()`` seconds. The
     window is read before every event, so it follows the heartbeat interval Coriqo announces (two intervals)
     rather than the value the connection was opened with."""
@@ -92,6 +92,12 @@ async def _within_silence(stream: Any, window: Callable[[], float]) -> Any:
                 event = await asyncio.wait_for(iterator.__anext__(), window())
             except StopAsyncIteration:
                 return
+            except asyncio.TimeoutError as exc:
+                # On Python 3.10 asyncio.TimeoutError is not the builtin
+                # TimeoutError, so re-raise as the builtin that _is_silence and
+                # the callers below look for. A no-op on 3.11+, where they are
+                # the same class.
+                raise TimeoutError("no control event within the silence window") from exc
             yield event
     finally:
         aclose = getattr(iterator, "aclose", None)

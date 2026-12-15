@@ -450,14 +450,23 @@ class AsyncCoriqoAgentsClient:
         headers = self._base_headers(signed=signed)
         if extra_headers:
             headers.update(extra_headers)
-        request = self._client.build_request(
-            method,
-            path,
-            params=params,
-            content=content or None,
-            headers=headers,
-            **({"timeout": timeout} if timeout is not None else {}),
-        )
+        if timeout is None:
+            request = self._client.build_request(
+                method,
+                path,
+                params=params,
+                content=content or None,
+                headers=headers,
+            )
+        else:
+            request = self._client.build_request(
+                method,
+                path,
+                params=params,
+                content=content or None,
+                headers=headers,
+                timeout=timeout,
+            )
         if signed:
             signer = self._identity.require_enforcement()
             # A caller-supplied client may carry a service-account key in its
