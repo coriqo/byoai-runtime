@@ -481,7 +481,7 @@ def _decide(policy: RequestPolicy, status: str, score: float | None, *, posture:
 
 #: Marks input the check cannot read. A key object, not a string: client JSON can only carry string keys,
 #: so a caller cannot set it on a body to skip scoring.
-_UNREADABLE = object()
+_UNREADABLE: Any = object()  # a key no JSON body can carry; Any so it may key a dict[str, Any]
 
 
 class _PartlyRead(Exception):
@@ -568,7 +568,7 @@ def anthropic_batch_shape(body: Any) -> dict[str, Any]:
     for entry in entries[:MAX_BATCH_ENTRIES]:
         params = entry.get("params") if isinstance(entry, dict) else None
         history = params.get("messages") if isinstance(params, dict) else None
-        if not isinstance(history, list):
+        if not isinstance(params, dict) or not isinstance(history, list):
             unreadable = True
             continue
         model = model or params.get("model")

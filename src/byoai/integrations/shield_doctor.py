@@ -127,7 +127,7 @@ def _connected_url(data_dir: Path) -> str | None:
 
 def run_doctor(*, key_dir: Path, port: int, server: str | None = None,
                platform: str | None = None, client: httpx.Client | None = None,
-               connect: Callable = None, login_agent: Path = LOGIN_AGENT,
+               connect: Callable | None = None, login_agent: Path = LOGIN_AGENT,
                **managed_kw) -> list[Check]:
     platform = platform or sys.platform
     connect = connect or (lambda addr: socket.create_connection(addr, timeout=2.0))
