@@ -85,5 +85,6 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: true,
   },
-  test: { environment: 'jsdom', globals: true },
+  // tokens.css is inlined into the downloadable receipt, so tests need its real text.
+  test: { environment: 'jsdom', globals: true, css: { include: /tokens\.css/ } },
 })

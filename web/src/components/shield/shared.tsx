@@ -9,6 +9,7 @@ import type { ReactNode, RefObject } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { fetchFeedPage, fetchReceipt } from '@/api/shield'
 import type { ShieldPolicy } from '@/api/shield'
+import { receiptFileName, renderReceiptHtml } from './receiptHtml'
 
 export type Item = Awaited<ReturnType<typeof fetchFeedPage>>['items'][number]
 export type Tier = Item['tier']
@@ -273,18 +274,27 @@ export function NoticeStrip({ policy }: { policy: ShieldPolicy }) {
 
 /* --------------------------------------------------------------- receipt */
 
+/** The readable HTML receipt first; the JSON beside it, unchanged, for coriqo-verify. */
 export function ReceiptButton({ seal, label = 'Receipt' }: { seal: string; label?: string }) {
   const dl = useMutation({
-    mutationFn: () => fetchReceipt(seal),
-    onSuccess: receipt => {
-      const blob = new Blob([JSON.stringify(receipt, null, 1)], { type: 'application/json' })
-      downloadBlob(blob, `byoai-receipt-${seal}.json`)
+    mutationFn: async (as: 'html' | 'json') => ({ as, receipt: await fetchReceipt(seal) }),
+    onSuccess: ({ as, receipt }) => {
+      if (as === 'html') {
+        downloadBlob(new Blob([renderReceiptHtml(receipt)], { type: 'text/html' }), receiptFileName(receipt))
+      } else {
+        const blob = new Blob([JSON.stringify(receipt, null, 1)], { type: 'application/json' })
+        downloadBlob(blob, `byoai-receipt-${seal}.json`)
+      }
     },
   })
   return (
     <>
-      <button onClick={() => dl.mutate()} disabled={dl.isPending || !seal} className="btn ghost sm icon">
-        <Icon name="download" size={16} />{dl.isPending ? 'Preparing…' : label}
+      <button onClick={() => dl.mutate('html')} disabled={dl.isPending || !seal} className="btn ghost sm icon">
+        <Icon name="download" size={16} />{dl.isPending && dl.variables === 'html' ? 'Preparing…' : label}
+      </button>
+      <button onClick={() => dl.mutate('json')} disabled={dl.isPending || !seal} className="btn ghost sm"
+        aria-label="Download JSON (for verification)" title="Download JSON (for verification)">
+        {dl.isPending && dl.variables === 'json' ? 'Preparing…' : 'JSON'}
       </button>
       {dl.isError && <span className="tag bad" role="alert">No receipt: {dl.error.message}</span>}
     </>
