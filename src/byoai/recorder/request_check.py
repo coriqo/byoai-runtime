@@ -45,6 +45,7 @@ category map in Coriqo (``builtin.prompt_injection`` and so on).
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import threading
@@ -490,6 +491,24 @@ class _PartlyRead(Exception):
 
 class _UnreadableInput(Exception):
     """The request carries nothing the check can read. Recorded as not evaluated, never as clean."""
+
+
+def _no_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("a key is repeated in one object")
+        out[key] = value
+    return out
+
+
+def loads_unique(raw: bytes | str) -> Any:
+    """``json.loads`` that refuses an object with a repeated key (``ValueError``).
+
+    Python keeps the last value of a repeated key. A provider that keeps the first would run a request the
+    check never read (``{"messages": [bad], "messages": [ok]}``). No real client repeats a key, so a body that
+    does is treated like any body the check cannot read: recorded as not evaluated, and the posture decides."""
+    return json.loads(raw, object_pairs_hook=_no_repeated_keys)
 
 
 def unreadable_shape(model: Any = None) -> dict[str, Any]:

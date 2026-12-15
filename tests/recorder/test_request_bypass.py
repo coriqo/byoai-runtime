@@ -20,6 +20,7 @@ from byoai.recorder.request_check import (
     TRACE_HEADER,
     RequestChecker,
     anthropic_batch_shape,
+    loads_unique,
     openai_request_shape,
 )
 from byoai.recorder.request_lineage import request_texts
@@ -499,5 +500,50 @@ def test_an_encoding_the_proxy_cannot_undo_follows_the_posture(proxy, path):
     client, seen, box = proxy
     set_gate()
     res = client.post(path, headers={**HEADERS, "content-encoding": "br"}, content=b"\x00\x01")
+    assert res.status_code == 403 and seen == []
+    assert_not_evaluated(rows(box)[0])
+
+
+# -- a repeated JSON key is not a way to show the check one request and the provider another -----------------
+
+def repeated(first, second, key="requests"):
+    """Raw JSON with ``key`` twice, so a parser that keeps the first value and one that keeps the last differ."""
+    return f'{{"{key}": {json.dumps(first)}, "{key}": {json.dumps(second)}}}'.encode()
+
+
+def test_loads_unique_refuses_a_repeated_key_at_any_depth_and_reads_the_rest():
+    assert loads_unique(b'{"a": [{"b": 1}, {"b": 2}], "c": {"b": 3}}') == {"a": [{"b": 1}, {"b": 2}], "c": {"b": 3}}
+    for raw in (b'{"a": 1, "a": 2}', b'{"x": {"a": 1, "a": 1}}', b'[{"a": 1, "a": 2}]'):
+        with pytest.raises(ValueError):
+            loads_unique(raw)
+
+
+@pytest.mark.parametrize("posture,status", [(Posture.FAIL_CLOSED, 403), (Posture.FAIL_OPEN, 200)])
+def test_a_batch_with_a_repeated_key_follows_the_posture(proxy, posture, status):
+    client, seen, box = proxy
+    set_gate(posture=posture)
+    content = repeated(batch(BAD)["requests"], [])  # a last-wins parser reads an empty batch; a first-wins one reads BAD
+    res = client.post("/v1/messages/batches", headers={**HEADERS, "content-type": "application/json"}, content=content)
+    assert res.status_code == status
+    [row] = rows(box)
+    assert_not_evaluated(row) and row["verdict"] == ("blocked" if status == 403 else "flagged")
+
+
+def test_a_completion_with_a_repeated_key_follows_the_posture(proxy):
+    client, seen, box = proxy
+    set_gate()
+    res = client.post("/v1/complete", headers={**HEADERS, "content-type": "application/json"},
+                      content=repeated(BAD, "hi", key="prompt"))
+    assert res.status_code == 403 and seen == []
+    assert_not_evaluated(rows(box)[0])
+
+
+@pytest.mark.parametrize("path,key", [("/v1/chat/completions", "messages"), ("/v1/responses", "input")])
+def test_an_openai_body_with_a_repeated_key_follows_the_posture_with_the_guard_off(proxy, monkeypatch, path, key):
+    client, seen, box = proxy
+    monkeypatch.delenv("BYOAI_SHIELD_GUARD", raising=False)
+    set_gate()
+    content = repeated([{"role": "user", "content": BAD}], [{"role": "user", "content": "hi"}], key=key)
+    res = client.post(path, headers={"authorization": "Bearer k", "content-type": "application/json"}, content=content)
     assert res.status_code == 403 and seen == []
     assert_not_evaluated(rows(box)[0])

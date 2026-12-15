@@ -304,7 +304,8 @@ route that is not named here, such as image or audio generation, is not scored):
 - **Other routes.** In enforce, `POST /v1/messages/batches` is scored as one request: the check reads every
   entry's system prompt and new turn, and one refused entry refuses the whole batch. A batch with no `requests`
   list, an entry without `messages`, or more than 10,000 entries is recorded as not evaluated and follows the
-  posture. `POST /v1/complete` is scored on its `prompt`. `/v1/completions` and `/v1/batches` carry requests the
+  posture. A body that repeats a JSON key (on these routes and the OpenAI routes) is also recorded as not
+  evaluated, because two parsers can disagree about which copy counts. `POST /v1/complete` is scored on its `prompt`. `/v1/completions` and `/v1/batches` carry requests the
   check cannot read: they are recorded as not evaluated and follow the posture. A POST that calls no model
   (files, `count_tokens`) passes. Case and trailing-slash variants of `/v1/messages` are scored.
 - **Every new turn.** The check reads all user and tool messages after the last assistant message, not only the

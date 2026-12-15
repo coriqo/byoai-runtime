@@ -40,6 +40,7 @@ from ..recorder.request_check import (
     anthropic_batch_shape,
     anthropic_complete_shape,
     denial_response,
+    loads_unique,
     openai_request_shape,
     request_checker,
     unreadable_shape,
@@ -570,10 +571,10 @@ async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> 
     if not body_bytes:
         return None
     try:
-        body = json.loads(body_bytes)
+        body = loads_unique(body_bytes)
     except (ValueError, RecursionError):
         body = None
-    # A body that is not JSON, or not an object, cannot be scored. It is not skipped: it is recorded as not
+    # A body that is not JSON, not an object, or repeats a key cannot be scored. It is not skipped: it is recorded as not
     # evaluated and follows the agent's posture, so a malformed body is not a way past the check.
     shaped = openai_request_shape(path, body) or unreadable_shape()
     return await _check_request(
@@ -587,7 +588,7 @@ async def _check_anthropic_route(request: Request, norm: str) -> RequestCheck | 
     agent's posture. A gzip or deflate body is read as the provider will read it (bounded), so compressing a
     request does not hide its text from the check."""
     try:
-        body = json.loads(decode_body(await request.body(), request.headers.get("content-encoding")))
+        body = loads_unique(decode_body(await request.body(), request.headers.get("content-encoding")))
     except (ValueError, RecursionError):
         body = None
     return await _check_request(
