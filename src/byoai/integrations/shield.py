@@ -49,6 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from byoai.integrations import shield_firm_rules as _firm
 from byoai.integrations.shield_ai_shapes import MODEL_RE as _AI_MODEL
 from byoai.integrations.shield_extra_sites import (
     clean_extra_sites,
@@ -375,6 +376,8 @@ def action_for(rule: str, policy: dict | None) -> str:
     policy = policy or {}
     if policy.get("mode") == "observe":
         return "log"
+    if rule.startswith("firm:"):
+        return firm_action(rule, policy)
     tier = RULE_TIER.get(rule, "flag")
     act = clean_actions(policy.get("actions"))[tier]
     override = RULE_ACTIONS.get(rule)
@@ -388,12 +391,47 @@ def action_for(rule: str, policy: dict | None) -> str:
     return override
 
 
+def firm_action(rule: str, policy: dict | None) -> str:
+    """The action of one firm rule (``firm:<id>``). A rule whose pattern could not be checked in time
+    (``firm:timeout:<id>``) fails closed: a warn, redact or block rule warns, so the person decides and the record
+    shows it; only a flag rule just logs."""
+    block = (policy or {}).get("firm_rules")
+    if not block:
+        return "log"
+    timed_out = rule.startswith("firm:timeout:")
+    rid = rule[len("firm:timeout:"):] if timed_out else rule[len("firm:"):]
+    for r in block["rules"]:
+        if r["id"] == rid:
+            act = _firm.action_of(r)
+            return ("log" if act == "log" else "warn") if timed_out else act
+    return "log"
+
+
+def flag_of(rule: str) -> str:
+    """The ``tier:rule`` string a record keeps for a rule name."""
+    return rule if rule.startswith("firm:") else f"{RULE_TIER.get(rule, 'flag')}:{rule}"
+
+
+def label_of(rule: str, policy: dict | None = None) -> str:
+    """What a person reads for a rule: the label, or a firm rule's own name."""
+    if rule.startswith("firm:"):
+        block = (policy or {}).get("firm_rules") or {"rules": []}
+        if rule.startswith("firm:timeout:"):
+            return "firm rule that took too long"
+        for r in block["rules"]:
+            if f"firm:{r['id']}" == rule:
+                return r["name"]
+        return "firm rule"
+    return RULE_LABEL.get(rule, rule)
+
+
 def evaluate(text: str, policy: dict | None,
              flags: list | None = None) -> tuple[str, list[str]]:
     """(strictest action, rules that hit) for a message under ``policy``.
-    ``flags`` is a precomputed ``flags_for(text)``, to avoid scanning twice."""
-    rules = [r for _, r, _ in (flags if flags is not None else flags_for(text, replies=False))
-             if r in RULE_TIER]
+    ``flags`` is a precomputed ``flags_for(text, policy=policy)``, to avoid scanning twice."""
+    rules = [(f"firm:{r}" if t == "firm" else r)
+             for t, r, _ in (flags if flags is not None else flags_for(text, replies=False, policy=policy))
+             if t == "firm" or r in RULE_TIER]
     action = "log"
     for r in rules:
         action = stricter(action, action_for(r, policy))
@@ -557,7 +595,7 @@ def inspect_file(name: str | None, mime: str | None, data: bytes, app: str | Non
     rule_action = "log"
     if scanned:
         text = _decode_text(data)
-        found = flags_for(text, replies=False)
+        found = flags_for(text, replies=False, policy=policy)
         rule_action, rules = evaluate(text, policy, flags=found)
         flags = list(dict.fromkeys(
             f"{t}:{r}" for t, r, _ in found if not r.startswith("reply_")))
@@ -610,7 +648,7 @@ class ShieldConfig:
     rekor_url: str | None = None
 
 
-def flags_for(text: str, *, replies: bool = True) -> list[tuple[str, str, str]]:
+def flags_for(text: str, *, replies: bool = True, policy: dict | None = None) -> list[tuple[str, str, str]]:
     flags: list[tuple[str, str, str]] = []
     scanned, capped = _cap(text)
     for tier, rules in (("secret", SECRET_RULES), ("pii", PII_RULES),
@@ -627,6 +665,9 @@ def flags_for(text: str, *, replies: bool = True) -> list[tuple[str, str, str]]:
                               rule, found.group(0)[:60]))
     if capped:
         flags.append(("flag", "oversize", ""))
+    # The firm's own list (a signed policy's firm_rules): the record names the rule id, never the matched text.
+    for hit in _firm.find(text, (policy or {}).get("firm_rules")):
+        flags.append(("firm", ("timeout:" if hit["timeout"] else "") + hit["id"], ""))
     return flags
 
 
@@ -668,6 +709,10 @@ def redact_with_rules(text: str, policy: dict | None = None,
             text = p.sub(sub, text)
         if changed:
             hit.append(rule)
+    block = (policy or {}).get("firm_rules")
+    if block and policy.get("mode") != "observe":
+        text, ids = _firm.redact(text, block, state, lambda r: r["action"] == "redact")
+        hit.extend(f"firm:{i}" for i in ids)
     return text, hit
 
 
@@ -756,7 +801,7 @@ def inspect_text(text: str, policy: dict, *, rules: str = "request",
     if rules == "reply":
         found = [(reply_tier(r), r) for r, p in REPLY_RULES if p.search(text)]
     else:
-        found = [(t, r) for t, r, _ in (flags if flags is not None else flags_for(text, replies=False))
+        found = [(t, r) for t, r, _ in (flags if flags is not None else flags_for(text, replies=False, policy=policy))
                  if not r.startswith("reply_")]
     out = {
         "flags": [f"{t}:{r}" for t, r in found],
@@ -1453,6 +1498,8 @@ def merge_policy(disc: dict) -> dict:
     p["discovery_mode"] = clean_discovery_mode(disc.get("discovery_mode"))
     p["on_personal_account"] = clean_on_personal_account(disc.get("on_personal_account"))
     p["nudge"] = clean_nudge(disc.get("nudge"))
+    # A firm's list comes only from a signed, locked managed policy (load_policy), never from the local file.
+    p.pop("firm_rules", None)
     return p
 
 
@@ -1492,6 +1539,13 @@ def load_policy(cfg: ShieldConfig) -> dict:
             out[key] = clean_on_personal_account(policy.get(key))
         elif key == "nudge":
             out[key] = clean_nudge(policy.get(key))
+        elif key == "firm_rules":
+            # Only a signed, locked block counts; a bad one is ignored (and was refused when it arrived).
+            block = _firm.clean_firm_rules(policy.get(key))
+            if block is not None:
+                out[key] = block
+            else:
+                out.pop(key, None)
         elif key == "discovery_mode" and "discovery_mode" in policy:
             # A lock that names no value leaves the device's own setting alone, so it cannot switch discovery on.
             out[key] = clean_discovery_mode(policy[key])
@@ -1518,7 +1572,7 @@ def load_policy(cfg: ShieldConfig) -> dict:
 # three work-scope keys. ``actions`` and ``files`` are not lockable yet.
 MANAGED_LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice",
                          "sync", "extra_sites", "site_profiles", "work_domains", "work_tenant_ids",
-                         "discovery_mode", "on_personal_account", "nudge")
+                         "discovery_mode", "on_personal_account", "nudge", "firm_rules")
 
 
 def load_managed_policy(path: Path | None = None) -> dict | None:
@@ -1583,6 +1637,8 @@ def _validate_managed_policy(policy: dict) -> None:
         validate_on_personal_account(policy["on_personal_account"])
     if "nudge" in policy:
         validate_nudge(policy["nudge"])
+    if "firm_rules" in policy:
+        _firm.validate_firm_rules(policy["firm_rules"])
     if "sync" in policy and policy["sync"] not in SYNC_LEVELS:
         raise ValueError("sync must be " + ", ".join(SYNC_LEVELS[:-1])
                          + " or " + SYNC_LEVELS[-1])

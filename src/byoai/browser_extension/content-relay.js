@@ -158,13 +158,14 @@
       paused: activePaused(),
       actions: eng.cleanActions(policy && policy.actions),
       files: eng.cleanFiles(policy && policy.files),
+      firm_rules: policy && policy.firm_rules && typeof policy.firm_rules === 'object' ? policy.firm_rules : null,
     }
   }
   function tellPage() {
     syncCfg()
     if (!toPage) return
     toPage.postMessage({ t: 'config', consented: consented === true, mode: policy?.mode,
-      apps: policy?.apps ?? null, paused: activePaused(), chat_paths: isExtra ? [] : profileFor(site.app).chat_paths, actions: policy?.actions ?? null, files: policy?.files ?? null })
+      apps: policy?.apps ?? null, paused: activePaused(), chat_paths: isExtra ? [] : profileFor(site.app).chat_paths, actions: policy?.actions ?? null, files: policy?.files ?? null, firm_rules: policy?.firm_rules ?? null })
   }
   /*
    * One private MessageChannel to the page-world capture, transferred in a
@@ -265,6 +266,13 @@
     core_missing: "a check Shield couldn't run",
     ssn_like: 'a social security number', wallets: 'a crypto wallet address', iban: 'an IBAN',
   }
+  // A firm rule's own name and reason, from the signed policy this script holds (never from the page's label, which
+  // only names the rule by id). No match text exists here to show.
+  const firmRule = (n) => (typeof n === 'string' && /^fr_[0-9a-f]{8}$/.test(n) && Array.isArray(policy?.firm_rules?.rules)
+    ? policy.firm_rules.rules.find((x) => x && x.id === n) || null : null)
+  const ruleText = (n) => RULE_LABEL[n] ?? (firmRule(n) ? String(firmRule(n).name).slice(0, 80) : 'sensitive data')
+  const reasonsOf = (labels) => [...new Set(labels.map((n) => firmRule(n)?.reason).filter((x) => typeof x === 'string' && x))]
+    .map((x) => x.slice(0, 240)).slice(0, 2)
   const WARN_MS = 60_000
   const bars = new Map()
   let barHost = null
@@ -479,7 +487,8 @@
     const asked = Array.isArray(req.labels) ? req.labels : []
     const unreadable = isFile && asked.includes('unreadable')
     const names = [...new Set(asked.filter((n) => n !== 'unreadable')
-      .map((n) => RULE_LABEL[n] ?? 'sensitive data'))].slice(0, 5)
+      .map(ruleText))].slice(0, 5)
+    const reasons = reasonsOf(asked).join(' ')
     let row
     let timer
     const finish = (choice) => {
@@ -497,7 +506,7 @@
         title: isFile ? `Check this file before it goes out${fileName ? `: ${fileName}` : ''}` : 'Sensitive data in your message',
         text: isFile
           ? `${names.length ? `It contains ${names.join(', ')}. ` : ''}${unreadable ? "Shield couldn't check it. " : ''}Remove it, or upload it as is.`
-          : `This message contains ${what}. Mask it and send in one step, or send it as is.`,
+          : `This message contains ${what}. ${reasons ? `${reasons} ` : ''}Mask it and send in one step, or send it as is.`,
         chips: names,
         actions: isFile
           ? [act('Remove file', 'removed', true), act('Upload anyway', 'sent'), act('Cancel', 'cancelled')]
@@ -531,7 +540,7 @@
     if (!names.length) return
     const copy = actions.find((a) => a.copy && typeof a.preview === 'string')
     const why = [...new Set((Array.isArray(req.labels) ? req.labels : [])
-      .map((n) => RULE_LABEL[n] ?? 'sensitive data'))].slice(0, 5)
+      .map(ruleText))].slice(0, 5)
     const verb = req.verdict === 'blocked' ? 'stopped' : req.verdict === 'removed' ? 'removed' : 'cancelled'
     let title
     let text
@@ -549,7 +558,7 @@
         : `${why.length ? `It contains ${why.join(', ')}. ` : ''}Nothing was sent. Remove the details and send again.`
     } else if (isMessage) {
       title = 'Shield stopped this message'
-      text = `${why.length ? `It contains ${why.join(', ')}. ` : ''}Nothing was sent.` +
+      text = `${why.length ? `It contains ${why.join(', ')}. ` : ''}${reasonsOf(Array.isArray(req.labels) ? req.labels : []).join(' ')} Nothing was sent.` +
         `${actions.length ? ' Mask it and you can send straight away.' : ' Remove that part and send again.'}`
     } else {
       title = `Shield ${verb} ${names.join(', ')}`

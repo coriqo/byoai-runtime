@@ -102,6 +102,8 @@
         chat_paths: Array.isArray(c.chat_paths) ? c.chat_paths.filter((p) => typeof p === 'string').slice(0, 5) : [],
         actions: cleanActions(c.actions),
         files: cleanFiles(c.files),
+        // The firm's own sensitive terms (signed policy, cleaned again by the engine that uses it).
+        firm_rules: c.firm_rules && typeof c.firm_rules === 'object' ? c.firm_rules : null,
       }
     } else if (c.t === 'warn-result') {
       answered(c.send_id, c.choice)

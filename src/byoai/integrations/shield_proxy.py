@@ -41,15 +41,15 @@ from typing import Any
 from byoai.integrations.shield import (
     _MIME,
     COVERED_APPS,
-    RULE_LABEL,
-    RULE_TIER,
     action_for,
     all_message_text,
     append_row,
     evaluate,
+    flag_of,
     flags_for,
     inspect_file,
     inspect_text,
+    label_of,
     message_text,
     proxy_alive_path,
     read_policy,
@@ -592,9 +592,9 @@ class ShieldProxy:
             if action in ("warn", "block"):  # no place to ask here: warn stops it too
                 stop.append(str(action))
                 for f in facts["flags"]:
-                    rule = f.partition(":")[2]
+                    rule = f if f.startswith("firm:") else f.partition(":")[2]
                     if action_for(rule, policy) in ("warn", "block", "redact"):
-                        label = str(RULE_LABEL.get(rule, rule))
+                        label = str(label_of(rule, policy))
                         if label not in stop:
                             stop.append(label)
             state["n"] += 1
@@ -714,9 +714,9 @@ class ShieldProxy:
         # The decision looks at every turn the body carries (the same fields
         # redaction rewrites), so a secret in earlier history can't ride along.
         every = all_message_text(body) if isinstance(body, dict) else ""
-        found = flags_for(every, replies=False)
+        found = flags_for(every, replies=False, policy=policy)
         action, rules = evaluate(every, policy, flags=found)
-        extra = [f"{RULE_TIER[r]}:{r}" for r in rules]
+        extra = [flag_of(r) for r in rules]
         sig = (signature_fields(host, _path(flow), body)
                if _match(flow, SIGNATURE_PATHS) else {})
 
@@ -726,7 +726,7 @@ class ShieldProxy:
             return facts
 
         if action == "block":
-            stopped = [RULE_LABEL.get(r, r) for r in rules
+            stopped = [label_of(r, policy) for r in rules
                        if action_for(r, policy) == "block"]
             self._log("verdict.denied", target=host, app=app, verdict="blocked",
                       **sig, **facts_for_row())

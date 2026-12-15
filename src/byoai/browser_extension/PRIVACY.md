@@ -283,6 +283,16 @@ or for Rekor anchoring: those still need their own click.
   are not sent later, and receipts made while it was off are folded into one gap record so none of them is sent.
 - Connecting to Coriqo again starts a new receipt chain and clears the stored account rows. Disconnecting stops uploads.
 
+## Your organisation's own sensitive terms
+
+If your organisation manages this extension through Coriqo, its signed policy can include a list of terms only the organisation knows are sensitive: restricted names, deal code names, account formats, internal projects. The extension checks each message against that list in the page, on this computer, with the same checks it uses for emails and keys.
+
+- A word marked confidential reaches this computer only as a keyed hash of each word. The extension hashes the words of your message the same way and compares hashes. The word itself is not in the policy, and the hashes of your message are not kept or sent.
+- Each entry has its own action: record only, warn you, mask the match (`[FIRM_1]`), or stop the message.
+- A record holds the entry's identifier (`firm:` and a short code), never the matched text. The warning card shows the entry's name and the reason the organisation wrote.
+- A pattern that takes too long on a message is skipped from then on, and the record says so.
+- The list applies only when the signed policy locks it. A value in the local settings file is ignored. Nothing new is requested from the browser: no extra permission, no extra site, no network call.
+
 ## What it changes
 
 On claude.ai and chatgpt.com (and chat.openai.com), when Shield's mode is

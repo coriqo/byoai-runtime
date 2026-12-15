@@ -160,12 +160,21 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
       [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites, site_profiles,
         work_domains: WORK.cleanDomains(p?.work_domains), work_tenant_ids: WORK.cleanTenantIds(p?.work_tenant_ids),
         discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account),
-        nudge: WORK.cleanNudge(p?.nudge), at: Date.now() },
+        nudge: WORK.cleanNudge(p?.nudge), firm_rules: cleanFirmRules(p?.firm_rules), at: Date.now() },
     })
     syncExtraSites(extra_sites)
     const dm = WORK.cleanDiscoveryMode(p?.discovery_mode)
     if (dm !== lastPolicyDiscoveryMode) { lastPolicyDiscoveryMode = dm; syncDiscovery() }
   } catch { /* unreachable: keep what was saved */ }
+}
+
+/*
+ * The firm's sensitive-terms block from a signed policy, kept only when it has the shape the rule engine reads
+ * (shield-core.js checks each rule again). Anything else is dropped: no block means no firm rules.
+ */
+function cleanFirmRules(b) {
+  if (!b || typeof b !== 'object' || b.version !== 1 || b.hash !== 'hmac-sha256' || typeof b.key !== 'string' || !Array.isArray(b.rules)) return null
+  return b.rules.length <= 1000 ? b : null
 }
 
 /*
