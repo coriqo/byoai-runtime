@@ -120,6 +120,7 @@ from .suspend import DEFAULT_HOOK_TIMEOUT_S, SuspendHook, SuspendHooks, SuspendN
 from .suspend import utc_now as suspend_utc_now
 
 if TYPE_CHECKING:
+    from .control_channel import ControlChannel
     from .redact import PayloadMode
 
 __all__ = [
@@ -267,6 +268,11 @@ class Reason:
     #: Tool pinning: an allowed tool has no pin, or its definition could not be
     #: read and checked in time.
     TOOL_UNPINNED = "tool_unpinned"
+    #: The dead-man lease ran out: neither a heartbeat from Coriqo's live stop
+    #: channel nor a successful mandate fetch arrived within the lease. Under
+    #: fail_closed the gate refuses until a fresh snapshot confirms it may run;
+    #: under fail_open the call is allowed and recorded as ``uncontrolled``.
+    LEASE_EXPIRED = "lease_expired"
 
 
 class ViolationAction:
@@ -353,6 +359,9 @@ class Verdict:
     #: The denial latch reads it and halts the run on this first attempt
     #: instead of waiting for its repeat threshold.
     halt_run: bool = False
+    #: The dead-man lease had run out when this was decided: Coriqo could not
+    #: have stopped this call. Recorded on the ledger entry (``uncontrolled``).
+    uncontrolled: bool = False
 
     def __repr__(self) -> str:
         """Never renders ``detail``.
@@ -1153,6 +1162,7 @@ class MandateGate:
         environment: str | None = None,
         on_suspend: SuspendHook | Iterable[SuspendHook] | None = None,
         on_suspend_timeout_s: float = DEFAULT_HOOK_TIMEOUT_S,
+        control: ControlChannel | None = None,
     ) -> None:
         """``default_posture`` and ``default_max_staleness_s`` apply only until
         the first snapshot lands; after that the tenant's own values, which
@@ -1183,7 +1193,12 @@ class MandateGate:
         hook's return, failure or time-out (``on_suspend_timeout_s``) is
         recorded to the ledger as that worker's acknowledgement. See
         :mod:`byoai.recorder.suspend` for Redis, NATS, Celery and Temporal
-        examples. More can be added later with :meth:`add_suspend_hook`."""
+        examples. More can be added later with :meth:`add_suspend_hook`.
+
+        ``control`` is Coriqo's optional live stop channel
+        (:mod:`byoai.recorder.control_channel`). It only shortens the wait for
+        the next refresh and feeds the dead-man lease; with it absent, or
+        unreachable, the gate behaves exactly as it did before it existed."""
         self._source = source
         self._on_suspend_observed = on_suspend_observed
         self._suspend_hooks = SuspendHooks(on_suspend, timeout_s=on_suspend_timeout_s)
@@ -1235,6 +1250,17 @@ class MandateGate:
         self._ignored_logged: tuple[str, ...] | None = None
         self._task: asyncio.Task[None] | None = None
         self._stop = asyncio.Event()
+        # The live stop channel (optional). `_wake` ends the loop's wait early: an invalidate hint, a heartbeat that
+        # arrives while the gate is halted, or a stop.
+        self._control = control
+        self._wake = asyncio.Event()
+        # The dead-man lease. Unarmed (`_lease_window_s is None`) until the channel has announced one, so a
+        # workspace that never turns the channel on is never judged by it. `_lease_halted` latches on expiry and
+        # is cleared only by a successful mandate fetch, never by a heartbeat or by the network returning.
+        self._lease_window_s: float | None = None
+        self._lease_deadline: float = 0.0
+        self._lease_halted = False
+        self._stream_live = False
 
     # -- state -------------------------------------------------------------
 
@@ -1400,8 +1426,125 @@ class MandateGate:
 
     # -- the decide path: no I/O, no awaits, no surprises -------------------
 
+    # -- the dead-man lease ------------------------------------------------
+
+    def control_beat(self, window_s: float) -> None:
+        """A heartbeat arrived on Coriqo's live stop channel: Coriqo can reach this host.
+
+        Arms the lease on the first call and renews it on the rest. A halted gate is NOT released by a heartbeat:
+        it stays halted until a fresh snapshot confirms it may run, so a heartbeat only prompts that fetch.
+        """
+        now = self._clock()
+        with self._lock:
+            was_armed = self._lease_window_s is not None
+            self._lease_window_s = float(window_s)
+            self._stream_live = True
+            if was_armed and now > self._lease_deadline:
+                # The window ran out and nothing recorded it yet (no decision was made, the loop was busy in a
+                # slow fetch): a late heartbeat must not undo that. Only a fetch releases the gate.
+                self._lease_halted = True
+            halted = self._lease_halted
+            if not halted:
+                self._lease_deadline = now + float(window_s)
+        if halted:
+            self._wake.set()
+
+    def control_down(self) -> None:
+        """The channel's stream is not open. The lease keeps running; polling gets faster while it is armed."""
+        with self._lock:
+            self._stream_live = False
+            armed = self._lease_window_s is not None
+        if armed:
+            # Only an armed lease changes how often to pull. A host whose channel is off or never opened keeps
+            # exactly its old fetch rhythm.
+            self._wake.set()
+
+    def control_invalidate(self, agent_id: str | None) -> None:
+        """Coriqo says this agent's mandate changed: fetch it now. A hint; the decision comes from the snapshot."""
+        self._wake.set()
+
+    @property
+    def lease_expired(self) -> bool:
+        """True while the gate is out of contact with Coriqo: the lease is armed and has run out, and no fresh
+        snapshot has confirmed the gate since."""
+        return self._lease_check(self._clock())
+
+    def _lease_check(self, now: float) -> bool:
+        with self._lock:
+            if self._lease_window_s is None:
+                return False
+            if not self._lease_halted and now > self._lease_deadline:
+                self._lease_halted = True
+            return self._lease_halted
+
+    def _lease_renewed_by_fetch(self) -> None:
+        """A mandate fetch succeeded, with a fresh snapshot or a 304: the gate is confirmed and in contact."""
+        now = self._clock()
+        with self._lock:
+            if self._lease_window_s is not None:
+                self._lease_deadline = now + self._lease_window_s
+            self._lease_halted = False
+
+    def _under_lease(self, action: ProposedAction | str) -> Verdict | None:
+        """The lease's verdict, when it has run out and the posture is fail_closed. None means decide as usual."""
+        if not self._lease_check(self._clock()):
+            return None
+        snapshot = self.snapshot
+        if snapshot is not None and snapshot.suspended:
+            return None  # a suspension is the more specific denial
+        if self.posture != Posture.FAIL_CLOSED:
+            return None
+        tool = action if isinstance(action, str) else action.tool
+        return Deny(
+            reason=Reason.LEASE_EXPIRED,
+            mandate_version_id=None if snapshot is None else snapshot.mandate_version_id,
+            snapshot_age_s=None if snapshot is None else snapshot.age_s(self._clock()),
+            tool=tool,
+            posture=Posture.FAIL_CLOSED,
+            enforcement=None if snapshot is None else snapshot.mandate_enforcement,
+            trajectory_id=None if isinstance(action, str) else action.trajectory_id,
+            step_index=None if isinstance(action, str) else action.step_index,
+            detail=(
+                "no sign of Coriqo (no heartbeat and no successful mandate fetch) within the lease; "
+                "refused until a fresh mandate snapshot confirms this agent may run"
+            ),
+            uncontrolled=True,
+        )
+
     def decide(self, action: ProposedAction | str) -> Verdict:
         """Return :class:`Allow`, :class:`Flag` or :class:`Deny` for ``action``.
+
+        The dead-man lease sits in front of the decision. Once it has run out, a ``fail_closed`` gate refuses
+        (``lease_expired``) until a fresh snapshot arrives, and a ``fail_open`` gate decides as usual but every
+        verdict it returns is marked ``uncontrolled``, and an allowed call is flagged, because Coriqo could not
+        have stopped it. A gate whose lease was never armed (the channel is off) is not affected.
+        """
+        if self._source is not None and self._lease_window_s is not None:
+            refused = self._under_lease(action)
+            if refused is not None:
+                return refused
+            if self._lease_check(self._clock()):
+                return self._mark_uncontrolled(self._decide(action))
+        return self._decide(action)
+
+    def _mark_uncontrolled(self, verdict: Verdict) -> Verdict:
+        if type(verdict) is Allow:
+            return Flag(
+                reason=Reason.LEASE_EXPIRED,
+                mandate_version_id=verdict.mandate_version_id,
+                snapshot_age_s=verdict.snapshot_age_s,
+                tool=verdict.tool,
+                posture=verdict.posture,
+                enforcement=verdict.enforcement,
+                trajectory_id=verdict.trajectory_id,
+                step_index=verdict.step_index,
+                detail="allowed without contact with Coriqo: the lease ran out (fail_open)",
+                uncontrolled=True,
+            )
+        return replace(verdict, uncontrolled=True)
+
+    def _decide(self, action: ProposedAction | str) -> Verdict:
+        """The decision itself, from the snapshot in hand.
 
         Reads memory and returns. No network call, no lock held across an
         evaluation, no awaiting — so it is safe to call from a worker thread
@@ -2058,9 +2201,15 @@ class MandateGate:
                 if new_etag:
                     self._etag = new_etag
                 self._last_refresh_error = None
-                return self._snapshot
+                held = self._snapshot
+            else:
+                held = None
+        if payload is None:
+            self._lease_renewed_by_fetch()
+            return held
 
         snapshot = self.apply_snapshot(payload, etag=new_etag)
+        self._lease_renewed_by_fetch()
         log.debug(
             "coriqo: mandate refreshed for %s (version=%s, tools=%s)",
             self._agent_id,
@@ -2097,14 +2246,32 @@ class MandateGate:
 
         Half the staleness budget the *snapshot in hand* names, so the interval
         follows the agent's own budget once one is known and there is room for
-        a whole failed refresh before the snapshot ages out.
+        a whole failed refresh before the snapshot ages out. While the lease is
+        armed and the live stop channel is not open, it is also no longer than
+        half the lease, so a severed channel is made up for by pulling faster.
         """
         budget = (
             self.snapshot.max_staleness_s
             if self.snapshot is not None
             else self._default_max_staleness_s
         )
-        return max(self._min_refresh_interval_s, budget * REFRESH_FRACTION)
+        interval = max(self._min_refresh_interval_s, budget * REFRESH_FRACTION)
+        with self._lock:
+            window, live = self._lease_window_s, self._stream_live
+        if window is not None and not live:
+            interval = min(interval, max(self._min_refresh_interval_s, window * REFRESH_FRACTION))
+        return interval
+
+    def _wait_s(self) -> float:
+        """The loop's next sleep: the refresh interval, cut short so the loop wakes the moment the lease runs
+        out (it then marks the gate halted and fetches at once)."""
+        wait = self.refresh_interval_s()
+        with self._lock:
+            armed = self._lease_window_s is not None and not self._lease_halted
+            deadline = self._lease_deadline
+        if armed:
+            wait = min(wait, max(0.05, deadline - self._clock() + 0.05))
+        return wait
 
     async def start(self) -> None:
         """Fetch once, then keep refreshing in the background.
@@ -2116,11 +2283,17 @@ class MandateGate:
         if self._source is None or self._task is not None:
             return
         self._stop = asyncio.Event()
+        self._wake = asyncio.Event()
         await self.refresh_safely()
         self._task = asyncio.create_task(self._loop())
+        if self._control is not None:
+            self._control.attach(self)
 
     async def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
+        if self._control is not None:
+            await self._control.detach(self)
         task, self._task = self._task, None
         if task is not None:
             task.cancel()
@@ -2132,10 +2305,14 @@ class MandateGate:
     async def _loop(self) -> None:
         while not self._stop.is_set():
             try:
-                await asyncio.wait_for(self._stop.wait(), self.refresh_interval_s())
-                return
+                await asyncio.wait_for(self._wake.wait(), self._wait_s())
             except asyncio.TimeoutError:
                 pass
+            if self._stop.is_set():
+                return
+            self._wake.clear()
+            # Past the deadline this latches the halt; the fetch below is what can lift it.
+            self._lease_check(self._clock())
             await self.refresh_safely()
 
     async def __aenter__(self) -> MandateGate:
@@ -2277,9 +2454,14 @@ def mandate_gate(
 
         loop.create_task(_attest())
 
+    from .control_channel import channel_for
+
+    # Coriqo's optional live stop channel: shortens the wait for the next refresh, never replaces it.
+    control = kwargs.pop("control", None) or channel_for(client)
     return MandateGate(
         coriqo_mandate_source(client, coriqo_agent_id),
         agent_id=coriqo_agent_id,
+        control=control,
         on_suspend_observed=_on_suspend_observed,
         report_approval_request=_report_approval_request,
         report_capability_snapshot=_report_capability_snapshot,

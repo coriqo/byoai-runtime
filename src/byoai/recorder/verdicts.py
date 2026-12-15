@@ -281,6 +281,9 @@ def ledger_payload(
     )
     if arguments_sha256 is not None:
         payload["arguments_sha256"] = arguments_sha256
+    if getattr(verdict, "uncontrolled", False):
+        # Added only when set, so every record made while Coriqo was in contact keeps exactly its old payload.
+        payload["uncontrolled"] = True
     if verdict.reason == Reason.APPROVAL_GRANTED:
         payload.update(_approval_fields(verdict, arguments))
     return payload

@@ -66,7 +66,7 @@ import random
 import re
 import uuid
 import warnings
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
@@ -94,6 +94,9 @@ __all__ = [
     "MAX_VERDICT_BATCH",
     "VERDICT_RETRY_STATUSES",
     "AsyncCoriqoAgentsClient",
+    "ControlChannelBusy",
+    "ControlChannelOff",
+    "ControlEvent",
     "RetryPolicy",
     "SignatureError",
     "TOKEN_OPS_AGENT_SIGNED_PATH",
@@ -435,6 +438,7 @@ class AsyncCoriqoAgentsClient:
         params: Mapping[str, Any] | None,
         signed: bool,
         extra_headers: Mapping[str, str] | None = None,
+        timeout: httpx.Timeout | float | None = None,
     ) -> httpx.Request:
         """One attempt's request, signed at build time.
 
@@ -452,6 +456,7 @@ class AsyncCoriqoAgentsClient:
             params=params,
             content=content or None,
             headers=headers,
+            **({"timeout": timeout} if timeout is not None else {}),
         )
         if signed:
             signer = self._identity.require_enforcement()
@@ -786,6 +791,70 @@ class AsyncCoriqoAgentsClient:
         if not isinstance(body, dict):
             raise CoriqoAgentsError(status, "mandate response was not an object")
         return body, new_etag
+
+    async def open_control_stream(
+        self, *, last_event_id: str | None = None, read_timeout_s: float = 60.0
+    ) -> AsyncIterator[ControlEvent]:
+        """Open Coriqo's live stop channel and yield its events (server-sent events).
+
+        A signed ``GET`` like every other enforcement request, so it needs a
+        device identity. The channel carries a hint, never a decision: an event
+        says "refetch the mandate", and the answer still comes from the signed
+        mandate read. ``last_event_id`` asks Coriqo to replay what this host
+        missed. ``read_timeout_s`` bounds the silence on an open stream; Coriqo
+        sends a ``lease`` event more often than that, so a stream that goes
+        quiet for this long is dead and raises ``httpx.ReadTimeout``.
+
+        Raises :class:`ControlChannelOff` when Coriqo answers that the channel
+        is not on for this workspace (or does not have one yet), and
+        :class:`ControlChannelBusy` when a limit is reached; the caller keeps
+        pulling the mandate either way.
+        """
+        path = f"{ENFORCEMENT_PREFIX}/control/stream"
+        headers = {"Accept": "text/event-stream", "Cache-Control": "no-cache"}
+        if last_event_id:
+            headers["Last-Event-ID"] = last_event_id
+        request = self._build(
+            "GET",
+            path,
+            json_body=None,
+            params=None,
+            signed=True,
+            extra_headers=headers,
+            timeout=httpx.Timeout(connect=10.0, read=read_timeout_s, write=10.0, pool=10.0),
+        )
+        response = await self._client.send(request, stream=True)
+        try:
+            if response.status_code != 200:
+                await response.aread()
+                if response.status_code in (404, 409):
+                    raise ControlChannelOff(response.status_code, _detail_of(response))
+                if response.status_code == 429:
+                    raise ControlChannelBusy(
+                        response.status_code,
+                        _detail_of(response),
+                        retry_after=_parse_retry_after(response.headers.get("retry-after")),
+                    )
+                raise _error_for(response, path=path)
+            name, data, event_id = "message", [], None
+            async for line in response.aiter_lines():
+                if line == "":
+                    if data:
+                        yield ControlEvent(name, _json_or_empty("\n".join(data)), event_id)
+                    name, data = "message", []
+                    continue
+                if line.startswith(":"):
+                    continue
+                field_name, _, value = line.partition(":")
+                value = value[1:] if value.startswith(" ") else value
+                if field_name == "event":
+                    name = value
+                elif field_name == "data":
+                    data.append(value)
+                elif field_name == "id":
+                    event_id = value
+        finally:
+            await response.aclose()
 
     async def record_verdict(
         self,
@@ -1217,6 +1286,46 @@ class AsyncCoriqoAgentsClient:
         response = await self._client.send(request)
         body, _status = parse_response(response, path=f"{ENFORCEMENT_PREFIX}/attestations")
         return body
+
+
+@dataclass(frozen=True)
+class ControlEvent:
+    """One server-sent event from the live stop channel."""
+
+    event: str
+    data: dict[str, Any]
+    id: str | None = None
+
+
+class ControlChannelOff(CoriqoAgentsError):
+    """Coriqo has no live stop channel for this host: it is off for the workspace, or this Coriqo predates it.
+    Pull is unaffected."""
+
+
+class ControlChannelBusy(CoriqoAgentsError):
+    """The channel is on but a limit is reached; ``retry_after`` is Coriqo's hint in seconds."""
+
+    def __init__(self, status: int | None, detail: str, *, retry_after: float | None = None) -> None:
+        super().__init__(status, detail)
+        self.retry_after = retry_after
+
+
+def _detail_of(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+        if isinstance(body, dict) and isinstance(body.get("detail"), str):
+            return body["detail"]
+    except ValueError:
+        pass
+    return response.text[:300]
+
+
+def _json_or_empty(text: str) -> dict[str, Any]:
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _default_tenant_slug(identity: CoriqoIdentity) -> str | None:
