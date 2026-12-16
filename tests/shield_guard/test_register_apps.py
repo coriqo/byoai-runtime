@@ -145,3 +145,56 @@ def test_capture_proxy_gets_the_managed_policy_path(tmp_path, monkeypatch):
     custom.write_text(json.dumps({"envelope": {"document": {
         "policy": {"register_apps": {"Claude": ENTRY}}, "locked": ["register_apps"]}}}))
     assert sh.managed_register_apps(cap.managed_policy_file()) == {"Claude": ENTRY}
+
+
+def test_inspect_file_follows_the_register_read_or_not():
+    pol = _policy({"Claude": ENTRY})
+    png = sh.inspect_file("a.png", "image/png", b"\x89PNG", "claude", pol)
+    assert png["action"] == "block" and "flag:register_app" in png["flags"] and png["scanned"] is False
+    assert sh.inspect_file("a.png", "image/png", b"\x89PNG", "chatgpt", pol)["action"] == "log"
+    assert sh.inspect_file("a.png", "image/png", b"x", "claude", _policy({"Claude": ENTRY}, mode="observe"))["action"] == "log"
+    warn = _policy({"Claude": {**ENTRY, "action": "warn"}})
+    assert sh.inspect_file("a.png", "image/png", b"x", "claude", warn)["action"] == "warn"
+    assert sh.inspect_file(None, "image/png", b"x", None, pol, host="claude.ai")["action"] == "block"
+
+
+def _write_managed(tmp_path, policy, locked):
+    f = tmp_path / "managed.json"
+    f.write_text(json.dumps({"envelope": {"document": {"policy": policy, "locked": locked}}}))
+    return f
+
+
+def test_gateway_guard_raw_applies_the_managed_register_and_follows_the_file(tmp_path, monkeypatch):
+    from byoai.shield_guard import gateway
+    managed = _write_managed(tmp_path, {"register_apps": {"Claude": ENTRY}}, ["register_apps"])
+    monkeypatch.setenv("BYOAI_SHIELD_GUARD", "enforce")
+    monkeypatch.setenv("BYOAI_SHIELD_APP", "claude")
+    monkeypatch.setenv("BYOAI_SHIELD_MANAGED_POLICY", str(managed))
+    monkeypatch.delenv("BYOAI_SHIELD_POLICY", raising=False)
+    gateway._policy_cache.clear()
+    raw = json.dumps(BODY).encode()
+    out = gateway.guard_raw(raw, None, "openai")
+    assert out.blocked is not None and out.decision.rules == ["register_app"]
+    # The file changes (the firm lifts the decision): the cache notices.
+    _write_managed(tmp_path, {"register_apps": {"Other": ENTRY}}, ["register_apps"])
+    assert gateway.guard_raw(raw, None, "openai").blocked is None
+    # A key that is not locked does not apply.
+    _write_managed(tmp_path, {"register_apps": {"Claude": ENTRY}}, [])
+    assert gateway.guard_raw(raw, None, "openai").blocked is None
+
+
+def test_middleware_loads_the_managed_register(tmp_path):
+    from byoai.shield_guard.fastapi import ShieldGuardMiddleware
+    managed = _write_managed(tmp_path, {"register_apps": {"Claude": ENTRY}}, ["register_apps"])
+    mw = ShieldGuardMiddleware(None, app_name="claude", managed_policy_path=managed)
+    assert mw.policy["register_apps"] == {"Claude": ENTRY}
+
+
+def test_register_warn_outranks_a_text_redact_so_a_server_blocks():
+    body = {"messages": [{"role": "user", "content": "mail ann@example.com about it"}]}
+    pol = _policy({"Claude": {**ENTRY, "action": "warn"}})
+    assert sh.apply_register("redact", [], pol, "claude") == ("warn", ["register_app"])
+    assert check(body, policy=pol, app="claude").action == "block"  # on_warn="block": not let through redacted
+    d = check(body, policy=pol, app="claude", on_warn="redact")
+    assert d.action == "redact" and "[EMAIL_1]" in json.dumps(d.body)
+    assert check(body, policy=_policy({}), app="claude").action == "redact"  # no register: unchanged

@@ -25,14 +25,14 @@ class ShieldGuardMiddleware:
     def __init__(self, app, *, paths=DEFAULT_PATHS, policy: dict | str | Path | None = None,
                  mode: str = "enforce", on_warn: str = "block",
                  max_body: int = 8 * 1024 * 1024, key_path: Path | None = None,
-                 app_name: str | None = None):
+                 app_name: str | None = None, managed_policy_path: str | Path | None = None):
         if mode not in ("observe", "enforce"):
             raise ValueError("mode must be 'observe' or 'enforce'")
         self.app, self.mode = app, mode
         self.paths = tuple(_norm(p) for p in paths)
         self.on_warn, self.max_body, self.key_path = on_warn, max_body, key_path
         self.app_name = app_name
-        self.policy = policy if isinstance(policy, dict) else load_policy_from(policy)
+        self.policy = policy if isinstance(policy, dict) else load_policy_from(policy, managed_policy_path)
         #: The last 100 decisions that were not a plain allow: rules, labels,
         #: length and keyed fingerprint. Never text or the request body.
         self.decisions: deque = deque(maxlen=100)

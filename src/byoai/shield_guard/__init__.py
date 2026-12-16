@@ -47,10 +47,14 @@ class Decision:
                 "text_hmac": self.text_hmac, "rules_version": self.rules_version}
 
 
-def load_policy_from(path: str | Path | None) -> dict:
+def load_policy_from(path: str | Path | None, managed_path: str | Path | None = None) -> dict:
     """Shield's policy file (same format the extension and desktop app use);
-    a missing or unreadable file gives the privacy-first defaults."""
-    return _shield.read_policy(Path(path).expanduser()) if path else _shield.default_policy()
+    a missing or unreadable file gives the privacy-first defaults. The signed
+    managed policy (``managed_path``, default: the one this computer's Shield
+    keeps) is laid over it for the keys it locks, so a firm's ``register_apps``,
+    ``mode`` and ``apps`` apply here as they do in the extension."""
+    return _shield.load_effective_policy(Path(path).expanduser() if path else None,
+                                         Path(managed_path).expanduser() if managed_path else None)
 
 
 def _labels(rules: list[str], policy: dict | None = None) -> list[str]:

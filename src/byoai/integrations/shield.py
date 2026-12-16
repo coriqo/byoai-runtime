@@ -594,7 +594,7 @@ def _reads_as_text(data: bytes) -> bool:
 
 def inspect_file(name: str | None, mime: str | None, data: bytes, app: str | None,
                  policy: dict | None, *, key_path: Path | None = None,
-                 raw_upload: bool = False) -> dict:
+                 raw_upload: bool = False, host: str | None = None) -> dict:
     """What a ledger row may hold about one uploaded file: type, size, SHA-256,
     a keyed hash of the name, whether the rules read it, which rules hit and the
     version of the rules. Never the name or any of the content.
@@ -621,6 +621,11 @@ def inspect_file(name: str | None, mime: str | None, data: bytes, app: str | Non
             rule_action = "warn"
     base = {"allow": "log", "warn": "warn", "block": "block"}[file_action(app, policy)]
     action = stricter(rule_action, base)
+    # An app on the firm's register (signed register_apps): its files are stopped or warned about, read or not.
+    reg_action, reg_rules = apply_register("log", [], policy, app, host)
+    if reg_rules:
+        action = stricter(action, reg_action)
+        flags.append(flag_of(_register.RULE))
     if policy.get("mode") == "observe":
         action = "log"
     return {
@@ -1531,6 +1536,13 @@ def managed_register_apps(path: Path | None = None) -> dict | None:
     if not isinstance(policy, dict) or _register.KEY not in (doc.get("locked") or []):
         return None
     return _register.clean_register_apps(policy.get(_register.KEY))
+
+
+def load_effective_policy(policy_path: Path | None, managed_policy_path: Path | None = None) -> dict:
+    """``load_policy`` for a caller that has only the two paths (the capture proxy, ``shield_guard``): the local
+    file with the signed, locked keys of the managed policy over it. Nothing else of a ShieldConfig is read."""
+    return load_policy(ShieldConfig(ledger=Path("-"), seal_path=Path("-"), key_dir=Path("-"),
+                                    policy_path=policy_path, managed_policy_path=managed_policy_path))
 
 
 def load_policy(cfg: ShieldConfig) -> dict:

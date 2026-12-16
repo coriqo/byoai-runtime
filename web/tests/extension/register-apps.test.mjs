@@ -18,7 +18,7 @@ const ENTRY = { action: 'block', reason: 'Sends customer files to an unknown hos
 function engine(config) {
   const window = {}
   window.window = window
-  vm.runInNewContext(CORE, { window, TextEncoder, performance })
+  vm.runInNewContext(CORE, { window, TextEncoder, performance, crypto, TextDecoder })
   return window.__shieldCore.engine({ secret: [], pii: [], flag: [], validators: {}, placeholder: {}, rule_actions: {}, default_actions: {} },
     () => config)
 }
@@ -79,5 +79,25 @@ describe('the engine hit for a registered app', () => {
     expect(engine(cfg()).scan('hello')).toEqual([])
     expect(engine(cfg({ register_app: { action: 'allow' } })).scan('hello')).toEqual([])
     expect(engine(cfg({ mode: 'observe', register_app: { action: 'block' } })).scan('hello')[0].action).toBe('log')
+  })
+})
+
+describe('files to a registered app', () => {
+  const cfg = (extra = {}) => ({ mode: 'redact', actions: {}, files: {}, ...extra })
+  const png = () => [{ name: 'a.png', mime: 'image/png', bytes: new Uint8Array([1, 2, 3]).buffer }]
+  it('a block stops an unread file, a warn warns, and the record names only the rule', async () => {
+    const b = await engine(cfg({ register_app: { action: 'block' } })).assessFiles('claude', png())
+    expect(b.top).toBe(2)
+    expect(b.labels).toEqual(['register_app'])
+    expect(b.flagsOf(b.facts[0])).toEqual(['flag:register_app'])
+    expect((await engine(cfg({ register_app: { action: 'warn' } })).assessFiles('claude', png())).top).toBe(1)
+  })
+  it('nothing without the register, and only a log in observe mode', async () => {
+    expect((await engine(cfg()).assessFiles('claude', png())).top).toBe(0)
+    expect((await engine(cfg({ mode: 'observe', register_app: { action: 'block' } })).assessFiles('claude', png())).top).toBe(0)
+  })
+  it('a file that cannot be read is still stopped', async () => {
+    const bad = [{ name: 'b.png', blob: { type: 'image/png', size: 3, arrayBuffer: () => Promise.reject(new Error('x')) } }]
+    expect((await engine(cfg({ register_app: { action: 'block' } })).assessFiles('claude', bad)).top).toBe(2)
   })
 })

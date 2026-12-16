@@ -577,13 +577,16 @@
    * both stop it (nothing can ask); each file is recorded as not scanned, with
    * its size and no hash. Returns 'go' or 'block'.
    */
+  // The firm's register lists this app: nothing can ask here, so a warn stops it too. Observe mode only logs.
+  const registerStops = () => config.mode !== 'observe' && !!config.register_app
   function policyOnly(parts) {
-    const act = config.mode === 'observe' ? 'allow' : (config.files[app] || 'allow')
+    const act = config.mode === 'observe' ? 'allow' : registerStops() ? 'block' : (config.files[app] || 'allow')
     for (const p of parts) {
       emit({
         kind: 'browser.chat.attachment', app, name: p.name ? p.name.slice(0, 512) : null,
         mime: p.blob ? cleanMime(p.blob.type) : cleanMime(p.mime),
-        bytes: p.blob ? p.blob.size : (p.bytes ? p.bytes.byteLength : null), sha256: null, scanned: false, flags: [],
+        bytes: p.blob ? p.blob.size : (p.bytes ? p.bytes.byteLength : null), sha256: null, scanned: false,
+        flags: registerStops() ? ['flag:register_app'] : [],
         rules_version: RULES.rules_version, verdict: act === 'allow' ? 'allowed' : 'blocked',
       })
     }
@@ -702,7 +705,7 @@
         : uploadOf(await input.clone().blob(), known)
     } catch {
       // Could not read it: pass it on, unless files are blocked, which is not bypassed by that.
-      return config.files[app] === 'block' && config.mode !== 'observe' ? refuseFile() : orig.call(self, input, init)
+      return (config.files[app] === 'block' || registerStops()) && config.mode !== 'observe' ? refuseFile() : orig.call(self, input, init)
     }
     if (!up) return orig.call(self, input, init)
     const out = await decideUpload(up)
@@ -949,7 +952,7 @@
           if (filesGoverned()) {
             const up = uploadOf(data, knownUploadEndpoint('POST', String(url)))
             if (up) {
-              if (config.mode !== 'observe' && config.files[app] === 'block') { policyOnly(up.parts); return false }
+              if (config.mode !== 'observe' && (config.files[app] === 'block' || registerStops())) { policyOnly(up.parts); return false }
               decideUpload(up).then((out) => { if (out === 'go') origBeacon.call(nav, url, up.body) },
                 () => origBeacon.call(nav, url, up.body))
               return true

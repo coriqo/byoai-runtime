@@ -164,3 +164,35 @@ def test_register_block_stops_a_registered_app_from_the_signed_policy(proxy, tmp
     (row,) = _rows(proxy)
     assert row["kind"] == "desktop.verdict.denied" and "flag:register_app" in row["flags"]
     assert "ordinary question" not in json.dumps(row)
+
+
+def _managed(tmp_path, policy, locked):
+    f = tmp_path / "managed.json"
+    f.write_text(json.dumps({"envelope": {"document": {"policy": policy, "locked": locked}}}))
+    return f
+
+
+def test_locked_apps_and_register_apply_over_a_local_file_that_skips_the_app(proxy, tmp_path):
+    # The local file turns claude off; the signed policy locks apps and register_apps, so the proxy follows it.
+    proxy.policy_path.write_text(json.dumps({"apps": {"claude": False}}))
+    proxy.managed_policy_path = _managed(tmp_path, {
+        "mode": "redact", "apps": {"claude": True},
+        "register_apps": {"Claude": {"action": "block", "reason": "No.", "decided_by": "Dana"}}}, ["apps", "register_apps"])
+    flow = _chat({"prompt": "an ordinary question"})
+    proxy.request(flow)
+    assert flow.response is not None and flow.response.status_code == 403
+
+
+def test_register_stops_a_file_upload_to_a_registered_app(proxy, tmp_path):
+    proxy.managed_policy_path = _managed(tmp_path, {
+        "register_apps": {"Claude": {"action": "block", "reason": "No.", "decided_by": "Dana"}}}, ["register_apps"])
+    body = (b'--B\r\nContent-Disposition: form-data; name="file"; filename="a.pdf"\r\n'
+            b'Content-Type: application/pdf\r\n\r\n%PDF\r\n--B--\r\n')
+    flow = _Flow("claude.ai", "/backend-api/files", "")
+    flow.request.method = "POST"
+    flow.request.headers = {"content-type": "multipart/form-data; boundary=B"}
+    flow.request.get_content = lambda strict=False: body
+    proxy.request(flow)
+    assert flow.response is not None and flow.response.status_code == 403
+    (row,) = _rows(proxy)
+    assert row["verdict"] == "blocked" and "flag:register_app" in row["flags"] and "a.pdf" not in json.dumps(row)

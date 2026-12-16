@@ -51,10 +51,9 @@ from byoai.integrations.shield import (
     inspect_file,
     inspect_text,
     label_of,
-    managed_register_apps,
+    load_effective_policy,
     message_text,
     proxy_alive_path,
-    read_policy,
     redact_json_body,
     register_for,
 )
@@ -479,11 +478,9 @@ class ShieldProxy:
     # -- plumbing ---------------------------------------------------------
     def policy(self) -> dict:
         if self._policy is None or time.time() - self._policy_at >= 2:
-            self._policy = read_policy(self.policy_path)
-            # The firm's register decisions come from the signed managed policy, never from the local file.
-            register = managed_register_apps(self.managed_policy_path)
-            if register:
-                self._policy = {**self._policy, "register_apps": register}
+            # The local file with the signed managed policy's locked keys over it (mode, apps, firm_rules,
+            # register_apps ...), as the console and the extension read it.
+            self._policy = load_effective_policy(self.policy_path, self.managed_policy_path)
             self._policy_at = time.time()
         return self._policy
 
@@ -595,13 +592,13 @@ class ShieldProxy:
 
         def check(name, mime, data, raw):
             facts = inspect_file(name, mime if _MIME.fullmatch(mime or "") else None,
-                                 data, app, policy, raw_upload=raw)
+                                 data, app, policy, raw_upload=raw, host=host)
             action = facts.pop("action")
             if action in ("warn", "block"):  # no place to ask here: warn stops it too
                 stop.append(str(action))
                 for f in facts["flags"]:
                     rule = f if f.startswith("firm:") else f.partition(":")[2]
-                    if action_for(rule, policy) in ("warn", "block", "redact"):
+                    if rule == "register_app" or action_for(rule, policy) in ("warn", "block", "redact"):
                         label = str(label_of(rule, policy))
                         if label not in stop:
                             stop.append(label)
@@ -630,7 +627,7 @@ class ShieldProxy:
         else:
             check(None, ctype, content, True)
         if rest["any"]:
-            facts = inspect_file(None, "application/octet-stream", b"", app, policy)
+            facts = inspect_file(None, "application/octet-stream", b"", app, policy, host=host)
             facts.pop("action")
             facts.update(bytes=rest["bytes"], sha256=rest["sha"].hexdigest(), scanned=rest["scanned"],
                          flags=[*rest["flags"], "flag:too_many_files"])

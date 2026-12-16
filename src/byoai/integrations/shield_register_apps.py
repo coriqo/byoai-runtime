@@ -126,6 +126,6 @@ def apply(action: str, rules: list[str], policy: dict | None, *names: str | None
         return action, rules
     if policy.get("mode") == "observe":
         return action, rules
-    stricter = {"log": 0, "warn": 1, "redact": 2, "block": 3}
+    stricter = {"log": 0, "redact": 1, "warn": 2, "block": 3}  # the same order as shield.ACTIONS: warn outranks redact
     act = hit[1]["action"]
     return (act if stricter[act] > stricter.get(action, 0) else action), [*rules, RULE]
