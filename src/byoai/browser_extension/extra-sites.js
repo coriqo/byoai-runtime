@@ -15,7 +15,7 @@
 
   // The same scripts the static manifest entries inject, in the same worlds.
   const MAIN_JS = ['shield-rules.js', 'shield-sites.js', 'shield-core.js', 'content.js']
-  const ISO_JS = ['shield-iso.js', 'consent.js', 'work-scope.js', 'shield-account-store.js', 'shield-nudge.js', 'site-profiles.js',
+  const ISO_JS = ['shield-iso.js', 'consent.js', 'work-scope.js', 'shield-account-store.js', 'shield-nudge.js', 'shield-register.js', 'site-profiles.js',
     'content-relay.js']
 
   /** Script definitions for one host (what registerContentScripts takes). */

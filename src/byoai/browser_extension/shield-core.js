@@ -99,6 +99,13 @@
       return isAction(d) ? d : 'log'
     }
 
+    // The register's hit for this app, as a list (empty when the app is not on it).
+    function registerHits() {
+      const reg = getConfig().register_app
+      return reg && (reg.action === 'warn' || reg.action === 'block')
+        ? [{ tier: 'flag', name: 'register_app', action: getConfig().mode === 'observe' ? 'log' : reg.action }] : []
+    }
+
     // Rules a message matches: [{tier, name, action}] (rule names, never text).
     // The secret tier always reads the full text; pii and flag read the head and
     // tail of a text over SCAN_MAX (and the caller flags it oversize).
@@ -111,6 +118,9 @@
         for (const r of rules) if (matchesOf(r, t).length) out.push({ tier, name: r.name, action: actionFor(tier, r.name) })
       }
       out.push(...firmHits(text))
+      // The firm's register lists this app (the relay worked that out from the signed policy): a record shows
+      // `flag:register_app` and the verdict, nothing else. Observe mode only logs, as for every rule.
+      out.push(...registerHits())
       return out
     }
 
@@ -449,7 +459,7 @@
     }
 
     async function fileFacts(part) {
-      if (part.stream) return { name: null, mime: '', bytes: null, sha256: null, scanned: false, hits: [] }
+      if (part.stream) return { name: null, mime: '', bytes: null, sha256: null, scanned: false, hits: registerHits() }
       const buf = part.bytes ?? await part.blob.arrayBuffer()
       const mime = part.blob ? cleanMime(part.blob.type) : cleanMime(part.mime)
       const name = part.name
@@ -458,6 +468,8 @@
       const scanned = bytes <= MAX_FILE_SCAN && (textLike(name, mime) || (part.raw === true && !name && readsAsText(buf)))
       let hits = []
       if (scanned) hits = scanFile(part.scanText !== undefined ? decodeText(buf) + '\n' + part.scanText : decodeText(buf))
+      // A file to an app on the firm's register is stopped or warned about, read or not (never scanFile's text rules only).
+      hits.push(...registerHits())
       return { name, mime, bytes, sha256, scanned, hits }
     }
 
@@ -492,7 +504,7 @@
           // the record, and let the file policy decide (warn asks, block stops).
           facts.push({ name: p.name, mime: p.blob ? cleanMime(p.blob.type) : cleanMime(p.mime),
             bytes: p.blob ? p.blob.size : (p.bytes ? p.bytes.byteLength : null), sha256: null, scanned: false,
-            hits: [], unreadable: true })
+            hits: registerHits(), unreadable: true })
         }
       }
       const level = (f) => FILE_ORDER[fileAction(app_, f.hits)]

@@ -148,6 +148,11 @@
     pauseBlocked = Object.keys(managed).length > 0 || !!link
     tellPage()
   }
+  // The firm's register entry for this page's app, from the signed policy (shield-register.js), or null. Only the
+  // action goes to the engine and the page world; the reason and the decider's name stay here, for the card.
+  function registerNow() {
+    try { return globalThis.ShieldRegister ? globalThis.ShieldRegister.decide({ consented: consented === true, policy, app: site.app || '', host: location.host }) : null } catch { return null }
+  }
   function syncCfg() {
     applyExtra()
     if (!eng) return
@@ -159,13 +164,15 @@
       actions: eng.cleanActions(policy && policy.actions),
       files: eng.cleanFiles(policy && policy.files),
       firm_rules: policy && policy.firm_rules && typeof policy.firm_rules === 'object' ? policy.firm_rules : null,
+      register_app: (() => { const r = registerNow(); return r ? { action: r.action } : null })(),
     }
   }
   function tellPage() {
     syncCfg()
     if (!toPage) return
     toPage.postMessage({ t: 'config', consented: consented === true, mode: policy?.mode,
-      apps: policy?.apps ?? null, paused: activePaused(), chat_paths: isExtra ? [] : profileFor(site.app).chat_paths, actions: policy?.actions ?? null, files: policy?.files ?? null, firm_rules: policy?.firm_rules ?? null })
+      apps: policy?.apps ?? null, paused: activePaused(), chat_paths: isExtra ? [] : profileFor(site.app).chat_paths, actions: policy?.actions ?? null, files: policy?.files ?? null, firm_rules: policy?.firm_rules ?? null,
+      register_app: (() => { const r = registerNow(); return r ? { action: r.action } : null })() })
   }
   /*
    * One private MessageChannel to the page-world capture, transferred in a
@@ -198,6 +205,7 @@
       settle(v?.consent)
       announce()
       refreshNudge()
+      soonRegister()
     })
     chrome.storage.onChanged.addListener((changes, area) => { if (area === 'managed') checkPauseBlocked() })
     // The local keys this script reads, as the worker passes their changes on (filtered to the same allowlist).
@@ -208,9 +216,11 @@
       if (changes.paused_apps) { setPaused(changes.paused_apps.newValue); tellPage() }
       if (changes.coriqo_link) checkPauseBlocked()
       if (changes.shield_policy || changes.account_rows || changes.nudge_dismissed) refreshNudge()
+      if (changes.shield_policy) soonRegister()
       if (!changes.consent) return
       settle(changes.consent.newValue)
       refreshNudge()
+      soonRegister()
       announce() // so this tab's badge follows the choice without a reload
     })
   } catch { disable() }
@@ -263,7 +273,7 @@
     jwt: 'a JSON web token', conn_string: 'a database URL with a password',
     bearer: 'a bearer token', credential_assign: 'a password or key assignment',
     emails: 'an email address', cards: 'a card number', phone_numbers: 'a phone number',
-    core_missing: "a check Shield couldn't run",
+    core_missing: "a check Shield couldn't run", register_app: 'an app your firm restricts',
     ssn_like: 'a social security number', wallets: 'a crypto wallet address', iban: 'an IBAN',
   }
   // A firm rule's own name and reason, from the signed policy this script holds (never from the page's label, which
@@ -271,7 +281,7 @@
   const firmRule = (n) => (typeof n === 'string' && /^fr_[0-9a-f]{8}$/.test(n) && Array.isArray(policy?.firm_rules?.rules)
     ? policy.firm_rules.rules.find((x) => x && x.id === n) || null : null)
   const ruleText = (n) => RULE_LABEL[n] ?? (firmRule(n) ? String(firmRule(n).name).slice(0, 80) : 'sensitive data')
-  const reasonsOf = (labels) => [...new Set(labels.map((n) => firmRule(n)?.reason).filter((x) => typeof x === 'string' && x))]
+  const reasonsOf = (labels) => [...new Set(labels.map((n) => (n === 'register_app' ? registerNow()?.text : firmRule(n)?.reason)).filter((x) => typeof x === 'string' && x))]
     .map((x) => x.slice(0, 240)).slice(0, 2)
   const WARN_MS = 60_000
   const bars = new Map()
@@ -1215,6 +1225,34 @@
     } catch { /* context gone */ }
   }
 
+  /*
+   * The firm's register card: a page of an app the firm warned about or blocked opens with one card that names the
+   * reason and who decided it. A block also stops every send (the engine adds `register_app`). Nothing is sent
+   * and nothing is recorded by the card. Dismissing hides it until the page reloads.
+   */
+  // Run after this script has finished loading, so a storage read that answers at once cannot reach a card variable
+  // that is not set up yet.
+  function soonRegister() { Promise.resolve().then(refreshRegister) }
+  let registerCard = null
+  let registerShown = ''
+  function refreshRegister() {
+    try {
+      if (disabled) return
+      const d = registerNow()
+      const key = d ? d.action + '|' + d.name + '|' + d.text : ''
+      if (key === registerShown) return
+      registerShown = key
+      if (registerCard) { try { registerCard.row.remove() } catch { /* page gone */ } registerCard = null }
+      if (!d) return
+      if (!barHost) onWarnHost()
+      const card = buildCard({ role: 'status', tone: d.action === 'block' ? 'stop' : 'warn', title: d.title, text: d.text,
+        actions: [{ label: 'Dismiss', fn: () => {
+          try { card.row.remove(); registerCard = null; if (barBox && !barBox.children.length) { barHost.remove(); barHost = null; barBox = null } } catch { /* page gone */ }
+        } }] })
+      registerCard = card
+      barBox.append(card.row)
+    } catch { /* the card is optional; the engine still enforces */ }
+  }
   document.addEventListener('keydown', onKey, true)
   document.addEventListener('click', onClick, true)
 })()
