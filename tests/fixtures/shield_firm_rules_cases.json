@@ -1,0 +1,191 @@
+{
+ "block": {
+  "version": 1,
+  "hash": "hmac-sha256",
+  "key": "00112233445566778899aabbccddeeff",
+  "regex_timeout_ms": 5,
+  "rules": [
+   {
+    "id": "fr_00000001",
+    "name": "Project Falcon",
+    "kind": "deal_codename",
+    "action": "block",
+    "reason": "Deal not yet announced.",
+    "confidential": true,
+    "match": {
+     "type": "tokens",
+     "tokens": [
+      [
+       "533f4e65514414d1092e38a2c54518878afa9a78a26f673388114bbdbd358c8d",
+       "2d61552b48c93ad95dc4717867ac2cb0555db9d7fec8c4b4acf865a4b7704da6"
+      ]
+     ]
+    }
+   },
+   {
+    "id": "fr_00000002",
+    "name": "Restricted issuer",
+    "kind": "restricted_issuer",
+    "action": "redact",
+    "reason": "On the restricted list.",
+    "confidential": true,
+    "match": {
+     "type": "tokens",
+     "tokens": [
+      [
+       "b461e9066c6582bc5050cbb72ca2cd9cb88e8ab52c9c2472381b5f842228cbc4",
+       "deec1437c3b1389e632fa417470bba170accc103e2c994b4b3457fe86d568b71",
+       "e2cef84ea12ff16340d7c945d63d750e7f67d0121705082640f581e684eb3dc3"
+      ],
+      [
+       "02581ea39a6cf2d752793fd782cfb9cf965be72b32b322c9551d03510645fb31",
+       "8edab4a859396ee2de231240df07387ccc5beb3764db5dfcd2abdbf8ca40a7e9"
+      ]
+     ]
+    }
+   },
+   {
+    "id": "fr_00000003",
+    "name": "Account format",
+    "kind": "account_format",
+    "action": "warn",
+    "reason": "Looks like an internal account number.",
+    "confidential": false,
+    "match": {
+     "type": "regex",
+     "pattern": "\\bACCT-\\d{6}\\b"
+    }
+   },
+   {
+    "id": "fr_00000004",
+    "name": "Internal project",
+    "kind": "internal_project",
+    "action": "flag",
+    "reason": "",
+    "confidential": false,
+    "match": {
+     "type": "terms",
+     "terms": [
+      "Atlas Migration"
+     ]
+    }
+   }
+  ]
+ },
+ "digest_vectors": [
+  {
+   "key": "00112233445566778899aabbccddeeff",
+   "token": "project",
+   "digest": "533f4e65514414d1092e38a2c54518878afa9a78a26f673388114bbdbd358c8d"
+  },
+  {
+   "key": "00112233445566778899aabbccddeeff",
+   "token": "falcon",
+   "digest": "2d61552b48c93ad95dc4717867ac2cb0555db9d7fec8c4b4acf865a4b7704da6"
+  },
+  {
+   "key": "00112233445566778899aabbccddeeff",
+   "token": "strasse",
+   "digest": "b461e9066c6582bc5050cbb72ca2cd9cb88e8ab52c9c2472381b5f842228cbc4"
+  },
+  {
+   "key": "00112233445566778899aabbccddeeff",
+   "token": "ünïcode",
+   "digest": "deec1437c3b1389e632fa417470bba170accc103e2c994b4b3457fe86d568b71"
+  },
+  {
+   "key": "00112233445566778899aabbccddeeff",
+   "token": "42",
+   "digest": "e2cef84ea12ff16340d7c945d63d750e7f67d0121705082640f581e684eb3dc3"
+  }
+ ],
+ "normalise_vectors": [
+  {
+   "text": "Project   FALCON-x_y",
+   "tokens": [
+    "project",
+    "falcon",
+    "x",
+    "y"
+   ]
+  },
+  {
+   "text": "Straße Ünïcode 42",
+   "tokens": [
+    "strasse",
+    "ünïcode",
+    "42"
+   ]
+  },
+  {
+   "text": "ＡＢＣ-123",
+   "tokens": [
+    "abc",
+    "123"
+   ]
+  },
+  {
+   "text": "İstanbul ½",
+   "tokens": [
+    "i",
+    "stanbul",
+    "1",
+    "2"
+   ]
+  }
+ ],
+ "cases": [
+  {
+   "text": "Please summarise project   FALCON status",
+   "rules": [
+    "fr_00000001"
+   ]
+  },
+  {
+   "text": "project, falcon",
+   "rules": [
+    "fr_00000001"
+   ]
+  },
+  {
+   "text": "falcon project",
+   "rules": []
+  },
+  {
+   "text": "the Strasse Ünïcode 42 note",
+   "rules": [
+    "fr_00000002"
+   ]
+  },
+  {
+   "text": "the Strasse Ünicode 42 note",
+   "rules": []
+  },
+  {
+   "text": "see abc 123 now",
+   "rules": [
+    "fr_00000002"
+   ]
+  },
+  {
+   "text": "see ABC-1234",
+   "rules": []
+  },
+  {
+   "text": "ref ACCT-123456 please",
+   "rules": [
+    "fr_00000003"
+   ]
+  },
+  {
+   "text": "the atlas migration plan",
+   "rules": [
+    "fr_00000004"
+   ]
+  },
+  {
+   "text": "nothing here",
+   "rules": []
+  }
+ ]
+}

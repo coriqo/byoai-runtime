@@ -53,8 +53,8 @@ def load_policy_from(path: str | Path | None) -> dict:
     return _shield.read_policy(Path(path).expanduser()) if path else _shield.default_policy()
 
 
-def _labels(rules: list[str]) -> list[str]:
-    return list(dict.fromkeys(_shield.RULE_LABEL.get(r, r) for r in rules))
+def _labels(rules: list[str], policy: dict | None = None) -> list[str]:
+    return list(dict.fromkeys(_shield.label_of(r, policy) for r in rules))
 
 
 def _file_input(f: Any) -> tuple[str | None, str | None, bytes]:
@@ -202,7 +202,7 @@ def check(body: dict | list | str, *, policy: dict | None = None,
         out_body = None
     rules = list(dict.fromkeys(rules))
     return Decision(
-        action=action, rules=rules, labels=_labels(rules), body=out_body, files=facts,
+        action=action, rules=rules, labels=_labels(rules, policy), body=out_body, files=facts,
         chars=len(text), text_hmac=_shield.fingerprint(text, key) if text else None)
 
 
@@ -271,9 +271,12 @@ def _text_secrets(raw: bytes, policy: dict, key: Path | None) -> Decision:
             elif tier == "pii":
                 pii.append(rule)
     rules = list(dict.fromkeys(rules))
-    every = list(dict.fromkeys(rules + pii))
+    # A firm rule reads this text too. It is never rewritten, so a firm rule that warns, redacts or blocks stops it.
+    firm = [r for r in _shield.evaluate(texts[0], policy)[1] if r.startswith("firm:")]
+    stop = bool(rules) or any(_shield.action_for(r, policy) != "log" for r in firm)
+    every = list(dict.fromkeys(rules + pii + firm))
     return Decision(
-        action="block" if rules else "allow", rules=every, labels=_labels(every),
+        action="block" if stop else "allow", rules=every, labels=_labels(every, policy),
         body=None, chars=len(texts[0]),
         text_hmac=_shield.fingerprint(texts[0], key or _shield.FINGERPRINT_KEY) if raw else None)
 

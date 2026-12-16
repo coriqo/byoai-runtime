@@ -403,7 +403,224 @@
         const t = tier === 'secret' ? text : short
         for (const r of rules) if (matchesOf(r, t).length) out.push({ tier, name: r.name, action: actionFor(tier, r.name) })
       }
+      out.push(...firmHits(text))
       return out
+    }
+
+
+    /*
+     * The firm's own sensitive terms (policy.firm_rules, from a signed managed policy; see
+     * byoai.integrations.shield_firm_rules for the wire shape). Same matching as the Python side: tokens, a
+     * keyed HMAC-SHA256 digest per token, consecutive digests. A hit is {tier: 'firm', name: <rule id>}, so a
+     * record carries `firm:<id>` and never the matched text. Synchronous on purpose: scan() is.
+     */
+    const FIRM_MAX_TOKENS = 200_000
+    const FIRM_MAX_REGEX_INPUT = 200_000
+    const K256 = new Uint32Array([
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
+      0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+      0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+      0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
+      0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+      0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2])
+    function sha256(bytes) {
+      const h = new Uint32Array([0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19])
+      const n = bytes.length
+      const total = ((n + 9 + 63) >> 6) << 6
+      const m = new Uint8Array(total)
+      m.set(bytes)
+      m[n] = 0x80
+      const dv = new DataView(m.buffer)
+      dv.setUint32(total - 8, Math.floor((n * 8) / 4294967296))
+      dv.setUint32(total - 4, (n * 8) >>> 0)
+      const w = new Uint32Array(64)
+      for (let off = 0; off < total; off += 64) {
+        for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4)
+        for (let i = 16; i < 64; i++) {
+          const a = w[i - 15]
+          const b = w[i - 2]
+          const s0 = ((a >>> 7) | (a << 25)) ^ ((a >>> 18) | (a << 14)) ^ (a >>> 3)
+          const s1 = ((b >>> 17) | (b << 15)) ^ ((b >>> 19) | (b << 13)) ^ (b >>> 10)
+          w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0
+        }
+        let [a, b, c, d, e, f, g, hh] = h
+        for (let i = 0; i < 64; i++) {
+          const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7))
+          const t1 = (hh + S1 + ((e & f) ^ (~e & g)) + K256[i] + w[i]) >>> 0
+          const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10))
+          const t2 = (S0 + ((a & b) ^ (a & c) ^ (b & c))) >>> 0
+          hh = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0
+        }
+        h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += hh
+      }
+      const out = new Uint8Array(32)
+      const ov = new DataView(out.buffer)
+      for (let i = 0; i < 8; i++) ov.setUint32(i * 4, h[i])
+      return out
+    }
+    const concat = (a, b) => { const o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o }
+    const toHex = (u) => Array.from(u, (b) => b.toString(16).padStart(2, '0')).join('')
+    function hmacSha256Hex(keyBytes, msg) {
+      const ipad = new Uint8Array(64).fill(0x36)
+      const opad = new Uint8Array(64).fill(0x5c)
+      for (let i = 0; i < keyBytes.length; i++) { ipad[i] ^= keyBytes[i]; opad[i] ^= keyBytes[i] }
+      return toHex(sha256(concat(opad, sha256(concat(ipad, msg)))))
+    }
+    let utf8 = null
+    const utf8Bytes = (t) => (utf8 || (utf8 = new TextEncoder())).encode(t)
+    // The same rule as Coriqo's normalise_tokens: NFKC, case fold, runs of letters and digits. toLowerCase is
+    // not casefold: the few folds that differ for letters are spelled out.
+    const foldCase = (s) => s.toLowerCase().replace(/ß/g, 'ss').replace(/ς/g, 'σ')
+    const TOKEN_RX = /[\p{L}\p{N}]+/gu
+    const normText = (text) => text.normalize('NFKC')
+    const ASCII = /^[\x00-\x7f]*$/
+    // [start, end, token] per token, positions in the NFKC text. Folding is done character by character so a
+    // character that folds to several (or to a mark that splits a word, as Python does) still maps back.
+    function tokenSpans(norm) {
+      const out = []
+      let folded = norm
+      let from = null
+      let to = null
+      if (ASCII.test(norm)) folded = norm.toLowerCase()
+      else {
+        folded = ''
+        from = []
+        to = []
+        let i = 0
+        for (const ch of norm) {
+          const f = foldCase(ch)
+          for (let k = 0; k < f.length; k++) { from.push(i); to.push(i + ch.length) }
+          folded += f
+          i += ch.length
+        }
+      }
+      for (const m of folded.matchAll(TOKEN_RX)) {
+        const a = from ? from[m.index] : m.index
+        const b = to ? to[m.index + m[0].length - 1] : m.index + m[0].length
+        out.push([a, b, m[0]])
+        if (out.length >= FIRM_MAX_TOKENS) break
+      }
+      return out
+    }
+    const normalise = (text) => tokenSpans(normText(text)).map((t) => t[2])
+    const HEX = /^[0-9a-f]+$/
+    const FIRM_ACTION = { flag: 'log', warn: 'warn', redact: 'redact', block: 'block' }
+    let firmFor = null
+    let firmC = null
+    function compileFirm(b) {
+      if (!b || typeof b !== 'object' || b.version !== 1 || b.hash !== 'hmac-sha256' || !Array.isArray(b.rules)) return null
+      if (typeof b.key !== 'string' || b.key.length < 32 || b.key.length % 2 || !HEX.test(b.key)) return null
+      const keyBytes = Uint8Array.from(b.key.match(/../g), (x) => parseInt(x, 16))
+      const timeoutMs = Number.isInteger(b.regex_timeout_ms) && b.regex_timeout_ms >= 1 && b.regex_timeout_ms <= 100 ? b.regex_timeout_ms : 5
+      const digest = (t) => hmacSha256Hex(keyBytes, utf8Bytes(t))
+      const rules = []
+      for (const r of b.rules.slice(0, 1000)) {
+        if (!r || typeof r.id !== 'string' || !/^fr_[0-9a-f]{8}$/.test(r.id) || !Object.prototype.hasOwnProperty.call(FIRM_ACTION, r.action)) continue
+        const m = r.match
+        const c = { id: r.id, name: String(r.name || '').slice(0, 300), reason: String(r.reason || '').slice(0, 300), action: FIRM_ACTION[r.action] }
+        if (m && m.type === 'regex' && typeof m.pattern === 'string' && m.pattern) {
+          try { c.rx = new RegExp(m.pattern, 'g') } catch { c.skipped = true }
+        } else if (m && m.type === 'tokens' && Array.isArray(m.tokens)) {
+          c.seqs = m.tokens.filter((s) => Array.isArray(s) && s.length && s.every((d) => typeof d === 'string'))
+        } else if (m && m.type === 'terms' && Array.isArray(m.terms)) {
+          c.seqs = m.terms.map((t) => normalise(String(t)).map(digest)).filter((s) => s.length)
+        } else continue
+        rules.push(c)
+      }
+      return { digest, rules, timeoutMs, overran: new Set() }
+    }
+    function firm() {
+      const b = getConfig().firm_rules || null
+      if (b !== firmFor) { firmFor = b; firmC = compileFirm(b) }
+      return firmC
+    }
+    const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+    // [[start, end]] a regex rule matched, or null when it overran its budget (then skipped from here on).
+    function regexSpans(f, r, text) {
+      if (f.overran.has(r.id) || r.skipped) return null
+      const t0 = now()
+      const out = []
+      for (const m of text.slice(0, FIRM_MAX_REGEX_INPUT).matchAll(r.rx)) {
+        if (m[0].length) out.push([m.index, m.index + m[0].length])
+        if (now() - t0 > f.timeoutMs) { f.overran.add(r.id); return null }
+      }
+      if (now() - t0 > f.timeoutMs) { f.overran.add(r.id); return null }
+      return out
+    }
+    function seqSpans(digs, spans, seqs) {
+      const out = []
+      for (const seq of seqs) {
+        const n = seq.length
+        for (let i = 0; i + n <= digs.length; i++) {
+          if (digs[i] !== seq[0]) continue
+          let ok = true
+          for (let j = 1; j < n; j++) if (digs[i + j] !== seq[j]) { ok = false; break }
+          if (ok) out.push([spans[i][0], spans[i + n - 1][1]])
+        }
+      }
+      return out
+    }
+    // Hits for `text`: [{tier: 'firm', name, action, label, reason}]. `want` limits it to some rule ids (redaction).
+    function firmRun(text, want) {
+      const f = firm()
+      if (!f || !f.rules.length || !text) return []
+      const norm = normText(text)
+      let toks = null
+      let digs = null
+      const memo = new Map()
+      const out = []
+      for (const r of f.rules) {
+        if (want && !want.has(r.id)) continue
+        let spans
+        if (r.rx || r.skipped) {
+          if (r.skipped) { out.push({ rule: r, timeout: true, spans: [] }); continue }
+          const s = regexSpans(f, r, norm)
+          if (s === null) { out.push({ rule: r, timeout: true, spans: [] }); continue }
+          spans = s
+        } else {
+          if (!toks) {
+            toks = tokenSpans(norm)
+            digs = toks.map((t) => { let d = memo.get(t[2]); if (d === undefined) { d = f.digest(t[2]); memo.set(t[2], d) } return d })
+          }
+          spans = seqSpans(digs, toks, r.seqs)
+        }
+        if (spans.length) out.push({ rule: r, timeout: false, spans })
+      }
+      return { f, norm, hits: out }
+    }
+    function firmHits(text) {
+      const run = firmRun(text, null)
+      if (!run.hits) return []
+      return run.hits.map(({ rule, timeout }) => timeout
+        // Fail closed: a pattern that could not be checked in time warns (a flag-only rule just logs).
+        ? { tier: 'firm', name: `timeout:${rule.id}`, action: getConfig().mode === 'observe' || rule.action === 'log' ? 'log' : 'warn' }
+        : { tier: 'firm', name: rule.id, action: getConfig().mode === 'observe' ? 'log' : rule.action })
+    }
+    // `[FIRM_n]` for each firm rule in `names` that matches; the text is the NFKC form only when something matched.
+    function firmRedact(text, names, state, hit) {
+      const want = new Set([...names].filter((n) => /^fr_[0-9a-f]{8}$/.test(n)))
+      if (!want.size) return text
+      const run = firmRun(text, want)
+      if (!run.hits) return text
+      const cuts = []
+      const seen = state.firm || (state.firm = new Map())
+      for (const { rule, timeout, spans } of run.hits) {
+        if (timeout || !spans.length) continue
+        if (!seen.has(rule.id)) seen.set(rule.id, seen.size + 1)
+        hit.add(`firm:${rule.id}`)
+        for (const [a, b] of spans) cuts.push([a, b, `[FIRM_${seen.get(rule.id)}]`])
+      }
+      if (!cuts.length) return text
+      cuts.sort((x, y) => x[0] - y[0] || x[1] - y[1])
+      let out = ''
+      let pos = 0
+      for (const [a, b, rep] of cuts) {
+        if (a < pos) continue
+        out += run.norm.slice(pos, a) + rep
+        pos = b
+      }
+      return out + run.norm.slice(pos)
     }
 
     // [EMAIL_1]: numbered per body by distinct value, so a model can keep
@@ -424,7 +641,7 @@
           text = r.name === 'private_key_block' ? redactPrivateKeys(text, r.all, sub) : text.replace(r.all, sub)
         }
       }
-      return text
+      return getConfig().mode === 'observe' ? text : firmRedact(text, names, state, hit)
     }
 
     /*
@@ -520,6 +737,7 @@
       for (const [tier, rules] of TIERS) {
         for (const r of rules) if (matchesOf(r, text).length) out.push({ tier, name: r.name, action: actionFor(tier, r.name) })
       }
+      out.push(...firmHits(text))
       return out
     }
 
@@ -583,7 +801,7 @@
       return { facts, labels, top, level, flagsOf }
     }
 
-    return { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime }
+    return { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime, firmHmacHex: hmacSha256Hex, firmNormalise: normalise }
   }
 
   Object.defineProperty(window, '__shieldCore', { value: Object.freeze({ engine }), writable: false, configurable: false })
