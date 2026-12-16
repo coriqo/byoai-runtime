@@ -66,7 +66,7 @@
    * paired Shield). Until it arrives nothing is rewritten; with no policy
    * heard from Shield yet, the privacy-first default applies: redact.
    */
-  let config = { consented: false, mode: 'redact', apps: null, paused: [], chat_paths: [], actions: {}, files: {} }
+  let config = { consented: false, mode: 'redact', apps: null, paused: [], chat_paths: [], actions: {}, files: {}, firm: false }
   const { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime } = core
     ? core.engine(RULES, () => config)
     : {
@@ -102,9 +102,12 @@
         chat_paths: Array.isArray(c.chat_paths) ? c.chat_paths.filter((p) => typeof p === 'string').slice(0, 5) : [],
         actions: cleanActions(c.actions),
         files: cleanFiles(c.files),
-        // The firm's own sensitive terms (signed policy, cleaned again by the engine that uses it).
-        firm_rules: c.firm_rules && typeof c.firm_rules === 'object' ? c.firm_rules : null,
+        // Only whether the firm has sensitive-term rules. They are checked in the relay (isolated world), over this
+        // port: the page never holds their key, names, reasons or terms.
+        firm: c.firm === true,
       }
+    } else if (c.t === 'firm-result') {
+      firmAnswered(c)
     } else if (c.t === 'warn-result') {
       answered(c.send_id, c.choice)
     } else if (c.t === 'gate') {
@@ -295,6 +298,7 @@
   function relayGone() {
     port = null
     for (const [id, w] of [...waiting]) { clearTimeout(w.timer); waiting.delete(id); w.resolve('no_relay') }
+    for (const [id, w] of [...firmWaiting]) { clearTimeout(w.timer); firmWaiting.delete(id); w.resolve(w.fail('no_relay')) }
   }
   // Only reached from the relay's port; an id that isn't waiting is ignored.
   function answered(sendId, choice) {
@@ -303,6 +307,51 @@
     clearTimeout(w.timer)
     waiting.delete(sendId)
     w.resolve(choice)
+  }
+
+  /*
+   * The firm's own sensitive-term rules live in the relay. For one outgoing body this sends its string leaves over
+   * the private port and waits for the verdict: 'go' (with the body rewritten when the rules redacted something),
+   * 'block' or 'cancel'. With rules in force and no relay to ask, the send is refused: it cannot be checked.
+   */
+  const firmWaiting = new Map()
+  // Observe mode asks too: the relay records the firm flags (action 'log') and never changes the send, so a firm
+  // rule that matches stays in the record while a firm is watching before it enforces.
+  const firmNeeded = () => config.firm === true && governing()
+  function firmStage(sendId, raw) {
+    const pass = Promise.resolve({ action: 'go', raw, count: 0 })
+    // Observe mode never stops a send: a check that cannot be made lets it go unrecorded.
+    const observing = config.mode === 'observe'
+    const fail = (reason) => (observing ? { action: 'go', raw, count: 0 } : { action: 'block', reason })
+    if (!firmNeeded()) return pass
+    let body
+    try { body = JSON.parse(raw) } catch { return pass }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return pass
+    const texts = []
+    mapLeaves(body, (s) => { texts.push(s); return s })
+    if (!texts.length) return pass
+    if (!port) return Promise.resolve(fail('no_relay'))
+    return new Promise((resolve) => {
+      // The relay's own bar times out at WARN_MS; this is the backstop if it never answers.
+      const timer = setTimeout(() => { firmWaiting.delete(sendId); resolve(fail('no_relay')) }, WARN_MS + 5000)
+      firmWaiting.set(sendId, { resolve, timer, body, raw, size: texts.length, fail })
+      try { port.postMessage({ t: 'firm', id: sendId, texts }) } catch { relayGone() }
+    })
+  }
+  function firmAnswered(c) {
+    const w = typeof c.id === 'string' && firmWaiting.get(c.id)
+    if (!w) return
+    clearTimeout(w.timer)
+    firmWaiting.delete(c.id)
+    if (c.action === 'block' || c.action === 'cancel') return w.resolve(config.mode === 'observe' ? w.fail() : { action: c.action })
+    if (c.action !== 'go') return w.resolve(w.fail())
+    if (Array.isArray(c.texts)) {
+      if (c.texts.length !== w.size || !c.texts.every((t) => typeof t === 'string')) return w.resolve(w.fail())
+      let i = 0
+      mapLeaves(w.body, () => c.texts[i++])
+      return w.resolve({ action: 'go', raw: JSON.stringify(w.body), count: Number(c.count) || 0 })
+    }
+    w.resolve({ action: 'go', raw: w.raw, count: 0 })
   }
 
   // A random id for one send, carrying nothing about it.
@@ -358,11 +407,25 @@
 
   // One send whose body is in hand as a string: inspect, maybe rewrite,
   // ask or stop, record, then send.
-  function send(self, input, init, raw, wire) {
-    lastInspected = Date.now()
-    const { facts, raw: out, blocked, warn, text } = inspect(raw)
+  function send(self, input, init, raw0, wire) {
     // Ties this send's reply row to it, however many sends overlap.
     const sendId = newId()
+    if (!firmNeeded()) return sendChecked(self, input, init, raw0, raw0, wire, sendId, 0)
+    return firmStage(sendId, raw0).then((fs) => {
+      if (fs.action !== 'go') {
+        const chars = sentText(raw0).length || raw0.length
+        emit({ kind: 'browser.chat.request', app, wire: wire.slice(0, 60), send_id: sendId, chars,
+          verdict: fs.action === 'cancel' ? 'warned\u2192cancelled' : 'blocked', ...(fs.reason ? { reason: fs.reason } : {}) })
+        return refusal(['firm rule'])
+      }
+      return sendChecked(self, input, init, raw0, fs.raw, wire, sendId, fs.count)
+    })
+  }
+  // `orig0` is the body as the page made it; `raw` is the same after the firm rules' redaction (equal when none).
+  function sendChecked(self, input, init, orig0, raw, wire, sendId, firmCount) {
+    lastInspected = Date.now()
+    const { facts, raw: out, blocked, warn, text } = inspect(raw)
+    if (firmCount && (!facts.verdict || facts.verdict === config.mode)) facts.verdict = `redacted(${firmCount})`
     const base = { app, wire: wire.slice(0, 60), send_id: sendId }
     if (warn) {
       return askUser(sendId, warn.labels).then((choice) => {
@@ -375,11 +438,11 @@
         if (choice === 'sent') {
           const { raw: red, rules } = redactJsonBody(raw, warn.keep)
           emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192sent', ...sentChars(red) }, text && sentText(red))
-          return go(self, input, init, raw, red, facts, sendId)
+          return go(self, input, init, orig0, red, facts, sendId)
         }
         const { raw: red, rules } = redactJsonBody(raw, warn.names)
         emit({ kind: 'browser.chat.request', ...base, ...facts, redactions: rules, verdict: 'warned\u2192redacted', ...extra, ...sentChars(red) }, text && sentText(red))
-        return go(self, input, init, raw, red, facts, sendId)
+        return go(self, input, init, orig0, red, facts, sendId)
       })
     }
     emit({ kind: 'browser.chat.request', ...base, ...facts }, blocked ? '' : text)
@@ -388,7 +451,7 @@
       try { port && port.postMessage({ t: 'notice', message: true, labels: blocked, verdict: 'blocked' }) } catch { /* relay gone */ }
       return Promise.resolve(refusal(blocked))
     }
-    return go(self, input, init, raw, out, facts, sendId)
+    return go(self, input, init, orig0, out, facts, sendId)
   }
 
   function go(self, input, init, raw, out, facts, sendId) {
@@ -832,26 +895,51 @@
       try { origAbort.call(xhr) } catch { /* not open */ }
       for (const t of [xhr.upload, xhr]) { if (t) { fire(t, 'error'); fire(t, 'loadend') } }
     }
+    // One chat body, checked by the page's own rules (the firm's came first), then sent or failed.
+    function chatXhr(xhr, body, p, firmCount, sendId) {
+      lastInspected = Date.now()
+      const r = inspect(body)
+      if (firmCount && (!r.facts.verdict || r.facts.verdict === config.mode)) r.facts.verdict = `redacted(${firmCount})`
+      emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), send_id: sendId, ...r.facts,
+        ...(r.warn ? { verdict: 'warned\u2192redacted', reason: 'xhr' } : {}) }, r.blocked ? '' : r.text)
+      if (r.blocked) {
+        try { port && port.postMessage({ t: 'notice', message: true, labels: r.blocked, verdict: 'blocked' }) } catch { /* relay gone */ }
+        failLikeNetwork(xhr)
+        return
+      }
+      const out = r.warn ? redactJsonBody(r.raw, r.warn.names).raw : r.raw
+      return origSend.call(xhr, out)
+    }
     XP.send = function (body) {
       const m = meta.get(this)
+      let syncRefused = false
       // A chat send over XHR gets the same decision as over fetch (a page can
       // fall back to XHR after fetch refused it).
       try {
         const p = m && String(m.url).replace(/^https?:\/\/[^/]+/, '')
         if (m && !m.held && m.method === 'POST' && typeof body === 'string' && isChatPath(p)) {
-          lastInspected = Date.now()
-          const r = inspect(body)
-          emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), ...r.facts,
-            ...(r.warn ? { verdict: 'warned\u2192redacted', reason: 'xhr' } : {}) }, r.blocked ? '' : r.text)
-          if (r.blocked) {
-            try { port && port.postMessage({ t: 'notice', message: true, labels: r.blocked, verdict: 'blocked' }) } catch { /* relay gone */ }
-            failLikeNetwork(this)
+          if (!firmNeeded()) return chatXhr(this, body, p, 0, newId())
+          // The firm rules need the relay's answer, which a synchronous send cannot wait for: refused below.
+          if (m.sync) syncRefused = true
+          else {
+            const xhr = this
+            const token = m.token
+            const sendId = newId()
+            m.held = true
+            firmStage(sendId, body).then((fs) => {
+              const cur = meta.get(xhr)
+              if (cur !== m || cur.token !== token || xhr.readyState !== 1) return // aborted or reopened while held
+              m.held = false
+              if (fs.action === 'go') return chatXhr(xhr, fs.raw, p, fs.count, sendId)
+              emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), send_id: sendId, chars: sentText(body).length || body.length,
+                verdict: fs.action === 'cancel' ? 'warned\u2192cancelled' : 'blocked', ...(fs.reason ? { reason: fs.reason } : {}) })
+              failLikeNetwork(xhr)
+            }, () => { if (meta.get(xhr) === m && m.token === token) { m.held = false; failLikeNetwork(xhr) } })
             return
           }
-          const out = r.warn ? redactJsonBody(body, r.warn.names).raw : r.raw
-          return origSend.call(this, out)
         }
       } catch { /* never break the page */ }
+      if (syncRefused) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
       if (m && m.held) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError')
       let up = null
       try {

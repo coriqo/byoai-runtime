@@ -528,7 +528,7 @@
         } else continue
         rules.push(c)
       }
-      return { digest, rules, timeoutMs, overran: new Set() }
+      return { digest, rules, timeoutMs }
     }
     function firm() {
       const b = getConfig().firm_rules || null
@@ -536,16 +536,17 @@
       return firmC
     }
     const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
-    // [[start, end]] a regex rule matched, or null when it overran its budget (then skipped from here on).
+    // [[start, end]] a regex rule matched, or null when it overran its budget. An overrun is reported for this text
+    // only: the rule is tried again on the next one, never switched off for the page.
     function regexSpans(f, r, text) {
-      if (f.overran.has(r.id) || r.skipped) return null
+      if (r.skipped) return null
       const t0 = now()
       const out = []
       for (const m of text.slice(0, FIRM_MAX_REGEX_INPUT).matchAll(r.rx)) {
         if (m[0].length) out.push([m.index, m.index + m[0].length])
-        if (now() - t0 > f.timeoutMs) { f.overran.add(r.id); return null }
+        if (now() - t0 > f.timeoutMs) return null
       }
-      if (now() - t0 > f.timeoutMs) { f.overran.add(r.id); return null }
+      if (now() - t0 > f.timeoutMs) return null
       return out
     }
     function seqSpans(digs, spans, seqs) {
@@ -593,8 +594,9 @@
       const run = firmRun(text, null)
       if (!run.hits) return []
       return run.hits.map(({ rule, timeout }) => timeout
-        // Fail closed: a pattern that could not be checked in time warns (a flag-only rule just logs).
-        ? { tier: 'firm', name: `timeout:${rule.id}`, action: getConfig().mode === 'observe' || rule.action === 'log' ? 'log' : 'warn' }
+        // Fail closed: a pattern that could not be checked in time acts as its rule would have: a block or redact rule
+        // blocks (the text it should have caught is unknown), a warn rule warns, a flag-only rule logs.
+        ? { tier: 'firm', name: `timeout:${rule.id}`, action: getConfig().mode === 'observe' || rule.action === 'log' ? 'log' : rule.action === 'warn' ? 'warn' : 'block' }
         : { tier: 'firm', name: rule.id, action: getConfig().mode === 'observe' ? 'log' : rule.action })
     }
     // `[FIRM_n]` for each firm rule in `names` that matches; the text is the NFKC form only when something matched.
@@ -801,7 +803,7 @@
       return { facts, labels, top, level, flagsOf }
     }
 
-    return { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime, firmHmacHex: hmacSha256Hex, firmNormalise: normalise }
+    return { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime, firmHits, firmHmacHex: hmacSha256Hex, firmNormalise: normalise }
   }
 
   Object.defineProperty(window, '__shieldCore', { value: Object.freeze({ engine }), writable: false, configurable: false })

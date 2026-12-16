@@ -14,7 +14,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import Decision, blocked_payload, check_raw, load_policy_from
+from . import Decision, blocked_payload, check_raw, file_sig, load_policy_from
 
 log = logging.getLogger("byoai.shield_guard")
 
@@ -45,11 +45,7 @@ def _policy() -> dict:
     if not path:
         return load_policy_from(None)
     p = Path(path).expanduser()
-    try:
-        st = p.stat()
-        sig = (str(p), st.st_mtime_ns, st.st_size)
-    except OSError:
-        sig = (str(p), None, None)
+    sig = file_sig(p)
     hit = _policy_cache.get("v")
     if hit and hit[0] == sig:
         return hit[1]

@@ -25,7 +25,7 @@ const { cases } = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', '
 const SEND_PATH = { 'claude.ai': '/api/organizations/o/chat_conversations/c/completion', 'chatgpt.com': '/backend-api/conversation' }
 
 /** A page on `host` with the capture loaded; `config` is what the relay would say. */
-function page(host, config, reply = () => new Response('{}', { status: 200 })) {
+function page(host, config, reply = () => new Response('{}', { status: 200 }), withXhr = false) {
   const target = new EventTarget()
   const sent = []
   const captured = []
@@ -41,7 +41,14 @@ function page(host, config, reply = () => new Response('{}', { status: 200 })) {
     },
   }
   window.addEventListener('shield-agent-capture', (ev) => captured.push(ev.detail))
-  const ctx = vm.createContext({ window, location: window.location, CustomEvent, Request, Response, TextDecoder, crypto, FormData, Blob, setTimeout, clearTimeout, Date })
+  const ctxVars = { window, location: window.location, CustomEvent, Request, Response, TextDecoder, crypto, FormData, Blob, setTimeout, clearTimeout, Date }
+  if (withXhr) {
+    // A stand-in XMLHttpRequest: open() records, send() puts the body in `sent`, a blob: send is the wrapper's own failure.
+    class XHR { open(m, u) { this.m = m; this.u = u; this.readyState = 1 } send(b) { if (String(this.u).startsWith('blob:')) this.failed = true; else sent.push(b) } abort() {} }
+    ctxVars.XMLHttpRequest = XHR
+    window.XMLHttpRequest = XHR
+  }
+  const ctx = vm.createContext(ctxVars)
   vm.runInContext(RULES_JS, ctx)
   vm.runInContext(SITES_JS, ctx)
   vm.runInContext(CORE_JS, ctx)
@@ -50,7 +57,7 @@ function page(host, config, reply = () => new Response('{}', { status: 200 })) {
   const relay = config ? connectPage(window, Event, config, captured) : null
   const send = (raw, init = {}) =>
     window.fetch(`https://${host}${SEND_PATH[host] ?? '/v1/messages'}`, { method: 'POST', body: raw, ...init })
-  return { window, sent, captured, send, relay }
+  return { window, sent, captured, send, relay, XHR: withXhr ? window.XMLHttpRequest : null }
 }
 
 const agreed = (mode, apps = null) => ({ consented: true, mode, apps })
@@ -241,5 +248,122 @@ describe('page capture: which tools the AI ran for a reply', () => {
     await (await p.send(JSON.stringify({ prompt: 'hi' }))).text()
     await settle()
     expect(p.captured.find((r) => r.kind === 'browser.chat.reply')).toMatchObject({ tools: ['web_search'], sources: 0, evidence_level: 'observed_requested' })
+  })
+})
+
+// The firm's rules are not in the page: it asks the relay over the port and applies the answer.
+describe('page capture: firm rules are asked of the relay', () => {
+  const FIRM = { consented: true, mode: 'redact', firm: true }
+  const answer = (p, reply) => {
+    p.asked = []
+    p.relay.onmessage = (ev) => {
+      if (ev.data.t !== 'firm') return
+      p.asked.push(ev.data)
+      p.relay.postMessage({ t: 'firm-result', id: ev.data.id, ...reply(ev.data) })
+    }
+  }
+  const body = (t) => JSON.stringify({ messages: [{ role: 'user', content: t }], model: 'm-1' })
+
+  it('sends only the text leaves (not ids) and passes a go answer unchanged', async () => {
+    const p = page('claude.ai', FIRM)
+    answer(p, () => ({ action: 'go' }))
+    await p.send(body('hello'))
+    expect(p.asked).toHaveLength(1)
+    expect(p.asked[0].texts).toEqual(['user', 'hello'])
+    expect(p.sent[0]).toBe(body('hello'))
+  })
+
+  it('sends the rewritten text the relay returns, and the row describes what left', async () => {
+    const p = page('claude.ai', FIRM)
+    answer(p, (m) => ({ action: 'go', texts: m.texts.map((t) => t.replace('ABC-123', '[FIRM_1]')), count: 1 }))
+    await p.send(body('use ABC-123'))
+    expect(JSON.parse(p.sent[0]).messages[0].content).toBe('use [FIRM_1]')
+    expect(p.captured[0].verdict).toBe('redacted(1)')
+    expect(p.captured[0].chars).toBe('use [FIRM_1]'.length)
+  })
+
+  it('a block or cancel answer refuses the send and sends nothing', async () => {
+    for (const action of ['block', 'cancel']) {
+      const p = page('claude.ai', FIRM)
+      answer(p, () => ({ action }))
+      const res = await p.send(body('x'))
+      expect(res.status).toBe(403)
+      expect(p.sent).toEqual([])
+      expect(p.captured[0].verdict).toBe(action === 'block' ? 'blocked' : 'warned\u2192cancelled')
+      expect(JSON.stringify(p.captured)).not.toMatch(/"x"/)
+    }
+  })
+
+  it('a malformed answer refuses the send', async () => {
+    const p = page('claude.ai', FIRM)
+    answer(p, () => ({ action: 'go', texts: ['only one'] }))
+    expect((await p.send(body('x'))).status).toBe(403)
+    expect(p.sent).toEqual([])
+  })
+
+  it('with firm rules in force and no relay to ask, the send is refused (it cannot be checked)', async () => {
+    const p = page('claude.ai', FIRM)
+    p.relay.onmessage = null
+    // The relay closes its end: nothing can answer.
+    p.relay.postMessage({ t: 'relay-closed' })
+    const res = await p.send(body('x'))
+    expect(res.status).toBe(403)
+    expect(p.sent).toEqual([])
+    expect(p.captured[0].reason).toBe('no_relay')
+  })
+
+  it('in observe mode it still asks, so the firm flags reach the record, and never stops the send', async () => {
+    const p = page('claude.ai', { ...FIRM, mode: 'observe' })
+    answer(p, () => ({ action: 'go' }))
+    await p.send(body('project falcon'))
+    expect(p.asked).toHaveLength(1)
+    expect(p.sent).toHaveLength(1)
+    // A relay that is gone cannot check; observe lets the send go instead of refusing it.
+    const q = page('claude.ai', { ...FIRM, mode: 'observe' })
+    q.relay.onmessage = null
+    q.relay.postMessage({ t: 'relay-closed' })
+    expect((await q.send(body('x'))).status).not.toBe(403)
+    expect(q.sent).toHaveLength(1)
+  })
+
+  it('does not ask when the person has not agreed or no firm rules exist', async () => {
+    for (const cfg of [{ ...FIRM, consented: false }, { consented: true, mode: 'redact' }]) {
+      const p = page('claude.ai', cfg)
+      answer(p, () => ({ action: 'block' }))
+      await p.send(body('x'))
+      expect(p.asked).toEqual([])
+      expect(p.sent).toHaveLength(1)
+    }
+  })
+
+  it('the page never holds firm_rules even if a config carried them', async () => {
+    const p = page('claude.ai', { consented: true, mode: 'redact', firm_rules: { version: 1, key: '00112233445566778899aabbccddeeff', rules: [] } })
+    await p.send(body('x'))
+    expect(p.sent).toHaveLength(1)
+  })
+
+  it('an XHR chat send is held for the same answer: rewritten on go, failed on block, refused when synchronous', async () => {
+    const xhrSend = async (p, raw, sync = false) => {
+      const x = new p.XHR()
+      x.open('POST', 'https://claude.ai/api/organizations/o/chat_conversations/c/completion', !sync)
+      x.send(raw)
+      await sleep(5)
+      return x
+    }
+    const go = page('claude.ai', FIRM, undefined, true)
+    answer(go, (m) => ({ action: 'go', texts: m.texts.map((t) => t.replace('ABC-123', '[FIRM_1]')), count: 1 }))
+    await xhrSend(go, body('use ABC-123'))
+    expect(JSON.parse(go.sent[0]).messages[0].content).toBe('use [FIRM_1]')
+    const stop = page('claude.ai', FIRM, undefined, true)
+    answer(stop, () => ({ action: 'block' }))
+    const x = await xhrSend(stop, body('x'))
+    expect(stop.sent).toEqual([])
+    expect(x.failed).toBe(true)
+    const sync = page('claude.ai', FIRM, undefined, true)
+    answer(sync, () => ({ action: 'go' }))
+    const y = new sync.XHR()
+    y.open('POST', 'https://claude.ai/api/organizations/o/chat_conversations/c/completion', false)
+    expect(() => y.send(body('x'))).toThrow()
+    expect(sync.sent).toEqual([])
   })
 })

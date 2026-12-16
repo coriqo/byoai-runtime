@@ -53,6 +53,30 @@ def load_policy_from(path: str | Path | None) -> dict:
     return _shield.read_policy(Path(path).expanduser()) if path else _shield.default_policy()
 
 
+def file_sig(path: str | Path | None) -> tuple:
+    """``(path, mtime_ns, size)`` of a file, ``(path, None, None)`` when it can't be read: equal signatures mean
+    the file need not be read again."""
+    if not path:
+        return (None, None, None)
+    p = Path(path).expanduser()
+    try:
+        st = p.stat()
+        return (str(p), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(p), None, None)
+
+
+def load_effective_policy(path: str | Path | None, managed: str | Path | None = None) -> dict:
+    """The policy file's contents with, when ``managed`` names a managed-policy file, its signed locked keys applied
+    (the same merge the desktop app uses, so a firm's rules arrive the same way)."""
+    if not managed:
+        return load_policy_from(path)
+    cfg = _shield.ShieldConfig(ledger=Path("."), seal_path=Path("."), key_dir=Path("."),
+                               policy_path=Path(path).expanduser() if path else None,
+                               managed_policy_path=Path(managed).expanduser())
+    return _shield.load_policy(cfg)
+
+
 def _labels(rules: list[str], policy: dict | None = None) -> list[str]:
     return list(dict.fromkeys(_shield.label_of(r, policy) for r in rules))
 

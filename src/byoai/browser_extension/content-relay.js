@@ -161,11 +161,15 @@
       firm_rules: policy && policy.firm_rules && typeof policy.firm_rules === 'object' ? policy.firm_rules : null,
     }
   }
+  const firmActive = () => Array.isArray(policy?.firm_rules?.rules) && policy.firm_rules.rules.length > 0
   function tellPage() {
     syncCfg()
     if (!toPage) return
     toPage.postMessage({ t: 'config', consented: consented === true, mode: policy?.mode,
-      apps: policy?.apps ?? null, paused: activePaused(), chat_paths: isExtra ? [] : profileFor(site.app).chat_paths, actions: policy?.actions ?? null, files: policy?.files ?? null, firm_rules: policy?.firm_rules ?? null })
+      apps: policy?.apps ?? null, paused: activePaused(), chat_paths: isExtra ? [] : profileFor(site.app).chat_paths, actions: policy?.actions ?? null, files: policy?.files ?? null,
+      // Only that firm rules exist. The rules themselves (key, names, reasons, terms) stay in this world: the page
+      // asks over the private port for a verdict (onFirm) and never holds the digests.
+      firm: firmActive() })
   }
   /*
    * One private MessageChannel to the page-world capture, transferred in a
@@ -178,6 +182,7 @@
     toPage = channel.port1
     toPage.onmessage = (ev) => {
       if (ev.data && ev.data.t === 'warn') onWarn(ev.data)
+      else if (ev.data && ev.data.t === 'firm') onFirm(ev.data)
       else if (ev.data && ev.data.t === 'notice') onNotice({ ...ev.data, masked: false }) // "masked" is only this file's to claim
       // A request row plus its message, so the service worker can have Shield hash
       // it (envelope v2 text_hmac). The text rides only in memory, as hash_text,
@@ -222,6 +227,7 @@
 
   function onCapture(ev) {
     const row = ev.detail
+    mergeFirm(row)
     if (row && row.kind && !disabled && consented !== false) {
       // The page capture saw this send, so the key/click fallback for the
       // same send is not a second message.
@@ -274,6 +280,69 @@
   const reasonsOf = (labels) => [...new Set(labels.map((n) => firmRule(n)?.reason).filter((x) => typeof x === 'string' && x))]
     .map((x) => x.slice(0, 240)).slice(0, 2)
   const WARN_MS = 60_000
+  /*
+   * Firm rules are checked here, not in the page. The page sends the string leaves of one outgoing body over the
+   * private port; the answer is only what to do (go, block, cancel) and, when the rules redacted something, the
+   * leaves with placeholders. No key, rule name, reason or term crosses. The record's firm flags (rule ids) are
+   * kept here and added to the request row when it passes through onCapture, matched by send_id.
+   */
+  const firmNotes = new Map()
+  function noteFirm(id, flags, redactions) {
+    if (firmNotes.size >= 32) firmNotes.delete(firmNotes.keys().next().value)
+    firmNotes.set(id, { flags, redactions })
+  }
+  function mergeFirm(row) {
+    const n = row && typeof row.send_id === 'string' && firmNotes.get(row.send_id)
+    if (!n) return
+    firmNotes.delete(row.send_id)
+    row.flags = [...new Set([...(Array.isArray(row.flags) ? row.flags : []), ...n.flags])]
+    if (n.redactions.length) row.redactions = [...new Set([...(Array.isArray(row.redactions) ? row.redactions : []), ...n.redactions])].sort()
+  }
+  const FIRM_MAX_LEAVES = 20000
+  async function onFirm(req) {
+    const id = req && req.id
+    if (typeof id !== 'string' || id.length > 64) return
+    const reply = (r) => { try { toPage && toPage.postMessage({ t: 'firm-result', id, ...r }) } catch { /* page gone */ } }
+    const texts = Array.isArray(req.texts) ? req.texts : null
+    // Nothing to check against, or a request that is not shaped as asked: no engine means no verdict, so stop.
+    if (!texts || texts.length > FIRM_MAX_LEAVES || !texts.every((t) => typeof t === 'string')) return reply({ action: 'block' })
+    if (!firmActive()) return reply({ action: 'go' })
+    if (!eng || !cfg.consented) return reply({ action: 'block' })
+    try {
+      const hits = eng.firmHits(texts.join('\n'))
+      const top = hits.reduce((m, h) => Math.max(m, eng.ORDER[h.action]), 0)
+      const unId = (n) => n.replace(/^timeout:/, '')
+      const flags = hits.map((h) => `firm:${h.name}`)
+      const named = (a) => [...new Set(hits.filter((h) => h.action === a).map((h) => unId(h.name)))]
+      if (top === eng.ORDER.block) {
+        noteFirm(id, flags, [])
+        onNotice({ message: true, labels: named('block'), verdict: 'blocked', masked: false })
+        return reply({ action: 'block' })
+      }
+      let choice = 'redacted'
+      if (top === eng.ORDER.warn) {
+        choice = await askLocal(named('warn'))
+        if (choice === 'cancelled') { noteFirm(id, flags, []); return reply({ action: 'cancel' }) }
+      }
+      // Send anyway skips only the warned hits: redact-tier ones still go.
+      const names = new Set(hits.filter((h) => h.action === 'redact' || (h.action === 'warn' && choice !== 'sent')).map((h) => h.name))
+      const hit = new Set()
+      let out = texts
+      if (names.size) {
+        const state = {}
+        out = texts.map((t) => eng.redactWithRules(t, names, state, hit))
+      }
+      // After redaction nothing the rules must act on may remain: a rule that could not be checked in time, or whose
+      // match the redaction did not remove, stops the send (a warned hit the person chose to send stays).
+      const left = eng.firmHits(out.join('\n')).filter((h) => h.action === 'block' || h.action === 'redact' || (h.action === 'warn' && choice !== 'sent'))
+      noteFirm(id, flags, [...hit])
+      if (left.length) {
+        onNotice({ message: true, labels: left.map((h) => unId(h.name)), verdict: 'blocked', masked: false })
+        return reply({ action: 'block' })
+      }
+      return reply({ action: 'go', texts: hit.size ? out : null, count: hit.size })
+    } catch { return reply({ action: 'block' }) }
+  }
   const bars = new Map()
   let barHost = null
   let barBox = null
