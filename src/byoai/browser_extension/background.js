@@ -47,7 +47,7 @@ let consentOn = false
 const hasConsent = async () => { await restore(); return consentOn }
 importScripts('extra-sites.js', 'shield-optional.js', 'shield-stats.js')
 importScripts('site-profiles.js', 'site-grants.js')
-importScripts('work-scope.js')
+importScripts('work-scope.js', 'shield-register.js')
 importScripts('shield-ai-shapes.js', 'discovery.js')
 importScripts('browser-key.js', 'shield-receipts.js', 'browser-sync.js', 'shield-account-store.js', 'rekor-anchor.js')
 // The shipped ruleset is written for the page world (it sets window.__shieldRules). The worker reads
@@ -160,7 +160,8 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
       [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites, site_profiles,
         work_domains: WORK.cleanDomains(p?.work_domains), work_tenant_ids: WORK.cleanTenantIds(p?.work_tenant_ids),
         discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account),
-        nudge: WORK.cleanNudge(p?.nudge), firm_rules: cleanFirmRules(p?.firm_rules), at: Date.now() },
+        nudge: WORK.cleanNudge(p?.nudge), firm_rules: cleanFirmRules(p?.firm_rules),
+        register_apps: globalThis.ShieldRegister.clean(p?.register_apps), at: Date.now() },
     })
     syncExtraSites(extra_sites)
     const dm = WORK.cleanDiscoveryMode(p?.discovery_mode)

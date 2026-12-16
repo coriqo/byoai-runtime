@@ -108,3 +108,14 @@ def _no_real_hardware_id(monkeypatch):
     """Enrolment must never read this machine's real hardware UUID in tests."""
     for name in ("_run", "_read_file", "_windows_machine_guid"):
         monkeypatch.setattr(f"byoai.recorder.hardware_id.{name}", lambda *_a, **_k: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_managed_policy(monkeypatch, tmp_path_factory):
+    """No test may read this computer's own signed managed policy (the proxy and shield_guard now lay it over the
+    local policy file); a test that needs one passes its own path."""
+    try:
+        from byoai.integrations import shield
+    except Exception:  # noqa: BLE001 - an optional import must not break unrelated tests
+        return
+    monkeypatch.setattr(shield, "MANAGED_POLICY_PATH", tmp_path_factory.getbasetemp() / "no_managed_policy.json")

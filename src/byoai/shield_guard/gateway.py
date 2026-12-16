@@ -14,6 +14,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from byoai.integrations import shield as _shield
+
 from . import Decision, blocked_payload, check_raw, load_policy_from
 
 log = logging.getLogger("byoai.shield_guard")
@@ -39,21 +41,29 @@ def _key_path() -> Path | None:
 _policy_cache: dict = {}
 
 
-def _policy() -> dict:
-    """The policy file's contents, re-read only when the file changes."""
-    path = os.getenv("BYOAI_SHIELD_POLICY")
-    if not path:
-        return load_policy_from(None)
-    p = Path(path).expanduser()
+def _stat_sig(p: Path | None) -> tuple:
+    if p is None:
+        return (None, None, None)
     try:
         st = p.stat()
-        sig = (str(p), st.st_mtime_ns, st.st_size)
+        return (str(p), st.st_mtime_ns, st.st_size)
     except OSError:
-        sig = (str(p), None, None)
+        return (str(p), None, None)
+
+
+def _policy() -> dict:
+    """The policy file's contents with the signed managed policy over it
+    (``BYOAI_SHIELD_MANAGED_POLICY``, default: this computer's Shield file),
+    re-read only when either file changes."""
+    path = os.getenv("BYOAI_SHIELD_POLICY")
+    managed = os.getenv("BYOAI_SHIELD_MANAGED_POLICY")
+    p = Path(path).expanduser() if path else None
+    m = Path(managed).expanduser() if managed else _shield.MANAGED_POLICY_PATH
+    sig = (_stat_sig(p), _stat_sig(m))
     hit = _policy_cache.get("v")
     if hit and hit[0] == sig:
         return hit[1]
-    policy = load_policy_from(p)
+    policy = load_policy_from(p, m)
     _policy_cache["v"] = (sig, policy)
     return policy
 
