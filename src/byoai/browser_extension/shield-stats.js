@@ -168,7 +168,9 @@
   const LOG_MAX = 200
   const OUTCOMES = new Set(['stopped', 'replaced', 'warned', 'checked'])
 
-  function logEntry(row, facts, now) {
+  // `records` (ShieldRegister.scopeFor) is what is kept for this app: the retention in force and, for an app with a
+  // signed records decision, its name and who set it. The entry stores the values it was made under.
+  function logEntry(row, facts, now, records) {
     if (!facts || !row) return null
     const verdict = typeof row.verdict === 'string' ? row.verdict : ''
     const stopped = verdict === 'blocked' || verdict === 'warned→cancelled'
@@ -180,20 +182,32 @@
     }
     const outcome = stopped ? 'stopped' : facts.personal || facts.secrets ? 'replaced' : facts.warned ? 'warned' : 'checked'
     const chars = Number.isInteger(row.chars) && row.chars >= 0 ? row.chars : 0
-    return { at: now, app: facts.app, chars, outcome, rules: rules.slice(0, 12) }
+    const entry = { at: now, app: facts.app, chars, outcome, rules: rules.slice(0, 12) }
+    return records ? withRecords(entry, records) : entry
+  }
+
+  const RETENTION = [7, 30, 90, 365]
+  function withRecords(entry, r) {
+    const days = RETENTION.includes(r.retention_days) ? r.retention_days : KEEP_DAYS
+    entry.records = { keep_text: false, retention_days: days }
+    if (r.scope) { entry.records.scope = String(r.scope).slice(0, 256); entry.records.set_by = String(r.set_by || '').slice(0, 100) }
+    return entry
   }
 
   // Well-formed entries from the last KEEP_DAYS days, oldest first, at most LOG_MAX.
   function cleanLog(log, now) {
-    const since = now - KEEP_DAYS * 24 * 3600 * 1000
     const src = log && Array.isArray(log.entries) ? log.entries : []
     const out = []
     for (const e of src) {
+      // An entry made under a records decision is kept for the days that decision set, not the default.
+      const days = e && e.records && RETENTION.includes(e.records.retention_days) ? e.records.retention_days : KEEP_DAYS
+      const since = now - days * 24 * 3600 * 1000
       if (!e || !Number.isFinite(e.at) || e.at < since || e.at > now + 60000 || !APP_NAMES[e.app] || !OUTCOMES.has(e.outcome)) continue
       const rules = (Array.isArray(e.rules) ? e.rules : [])
         .filter((r) => r && RULE.test(r.rule || '') && (r.tier === 'secret' || r.tier === 'pii')).slice(0, 12)
         .map((r) => ({ rule: r.rule, tier: r.tier }))
-      out.push({ at: e.at, app: e.app, chars: Number.isInteger(e.chars) && e.chars >= 0 ? e.chars : 0, outcome: e.outcome, rules })
+      const kept = { at: e.at, app: e.app, chars: Number.isInteger(e.chars) && e.chars >= 0 ? e.chars : 0, outcome: e.outcome, rules }
+      out.push(e.records ? withRecords(kept, e.records) : kept)
     }
     return { v: 1, entries: out.slice(-LOG_MAX) }
   }

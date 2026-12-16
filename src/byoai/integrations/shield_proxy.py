@@ -54,6 +54,7 @@ from byoai.integrations.shield import (
     load_effective_policy,
     message_text,
     proxy_alive_path,
+    records_for,
     redact_json_body,
     register_for,
 )
@@ -724,11 +725,13 @@ class ShieldProxy:
         # An app on the firm's register (signed register_apps) is stopped or warned about whatever the text holds.
         action, rules = apply_register(action, rules, policy, app, host)
         extra = [flag_of(r) for r in rules]
+        # What is kept about this app: its scope's decision in the signed policy, else the policy-wide values.
+        records = records_for(policy, app, host)
         sig = (signature_fields(host, _path(flow), body)
                if _match(flow, SIGNATURE_PATHS) else {})
 
         def facts_for_row() -> dict:
-            facts = inspect_text(text, policy, flags=found if text == every else None)
+            facts = inspect_text(text, policy, flags=found if text == every else None, records=records)
             facts["flags"] = list(dict.fromkeys([*facts["flags"], *extra]))
             return facts
 
@@ -806,7 +809,9 @@ class ShieldProxy:
         except ValueError:
             raw = ""
         text = reply_text(raw)
-        facts = inspect_text(text, self.policy(), rules="reply")
+        policy = self.policy()
+        facts = inspect_text(text, policy, rules="reply",
+                             records=records_for(policy, app, flow.request.pretty_host or ""))
         sig = flow.metadata.get("shield_sig")
         if sig:
             facts.update(sig)

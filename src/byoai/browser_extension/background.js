@@ -161,7 +161,9 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
         work_domains: WORK.cleanDomains(p?.work_domains), work_tenant_ids: WORK.cleanTenantIds(p?.work_tenant_ids),
         discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account),
         nudge: WORK.cleanNudge(p?.nudge), firm_rules: cleanFirmRules(p?.firm_rules),
-        register_apps: globalThis.ShieldRegister.clean(p?.register_apps), at: Date.now() },
+        register_apps: globalThis.ShieldRegister.clean(p?.register_apps),
+        // Records decisions per app (FINRA P-6): the retention of the activity log entries about that app.
+        scope_records: globalThis.ShieldRegister.cleanScope(p?.scope_records), at: Date.now() },
     })
     syncExtraSites(extra_sites)
     const dm = WORK.cleanDiscoveryMode(p?.discovery_mode)
@@ -1082,9 +1084,10 @@ async function recordStats(url, row) {
     if (store[POLICY_KEY]?.apps?.[facts.app] === false) return
     if (!consentOn) return // withdrawn while we were reading: write nothing back
     const now = Date.now()
+    const records = globalThis.ShieldRegister.scopeFor(store[POLICY_KEY]?.scope_records, globalThis.ShieldRegister.appNames(facts.app, host))
     await chrome.storage.local.set({
       [STATS.KEY]: STATS.add(store[STATS.KEY], facts, now),
-      [STATS.LOG_KEY]: STATS.appendLog(store[STATS.LOG_KEY], STATS.logEntry(row, facts, now), now),
+      [STATS.LOG_KEY]: STATS.appendLog(store[STATS.LOG_KEY], STATS.logEntry(row, facts, now, records), now),
     })
   } catch { /* a note, not a dependency */ }
 }

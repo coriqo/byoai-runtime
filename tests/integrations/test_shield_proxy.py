@@ -196,3 +196,31 @@ def test_register_stops_a_file_upload_to_a_registered_app(proxy, tmp_path):
     assert flow.response is not None and flow.response.status_code == 403
     (row,) = _rows(proxy)
     assert row["verdict"] == "blocked" and "flag:register_app" in row["flags"] and "a.pdf" not in json.dumps(row)
+
+
+def test_a_records_decision_sets_what_a_row_keeps_for_its_app(proxy, tmp_path):
+    # FINRA P-6: the signed policy keeps text for Claude only; the row stores the values it was made under.
+    proxy.managed_policy_path = _managed(tmp_path, {
+        "mode": "redact", "scope_records": {"Claude": {"keep_text": True, "retention_days": 90, "set_by": "Dana Okafor"}}},
+        ["scope_records"])
+    flow = _chat({"prompt": SECRET})
+    proxy.request(flow)
+    (row,) = _rows(proxy)
+    assert row["records"] == {"keep_text": True, "retention_days": 90, "scope": "Claude", "set_by": "Dana Okafor"}
+    assert row["preview"] and "j.rivers" not in row["preview"] and "4242" not in row["preview"]  # kept, redacted
+    other = _Flow("chatgpt.com", "/backend-api/conversation",
+                  json.dumps({"messages": [{"content": {"content_type": "text", "parts": [SECRET]}}]}))
+    proxy.request(other)
+    last = _rows(proxy)[-1]  # an app with no decision keeps no text, and says what it was made under
+    assert last["app"] == "chatgpt" and "preview" not in last and last["records"] == {"keep_text": False, "retention_days": 30}
+
+
+def test_a_local_file_cannot_turn_text_keeping_on_for_a_scoped_app(proxy, tmp_path):
+    proxy.policy_path.write_text(json.dumps({"keep_text": True, "retention_days": 365,
+                                             "scope_records": {"Claude": {"keep_text": True, "retention_days": 365}}}))
+    proxy.managed_policy_path = _managed(tmp_path, {
+        "mode": "redact", "scope_records": {"Claude": {"keep_text": False, "retention_days": 7, "set_by": "Dana"}}},
+        ["scope_records"])
+    proxy.request(_chat({"prompt": SECRET}))
+    (row,) = _rows(proxy)
+    assert "preview" not in row and row["records"]["retention_days"] == 7 and row["records"]["keep_text"] is False
