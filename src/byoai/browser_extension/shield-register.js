@@ -85,7 +85,55 @@
     } catch (e) { return null }
   }
 
-  var api = { MAX_ENTRIES: MAX_ENTRIES, normalise: normalise, hostNames: hostNames, clean: clean, match: match, decide: decide }
+  // ---- Records decisions (FINRA P-6): the signed policy's `scope_records`
+  // {"<app name>": {keep_text: bool, retention_days: 7|30|90|365, set_by}} replaces the retention for records about
+  // that app. Matched exactly as the register is. An unreadable entry is dropped (the default applies).
+  var RETENTION = [7, 30, 90, 365]
+  var DEFAULT_DAYS = 30
+  var UNNAMED = 'a Coriqo approver'
+
+  function cleanScope(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    var out = {}
+    var n = 0
+    var names = Object.keys(raw).filter(function (k) { return k.length >= 1 && k.length <= NAME_MAX && normalise(k) }).sort()
+    for (var i = 0; i < names.length && n < MAX_ENTRIES; i++) {
+      var e = raw[names[i]]
+      if (!e || typeof e !== 'object' || typeof e.keep_text !== 'boolean' || RETENTION.indexOf(e.retention_days) < 0) continue
+      out[names[i]] = { keep_text: e.keep_text, retention_days: e.retention_days, set_by: text(e.set_by, DECIDER_MAX) || UNNAMED }
+      n++
+    }
+    return n ? out : null
+  }
+
+  // The names a record about `app` (a Shield app id) on `host` can be listed under.
+  function appNames(app, host) {
+    return [app, own(LABEL, app) ? LABEL[app] : '', host]
+  }
+
+  // What is kept for this app: {keep_text, retention_days, scope, set_by}. The stricter entry wins when two names
+  // normalise alike (no text beats text, then the shorter retention). With no entry: the default (no text, 30 days).
+  function scopeFor(block, names) {
+    var b = cleanScope(block)
+    var want = {}
+    ;(names || []).forEach(function (x) {
+      if (typeof x !== 'string' || !x) return
+      ;(x.indexOf('.') >= 0 ? hostNames(x) : [x]).forEach(function (y) { var k = normalise(y); if (k) want[k] = true })
+    })
+    var hit = null
+    if (b) Object.keys(b).forEach(function (k) {
+      if (!want[normalise(k)]) return
+      var e = b[k]
+      if (!hit || e.keep_text < hit.e.keep_text || (e.keep_text === hit.e.keep_text && e.retention_days < hit.e.retention_days)) hit = { k: k, e: e }
+    })
+    // The extension never stores page text, so what it keeps is `keep_text: false` whatever the decision allows to
+    // be kept elsewhere; `scope_keep_text` says what the decision allowed.
+    return hit
+      ? { keep_text: false, scope_keep_text: hit.e.keep_text, retention_days: hit.e.retention_days, scope: hit.k, set_by: hit.e.set_by }
+      : { keep_text: false, scope_keep_text: false, retention_days: DEFAULT_DAYS, scope: null, set_by: null }
+  }
+
+  var api = { cleanScope: cleanScope, appNames: appNames, scopeFor: scopeFor, RETENTION: RETENTION, MAX_ENTRIES: MAX_ENTRIES, normalise: normalise, hostNames: hostNames, clean: clean, match: match, decide: decide }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.ShieldRegister = api
 })(typeof self !== 'undefined' ? self : globalThis)

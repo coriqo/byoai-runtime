@@ -1108,6 +1108,20 @@ def test_events_past_retention_become_a_gap_marker(sync):
     assert "gap" not in coriqo.events[0]      # sent once, then cleared
 
 
+def test_retention_follows_each_events_records_decision(sync):
+    """An app with a signed records decision ages out under its own days; other apps keep the policy-wide ones."""
+    pub, coriqo, clock, policy, add = sync
+    policy["scope_records"] = {"Claude": {"keep_text": False, "retention_days": 7, "set_by": "Dana"}}
+    pub.tick()
+    pub.state.sync_since = 1.0
+    add(1, date="2026-09-16", surface="Claude · desktop")    # 10 days old: past the 7 of its scope
+    add(1, date="2026-09-16", surface="ChatGPT · desktop")   # 10 days old: inside the policy-wide 30
+    pub.tick()
+    (body,) = coriqo.events
+    assert [e["app"] for e in body["events"]] == ["chatgpt"]
+    assert body["gap"]["from"].startswith("2026-09-16")
+
+
 def test_a_level_mismatch_triggers_a_policy_check(sync):
     pub, coriqo, clock, policy, add = sync
     coriqo.events_status = 409

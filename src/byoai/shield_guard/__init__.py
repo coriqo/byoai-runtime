@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from byoai.integrations import shield as _shield
+from byoai.integrations import shield_scope_records as _scope
 
 __all__ = ["Decision", "RawResult", "check", "check_raw", "decode_body", "blocked_payload", "load_policy_from", "BLOCKED_TYPE"]
 
@@ -40,9 +41,13 @@ class Decision:
     chars: int = 0
     text_hmac: str | None = None
     rules_version: str = _shield.RULES_VERSION
+    #: What is kept for this app and the decision it was made under (``keep_text``, ``retention_days`` and, for an
+    #: app with a signed records decision, ``scope`` and ``set_by``). Never text: a caller that writes a record
+    #: stores these values with it and keeps text only when ``keep_text`` is true.
+    records: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return {"action": self.action, "rules": self.rules, "labels": self.labels,
+        return {"records": self.records, "action": self.action, "rules": self.rules, "labels": self.labels,
                 "body": self.body, "files": self.files, "chars": self.chars,
                 "text_hmac": self.text_hmac, "rules_version": self.rules_version}
 
@@ -209,7 +214,8 @@ def check(body: dict | list | str, *, policy: dict | None = None,
     rules = list(dict.fromkeys(rules))
     return Decision(
         action=action, rules=rules, labels=_labels(rules, policy), body=out_body, files=facts,
-        chars=len(text), text_hmac=_shield.fingerprint(text, key) if text else None)
+        chars=len(text), text_hmac=_shield.fingerprint(text, key) if text else None,
+        records=_scope.stamp(_shield.records_for(policy, app)))
 
 
 _UNREADABLE = "unreadable"
@@ -287,7 +293,8 @@ def _text_secrets(raw: bytes, policy: dict, key: Path | None, app: str | None = 
     return Decision(
         action="block" if stop else "allow", rules=every, labels=_labels(every, policy),
         body=None, chars=len(texts[0]),
-        text_hmac=_shield.fingerprint(texts[0], key or _shield.FINGERPRINT_KEY) if raw else None)
+        text_hmac=_shield.fingerprint(texts[0], key or _shield.FINGERPRINT_KEY) if raw else None,
+        records=_scope.stamp(_shield.records_for(policy, app)))
 
 
 def check_raw(raw: bytes, content_encoding: str | None = None, *,

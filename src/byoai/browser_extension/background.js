@@ -156,13 +156,17 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
     const extra_sites = EXTRA.cleanExtraSites(p?.extra_sites, globalThis.SHIELD_OPTIONAL_SITES)
     // Extra selectors and send paths for the covered apps: they only add to the built-in ones.
     const site_profiles = globalThis.ShieldSiteProfiles.clean(p?.site_profiles)
+    const scopeRecords = globalThis.ShieldRegister.cleanScope(p?.scope_records)
     await chrome.storage.local.set({
       [POLICY_KEY]: { mode: MODES.includes(p?.mode) ? p.mode : 'redact', apps, actions, files, extra_sites, site_profiles,
         work_domains: WORK.cleanDomains(p?.work_domains), work_tenant_ids: WORK.cleanTenantIds(p?.work_tenant_ids),
         discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account),
         nudge: WORK.cleanNudge(p?.nudge), firm_rules: cleanFirmRules(p?.firm_rules),
-        register_apps: globalThis.ShieldRegister.clean(p?.register_apps), at: Date.now() },
+        register_apps: globalThis.ShieldRegister.clean(p?.register_apps),
+        // Records decisions per app (FINRA P-6): the retention of the activity log entries about that app.
+        scope_records: scopeRecords, at: Date.now() },
     })
+    await pruneLogToPolicy(scopeRecords)
     syncExtraSites(extra_sites)
     const dm = WORK.cleanDiscoveryMode(p?.discovery_mode)
     if (dm !== lastPolicyDiscoveryMode) { lastPolicyDiscoveryMode = dm; syncDiscovery() }
@@ -1072,6 +1076,24 @@ function noteStats(url, row) {
   return noteChain
 }
 
+// How long the activity log keeps an entry about `app` under the signed records decisions (the default when none
+// names it). The app is matched by id, label and every host it is known by, the stricter entry winning.
+function retentionFor(scopeRecords) {
+  return (app) => {
+    const hosts = Object.keys(STATS.APP_OF_HOST).filter((h) => STATS.APP_OF_HOST[h] === app)
+    return globalThis.ShieldRegister.scopeFor(scopeRecords, [...globalThis.ShieldRegister.appNames(app, ''), ...hosts]).retention_days
+  }
+}
+
+// A records decision shortened or removed applies to entries already logged: prune when a policy is stored.
+async function pruneLogToPolicy(scopeRecords) {
+  try {
+    const got = await chrome.storage.local.get([STATS.LOG_KEY])
+    if (!got[STATS.LOG_KEY] || !consentOn) return
+    await chrome.storage.local.set({ [STATS.LOG_KEY]: STATS.cleanLog(got[STATS.LOG_KEY], Date.now(), retentionFor(scopeRecords)) })
+  } catch { /* the next message prunes it */ }
+}
+
 async function recordStats(url, row) {
   try {
     const host = new URL(url).host
@@ -1082,9 +1104,11 @@ async function recordStats(url, row) {
     if (store[POLICY_KEY]?.apps?.[facts.app] === false) return
     if (!consentOn) return // withdrawn while we were reading: write nothing back
     const now = Date.now()
+    const records = globalThis.ShieldRegister.scopeFor(store[POLICY_KEY]?.scope_records, globalThis.ShieldRegister.appNames(facts.app, host))
     await chrome.storage.local.set({
       [STATS.KEY]: STATS.add(store[STATS.KEY], facts, now),
-      [STATS.LOG_KEY]: STATS.appendLog(store[STATS.LOG_KEY], STATS.logEntry(row, facts, now), now),
+      [STATS.LOG_KEY]: STATS.appendLog(store[STATS.LOG_KEY], STATS.logEntry(row, facts, now, records), now,
+        retentionFor(store[POLICY_KEY]?.scope_records)),
     })
   } catch { /* a note, not a dependency */ }
 }
