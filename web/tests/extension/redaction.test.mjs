@@ -366,4 +366,31 @@ describe('page capture: firm rules are asked of the relay', () => {
     expect(() => y.send(body('x'))).toThrow()
     expect(sync.sent).toEqual([])
   })
+
+  it('what is checked is what is sent: the page changing its body while the relay answers changes nothing', async () => {
+    const p = page('claude.ai', FIRM)
+    let release
+    p.relay.onmessage = (ev) => {
+      if (ev.data.t !== 'firm') return
+      release = () => p.relay.postMessage({ t: 'firm-result', id: ev.data.id, action: 'go' })
+    }
+    const bytes = new TextEncoder().encode(body('hello'))
+    const init = { method: 'POST', body: bytes, headers: { 'x-a': '1' } }
+    const res = p.window.fetch('https://claude.ai/v1/messages', init)
+    bytes.set(new TextEncoder().encode(body('HELLO')))
+    init.body = 'swapped'
+    init.headers['x-a'] = '2'
+    release()
+    await res
+    expect(new TextDecoder().decode(p.sent[0])).toBe(body('hello'))
+    // A FormData chat body is copied too.
+    const fd = new FormData()
+    fd.set('prompt', 'hello')
+    const q = page('claude.ai', FIRM)
+    q.relay.onmessage = (ev) => { if (ev.data.t === 'firm') setTimeout(() => q.relay.postMessage({ t: 'firm-result', id: ev.data.id, action: 'go' }), 0) }
+    const r = q.window.fetch('https://claude.ai/v1/messages', { method: 'POST', body: fd })
+    fd.set('prompt', 'changed')
+    await r
+    expect(q.sent[0].get('prompt')).toBe('hello')
+  })
 })

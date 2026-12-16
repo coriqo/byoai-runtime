@@ -183,6 +183,7 @@
     toPage.onmessage = (ev) => {
       if (ev.data && ev.data.t === 'warn') onWarn(ev.data)
       else if (ev.data && ev.data.t === 'firm') onFirm(ev.data)
+      else if (ev.data && ev.data.t === 'firm-files') onFirmFiles(ev.data)
       else if (ev.data && ev.data.t === 'notice') onNotice({ ...ev.data, masked: false }) // "masked" is only this file's to claim
       // A request row plus its message, so the service worker can have Shield hash
       // it (envelope v2 text_hmac). The text rides only in memory, as hash_text,
@@ -342,6 +343,24 @@
       }
       return reply({ action: 'go', texts: hit.size ? out : null, count: hit.size })
     } catch { return reply({ action: 'block' }) }
+  }
+  /*
+   * Uploads: the page sends each file's decoded text (null where it was not read) and gets back, per file, the firm
+   * rule ids that matched and their action. Files are never rewritten, so there is no redaction and no bar here: the
+   * page turns the actions into allow, warn (asks) or block like any other rule. No engine or no rules, no answer.
+   */
+  function onFirmFiles(req) {
+    const id = req && req.id
+    if (typeof id !== 'string' || id.length > 64) return
+    const reply = (r) => { try { toPage && toPage.postMessage({ t: 'firm-files-result', id, ...r }) } catch { /* page gone */ } }
+    const texts = Array.isArray(req.texts) ? req.texts : null
+    if (!texts || texts.length > 100 || !texts.every((t) => t === null || typeof t === 'string')) return reply({ fail: true })
+    if (!firmActive()) return reply({ hits: texts.map(() => []) })
+    if (!eng || !cfg.consented) return reply({ fail: true })
+    try {
+      const hits = texts.map((t) => (t === null ? [] : eng.firmHits(t).map((h) => ({ name: h.name, action: h.action }))))
+      return reply({ hits })
+    } catch { return reply({ fail: true }) }
   }
   const bars = new Map()
   let barHost = null

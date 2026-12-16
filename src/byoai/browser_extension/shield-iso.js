@@ -743,7 +743,7 @@
       return out
     }
 
-    async function fileFacts(part) {
+    async function fileFacts(part, sink) {
       if (part.stream) return { name: null, mime: '', bytes: null, sha256: null, scanned: false, hits: [] }
       const buf = part.bytes ?? await part.blob.arrayBuffer()
       const mime = part.blob ? cleanMime(part.blob.type) : cleanMime(part.mime)
@@ -752,7 +752,11 @@
       const sha256 = hex(await crypto.subtle.digest('SHA-256', buf))
       const scanned = bytes <= MAX_FILE_SCAN && (textLike(name, mime) || (part.raw === true && !name && readsAsText(buf)))
       let hits = []
-      if (scanned) hits = scanFile(part.scanText !== undefined ? decodeText(buf) + '\n' + part.scanText : decodeText(buf))
+      if (scanned) {
+        const text = part.scanText !== undefined ? decodeText(buf) + '\n' + part.scanText : decodeText(buf)
+        hits = scanFile(text)
+        if (sink) sink.text = text
+      }
       return { name, mime, bytes, sha256, scanned, hits }
     }
 
@@ -777,18 +781,37 @@
      * `level(f)` is 0 allow, 1 warn, 2 block; `labels` are the rule names (and
      * "unreadable") that raised it; nothing here holds file text past the call.
      */
-    async function assessFiles(app_, parts) {
+    /*
+     * `firmCheck(texts)` is for a world that does not hold the firm's rules (the page): given each scannable part's
+     * decoded text (null for a part that was not read), it resolves to one list of firm hits ({name, action}) per part.
+     * If it cannot answer, every part that has text gets a blocking firm hit (observe mode logs only, via fileAction).
+     */
+    async function assessFiles(app_, parts, firmCheck) {
       const facts = []
+      const texts = []
       for (const p of parts) {
+        const sink = {}
         try {
-          facts.push(await fileFacts(p))
+          facts.push(await fileFacts(p, sink))
+          texts.push(typeof sink.text === 'string' ? sink.text : null)
         } catch {
+          texts.push(null)
           // Could not read or hash this file: never break the app, but say so in
           // the record, and let the file policy decide (warn asks, block stops).
           facts.push({ name: p.name, mime: p.blob ? cleanMime(p.blob.type) : cleanMime(p.mime),
             bytes: p.blob ? p.blob.size : (p.bytes ? p.bytes.byteLength : null), sha256: null, scanned: false,
             hits: [], unreadable: true })
         }
+      }
+      if (firmCheck && texts.some((t) => t !== null)) {
+        let answer = null
+        try { answer = await firmCheck(texts) } catch { answer = null }
+        facts.forEach((f, i) => {
+          if (texts[i] === null) return
+          const hs = Array.isArray(answer) && Array.isArray(answer[i]) ? answer[i] : null
+          if (!hs) f.hits.push({ tier: 'firm', name: 'unchecked', action: 'block' })
+          else for (const h of hs) f.hits.push({ tier: 'firm', name: h.name, action: h.action })
+        })
       }
       const level = (f) => FILE_ORDER[fileAction(app_, f.hits)]
       const labels = []
