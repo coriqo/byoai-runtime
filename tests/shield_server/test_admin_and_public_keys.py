@@ -66,6 +66,23 @@ async def test_bad_policy_body_is_400(async_client, cfg):
     assert r.status_code == 400
 
 
+async def test_put_policy_signs_the_optional_blocks_it_was_sent(async_client, cfg):
+    """register_apps and scope_records must reach the signed document, not be dropped by the route."""
+    scope = {"Claude": {"keep_text": False, "retention_days": 7, "set_by": "Dana"}}
+    register = {"Claude": {"action": "warn", "reason": "r", "decided_by": "Dana"}}
+    body = {"mode": "redact", "apps": {"claude": True}, "keep_text": False, "retention_days": 30,
+            "notice": True, "managed_by": "Test Org", "scope_records": scope, "register_apps": register}
+    r = await async_client.put("/api/v1/shield/policy", json=body,
+                               headers={"Authorization": f"Bearer {cfg.admin_token}"})
+    assert r.status_code == 200, r.text
+    doc = r.json()["document"]
+    assert doc["policy"]["scope_records"] == scope and doc["policy"]["register_apps"] == register
+    assert "scope_records" in doc["locked"]
+    bad = await async_client.put("/api/v1/shield/policy", json={**body, "scope_records": {"Claude": {"keep_text": True}}},
+                                 headers={"Authorization": f"Bearer {cfg.admin_token}"})
+    assert bad.status_code == 400
+
+
 async def test_public_keys_shape_needs_no_auth(async_client, signer):
     r = await async_client.get("/api/v1/checkpoints/public-keys")
     assert r.status_code == 200

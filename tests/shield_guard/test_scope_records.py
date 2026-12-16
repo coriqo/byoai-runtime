@@ -176,3 +176,52 @@ def test_the_seal_resolves_records_by_the_rows_host_like_the_preview(tmp_path):
     payload = item["_seal_payload"]
     assert "text_redacted" not in payload
     assert payload["records"]["keep_text"] is False and payload["records"]["retention_days"] == 7
+
+
+def test_one_identity_for_every_reader():
+    ident = sh.records_identity
+    assert ident({"kind": "desktop.chat.request", "app": "claude", "target": "claude.ai"}) == ("claude", "claude.ai")
+    assert ident({"kind": "desktop.chat.request"}) == ("claude", None)  # the feed's default app
+    assert ident({"kind": "tool.call", "app": "x", "target": "h"}) == (None, "h")
+    assert ident({"kind": sh.BROWSER_DISCOVERED_KIND, "domain": "ai.example.com"}) == (None, "ai.example.com")
+
+
+def test_a_browser_row_with_no_host_matches_a_host_keyed_scope(tmp_path):
+    pol = _policy({"claude.ai": {"keep_text": False, "retention_days": 7, "set_by": "Dana"},
+                   "chat.example.com": {"keep_text": False, "retention_days": 7, "set_by": "Dana"}}, keep_text=True)
+    row = {"kind": "browser.chat.request", "app": "claude", "wall_clock": "2026-11-29 10:00:00"}
+    assert sh.records_for(pol, *sh.records_identity(row))["scope"] == "claude.ai"
+    assert sh.records_for(pol, "chatgpt")["scope"] is None
+    # retention: the same row, ten days old, is past the host-keyed scope's 7 days
+    old = {**row, "wall_clock": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 10 * 86400))}
+    cut = sh._row_cutoff(pol, old, {})
+    assert sh._row_date(old) < cut
+    assert not sh._row_date(old) < sh._row_cutoff(pol, {**old, "app": "chatgpt"}, {})  # tenant default 30
+    # and the clean browser row of a known host resolves the same way
+    clean = sh.clean_browser_row({"kind": "browser.chat.request", "app": "claude.ai", "chars": 3})
+    assert sh.records_for(pol, *sh.records_identity(clean))["scope"] == "claude.ai"
+
+
+def test_preview_and_seal_resolve_the_same_identity(tmp_path):
+    """A non-tool row with no app is listed under claude for the preview and the seal alike."""
+    cfg = _managed(tmp_path, {"mode": "redact", "keep_text": False,
+                              "scope_records": {"Claude": {"keep_text": True, "retention_days": 90, "set_by": "Dana"}}},
+                   ["keep_text", "scope_records"])
+    cfg.ledger.write_text(json.dumps({
+        "wall_clock": "2026-11-29 10:00:00", "kind": "desktop.chat.request", "chars": 11, "preview": "hello there"}) + "\n")
+    feed = sh.Feed(cfg)
+    feed.scan_initial()
+    item = feed.items[0]
+    assert item["_seal_payload"]["records"]["scope"] == "Claude" and "text_redacted" in item["_seal_payload"]
+    assert item["verb"] == "hello there"  # the preview is shown under the same scope
+
+
+def test_a_scope_that_keeps_text_makes_the_policy_less_private_and_the_report_lists_it(tmp_path):
+    assert not sh.is_less_private(sh.default_policy())
+    assert not sh.is_less_private(_policy({"Claude": {**SCOPE, "keep_text": False}}))
+    assert sh.is_less_private(_policy({"Claude": SCOPE}))
+    cfg = _managed(tmp_path, {"mode": "redact", "scope_records": {"Claude": SCOPE}}, ["scope_records"])
+    rep = sh.privacy_report(cfg)
+    assert rep["less_private"] is True and rep["keep_text"] is False
+    assert rep["scope_records"] == [{"app": "Claude", "scope": "Claude", "keep_text": True, "retention_days": 90, "set_by": "Dana Okafor"}]
+    assert sh.privacy_report(sh.default_paths(tmp_path / "other.jsonl"))["scope_records"] == []

@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
+from byoai.integrations.shield import APP_LABEL, records_for
 from byoai.integrations.shield_sync import aggregate_daily, build_event, sync_level
 from byoai.recorder.canonical import canonicalize
 from byoai.recorder.enroll import (
@@ -530,14 +531,23 @@ class Publisher:
         if old_ids:
             self._mark_seen(old_ids)
         if s.sync_outbox:
-            days = int(policy.get("retention_days") or 30)
-            cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                   time.gmtime(self._now() - days * 86400))
+            now = self._now()
+            cuts: dict = {}
+
+            def cutoff_for(ev: dict) -> str:
+                # Each event ages under its own app's records decision (the signed policy's scope_records), else
+                # the policy-wide retention. An event's app is a Shield app id or, for a sighting, a host.
+                app = ev.get("app") if isinstance(ev.get("app"), str) else None
+                if app not in cuts:
+                    days = records_for(policy, app, None if app in APP_LABEL else app)["retention_days"]
+                    cuts[app] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - days * 86400))
+                return cuts[app]
+
             # The batch in flight is never trimmed: it may already be counted
             # by Coriqo, and its resend must stay byte-identical.
             frozen = set((s.sync_inflight or {}).get("ids") or [])
             keep = [e for e in s.sync_outbox
-                    if e["occurred_at"] >= cutoff or e["event_id"] in frozen]
+                    if e["occurred_at"] >= cutoff_for(e) or e["event_id"] in frozen]
             excess = len(keep) - SYNC_OUTBOX_CAP
             if excess > 0:
                 trimmed, rest = 0, []

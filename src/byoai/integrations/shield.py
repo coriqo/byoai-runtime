@@ -394,7 +394,23 @@ def records_for(policy: dict | None, app: str | None, host: str | None = None) -
     """What is kept about a record for this app: its scope's ``keep_text`` and ``retention_days`` when the signed
     policy has a records decision for it (app id, label or host, matched as the register is), else the
     policy-wide values. ``{"keep_text", "retention_days", "scope", "set_by"}``."""
-    return _scope.resolve(policy, app, APP_LABEL.get(app or ""), host)
+    # A row with no validated host (a browser row carries only its app) is matched under every host the app is known
+    # by, so a scope keyed by "claude.ai" reaches it; the stricter entry wins when several hosts are scoped.
+    hosts = [] if host else sorted(h for h, a in _APP_TAG_FOR_HOST.items() if a == app)
+    return _scope.resolve(policy, app, APP_LABEL.get(app or ""), host, *hosts)
+
+
+def records_identity(row: dict) -> tuple[str | None, str | None]:
+    """The (app, host) a ledger row is resolved under, the one answer for every reader of ``scope_records`` (preview,
+    seal, retention cutoff). A tool row has no app; any other row defaults to ``claude`` as the feed does; a
+    discovered-site row is its domain. The host is the row's ``target`` when it has one."""
+    kind = row.get("kind") if isinstance(row.get("kind"), str) else ""
+    if kind == BROWSER_DISCOVERED_KIND:
+        dom = row.get("domain")
+        return None, dom if isinstance(dom, str) else None
+    app = row.get("app") if isinstance(row.get("app"), str) else None
+    host = row.get("target") if isinstance(row.get("target"), str) else None
+    return (None if kind.startswith("tool.") else (app or "claude")), host
 
 
 def action_for(rule: str, policy: dict | None) -> str:
@@ -1827,7 +1843,9 @@ def read_policy(path: Path | None) -> dict:
 
 def is_less_private(policy: dict) -> bool:
     """Record-only mode or stored previews: weaker than the default."""
-    return policy.get("mode") == "observe" or bool(policy.get("keep_text"))
+    scoped = _scope.clean_scope_records(policy.get(_scope.KEY)) or {}
+    return (policy.get("mode") == "observe" or bool(policy.get("keep_text"))
+            or any(e["keep_text"] for e in scoped.values()))
 
 
 # The capture proxy writes this next to the ledger while it runs (pid and
@@ -2035,7 +2053,7 @@ def _row_cutoff(policy: dict, row: dict, cache: dict) -> str:
     """The date before which this row is past retention: its app's scope in the signed policy, else the
     policy-wide ``retention_days``. Read from the current policy, not from the row, so a local edit of the
     ledger cannot lengthen it."""
-    key = (row.get("app"), row.get("target"))
+    key = records_identity(row)
     if key not in cache:
         cache[key] = _cutoff(records_for(policy, *key)["retention_days"])
     return cache[key]
@@ -2062,6 +2080,10 @@ def privacy_report(cfg: ShieldConfig, seals: SealChain | None = None) -> dict:
         "retention_days": policy["retention_days"],
         "mode": policy["mode"],
         "less_private": is_less_private(policy),
+        # The records decision for each app that has one (the panel says "set by the records decision").
+        "scope_records": [{"app": name, "scope": name, "keep_text": e["keep_text"],
+                           "retention_days": e["retention_days"], "set_by": e["set_by"]}
+                          for name, e in sorted((_scope.clean_scope_records(policy.get(_scope.KEY)) or {}).items())],
         # "Where your data lives": real paths, not a description of them.
         "ledger_path": str(cfg.ledger.resolve()),
         "seal_path": str(cfg.seal_path.resolve()),
@@ -2490,8 +2512,9 @@ class Feed:
         elif kind == "browser.chat.request" and app in self._unmatched \
                 and r.get("chars") is not None:
             del self._unmatched[app]  # a send of this app was inspected again
-        self._cur_app = None if kind.startswith("tool.") else (app or "claude")
-        self._cur_host = r.get("target") if isinstance(r.get("target"), str) else None
+        self._cur_app, self._cur_host = records_identity(r)
+        if kind == BROWSER_DISCOVERED_KIND:
+            self._cur_app = app or "claude"  # as before: a sighting is listed under the default app
         from byoai.integrations.shield_policy_outcome import row_unreadable
         self._cur_unreadable = row_unreadable(kind, r)
         self._cur_warned = kind == "desktop.chat.request" and r.get("action") == "warn"
@@ -2549,7 +2572,7 @@ class Feed:
         ts = wall.split()[-1] if wall else ""
         date = wall[:10] or time.strftime("%Y-%m-%d")
         # A preview is shown only when this row's app may keep text: its scope's decision, else the policy-wide one.
-        keep_text = records_for(self._policy, r.get("app"), r.get("target"))["keep_text"]
+        keep_text = records_for(self._policy, *records_identity(r))["keep_text"]
         if kind == "desktop.meta":
             self._note_sighting(r, date, ts)
             return

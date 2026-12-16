@@ -55,4 +55,20 @@ describe('scope_records in the extension', () => {
     const old = { at: now - 5 * DAY, app: 'claude', chars: 1, outcome: 'checked', rules: [] }
     expect(S.cleanLog({ entries: [old] }, now).entries).toEqual([old])
   })
+
+  it('keeps entries for the shorter of the stored and the current days', () => {
+    const now = Date.now()
+    const mk = (days, at) => ({ at, app: 'claude', chars: 1, outcome: 'checked', rules: [], records: { keep_text: false, retention_days: days } })
+    const log = { entries: [mk(90, now - 20 * DAY), mk(7, now - 5 * DAY), { at: now - 20 * DAY, app: 'claude', chars: 1, outcome: 'checked', rules: [] }] }
+    // no current policy given: stored days apply (90 and 30 keep, the 7-day one is still inside its 7)
+    expect(S.cleanLog(log, now).entries.length).toBe(3)
+    // the signed scope now says 7 for this app: the 20-day-old entries go, whatever they stored
+    expect(S.cleanLog(log, now, () => 7).entries.map((e) => e.records?.retention_days)).toEqual([7])
+    // a scope that lengthened later cannot lengthen what was stored
+    expect(S.cleanLog({ entries: [mk(7, now - 10 * DAY)] }, now, () => 365).entries).toEqual([])
+    expect(S.appendLog(log, null, now, () => 7).entries.length).toBe(1)
+    // another app is not touched by the scope of this one
+    const other = { entries: [{ at: now - 20 * DAY, app: 'chatgpt', chars: 1, outcome: 'checked', rules: [] }] }
+    expect(S.cleanLog(other, now, (a) => (a === 'claude' ? 7 : 30)).entries.length).toBe(1)
+  })
 })

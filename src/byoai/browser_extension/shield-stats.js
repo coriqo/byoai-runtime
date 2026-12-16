@@ -195,12 +195,17 @@
   }
 
   // Well-formed entries from the last KEEP_DAYS days, oldest first, at most LOG_MAX.
-  function cleanLog(log, now) {
+  // `daysFor(app)` (optional) is the retention the CURRENT signed policy sets for that app: an entry is kept for the
+  // shorter of the days it was stored under and that, so a decision shortened later takes effect on old entries
+  // and a stored value can never be used to outlive the policy.
+  function cleanLog(log, now, daysFor) {
     const src = log && Array.isArray(log.entries) ? log.entries : []
     const out = []
     for (const e of src) {
       // An entry made under a records decision is kept for the days that decision set, not the default.
-      const days = e && e.records && RETENTION.includes(e.records.retention_days) ? e.records.retention_days : KEEP_DAYS
+      let days = e && e.records && RETENTION.includes(e.records.retention_days) ? e.records.retention_days : KEEP_DAYS
+      const current = e && typeof daysFor === 'function' ? daysFor(e.app) : null
+      if (RETENTION.includes(current)) days = Math.min(days, current)
       const since = now - days * 24 * 3600 * 1000
       if (!e || !Number.isFinite(e.at) || e.at < since || e.at > now + 60000 || !APP_NAMES[e.app] || !OUTCOMES.has(e.outcome)) continue
       const rules = (Array.isArray(e.rules) ? e.rules : [])
@@ -212,10 +217,10 @@
     return { v: 1, entries: out.slice(-LOG_MAX) }
   }
 
-  function appendLog(log, entry, now) {
-    const clean = cleanLog(log, now)
+  function appendLog(log, entry, now, daysFor) {
+    const clean = cleanLog(log, now, daysFor)
     if (entry) clean.entries.push(entry)
-    return cleanLog(clean, now)
+    return cleanLog(clean, now, daysFor)
   }
 
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`

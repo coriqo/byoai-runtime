@@ -291,8 +291,9 @@ def build_admin_router(cfg: ShieldServerConfig, ingest: IngestStore, store: Serv
     # -- policy -----------------------------------------------------------
 
     def _policy_body(body: dict) -> tuple[dict | None, str, list[str] | None]:
-        policy = {k: body[k] for k in ("mode", "apps", "keep_text", "retention_days", "notice")
-                 if k in body}
+        # Every key validate_policy reads (the optional ones included: register_apps, scope_records, ...): a key
+        # dropped here would never reach the signed document.
+        policy = {k: body[k] for k in policy_mod.LOCKABLE_KEYS if k in body}
         managed_by = body.get("managed_by") or ""
         locked = body.get("locked")
         return policy, managed_by, locked
