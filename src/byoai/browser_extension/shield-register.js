@@ -1,0 +1,91 @@
+// The firm's AI tool register in the browser (FINRA P-4b). The signed managed policy may carry
+// `register_apps`: {"<app name>": {action: 'warn'|'block', reason, decided_by}}. Pure functions, no chrome.* calls,
+// so they run in the service worker, the content script and node tests. A page about an app on the register gets
+// a warning card (reason and the decider's name) or, for `block`, a stopped send. Only the action reaches the page
+// world; no message text is read here and no record carries more than the rule name `register_app`.
+(function (root) {
+  'use strict'
+  var MAX_ENTRIES = 500
+  var NAME_MAX = 256
+  var REASON_MAX = 200
+  var DECIDER_MAX = 100
+  var LABEL = { claude: 'Claude', chatgpt: 'ChatGPT', gemini: 'Gemini', copilot: 'Copilot' }
+  var own = function (o, k) { return !!o && typeof o === 'object' && Object.prototype.hasOwnProperty.call(o, k) }
+  var text = function (v, n) { return typeof v === 'string' ? v.split(/\s+/).filter(Boolean).join(' ').slice(0, n) : '' }
+
+  // Letters and digits only, lower case: "Claude.ai" and "claude ai" are one name (same as the Python side).
+  function normalise(name) {
+    try {
+      var m = String(name).normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu)
+      return m ? m.join('') : ''
+    } catch (e) { return '' }
+  }
+
+  // The block as the extension keeps it: well-formed entries only, unknown action read as warn, text cut to its
+  // limit, at most 500 entries (first 500 by name). null when nothing is left.
+  function clean(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    var out = {}
+    var n = 0
+    var names = Object.keys(raw).filter(function (k) { return k.length >= 1 && k.length <= NAME_MAX && normalise(k) }).sort()
+    for (var i = 0; i < names.length && n < MAX_ENTRIES; i++) {
+      var e = raw[names[i]]
+      if (!e || typeof e !== 'object') continue
+      out[names[i]] = { action: e.action === 'block' ? 'block' : 'warn', reason: text(e.reason, REASON_MAX),
+        decided_by: text(e.decided_by, DECIDER_MAX) }
+      n++
+    }
+    return n ? out : null
+  }
+
+  // What a host can be called in the register (same rule as host_names in shield_register_apps.py): the host, without
+  // www., each parent domain of two or more labels, and the registrable domain's name. Never a lone subdomain label.
+  var SECOND = { co: 1, com: 1, org: 1, net: 1, gov: 1, edu: 1, ac: 1 }
+  function hostNames(host) {
+    var l = String(host).toLowerCase().replace(/^\.+|\.+$/g, '').split('.').filter(Boolean)
+    if (l.length < 2) return [String(host)]
+    if (l[0] === 'www') l = l.slice(1)
+    var out = []
+    for (var i = 0; i < l.length - 1; i++) out.push(l.slice(i).join('.'))
+    out.push(l.length >= 3 && SECOND[l[l.length - 2]] && l[l.length - 1].length === 2 ? l[l.length - 3] : l[l.length - 2])
+    return out
+  }
+
+  // The entry for the first of `names` (app id, label, host) the block lists; a block beats a warn.
+  function match(block, names) {
+    var b = clean(block)
+    if (!b) return null
+    var want = {}
+    ;(names || []).forEach(function (x) {
+      if (typeof x !== 'string' || !x) return
+      ;(x.indexOf('.') >= 0 ? hostNames(x) : [x]).forEach(function (y) { var k = normalise(y); if (k) want[k] = true })
+    })
+    var hit = null
+    Object.keys(b).forEach(function (k) {
+      if (!want[normalise(k)]) return
+      if (!hit || (b[k].action === 'block' && hit.entry.action !== 'block')) hit = { name: k, entry: b[k] }
+    })
+    return hit
+  }
+
+  // What to show on a page: {action, name, reason, decided_by, title, text} or null. `app` is the Shield app id
+  // (claude, chatgpt, ...) or '' for an admin-added site; `host` is the page's host.
+  function decide(o) {
+    try {
+      if (!o || o.consented !== true || !o.policy) return null
+      var hit = match(o.policy.register_apps, [o.app, own(LABEL, o.app) ? LABEL[o.app] : '', o.host])
+      if (!hit) return null
+      var by = hit.entry.decided_by || 'a Coriqo approver'
+      var block = hit.entry.action === 'block'
+      return {
+        action: hit.entry.action, name: hit.name, reason: hit.entry.reason, decided_by: by,
+        title: block ? hit.name + ' is blocked by your firm' : hit.name + ' needs care at your firm',
+        text: (hit.entry.reason ? hit.entry.reason + ' ' : '') + 'Decided by ' + by + '.' + (block ? ' Messages to it are stopped here.' : ''),
+      }
+    } catch (e) { return null }
+  }
+
+  var api = { MAX_ENTRIES: MAX_ENTRIES, normalise: normalise, hostNames: hostNames, clean: clean, match: match, decide: decide }
+  if (typeof module !== 'undefined' && module.exports) module.exports = api
+  else root.ShieldRegister = api
+})(typeof self !== 'undefined' ? self : globalThis)

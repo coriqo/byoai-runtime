@@ -50,6 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from byoai.integrations import shield_firm_rules as _firm
+from byoai.integrations import shield_register_apps as _register
 from byoai.integrations.shield_ai_shapes import MODEL_RE as _AI_MODEL
 from byoai.integrations.shield_extra_sites import (
     clean_extra_sites,
@@ -343,6 +344,7 @@ RULE_LABEL = {
     "tool_intent": "agent action intent", "connector_tool_call": "agent tool call",
     "reply_pii_echo": "PII echoed in reply", "reply_leak": "secret echoed in reply",
     "reply_toxic": "harsh language in reply",
+    _register.RULE: "app your firm has restricted",
 }
 #: Placeholder word per rule: text is rewritten to [EMAIL_1], [SECRET_2], ...
 PLACEHOLDER = {"emails": "EMAIL", "cards": "CARD", "wallets": "WALLET",
@@ -369,6 +371,22 @@ def clean_actions(raw: object) -> dict:
     raw = raw if isinstance(raw, dict) else {}
     return {t: (raw[t] if raw.get(t) in ACTIONS else d)
             for t, d in DEFAULT_ACTIONS.items()}
+
+
+def register_for(policy: dict | None, app: str | None, host: str | None = None):
+    """(register name, entry) when this app is on the firm's register (signed ``register_apps``), else None. The
+    app id, its label and the host are tried, so "Claude", "claude" and "claude.ai" all match."""
+    if not (policy or {}).get(_register.KEY):
+        return None
+    return _register.match(policy[_register.KEY], app, APP_LABEL.get(app or ""), host)
+
+
+def apply_register(action: str, rules: list[str], policy: dict | None, app: str | None,
+                   host: str | None = None) -> tuple[str, list[str]]:
+    """``evaluate``'s result made stricter when the app is on the firm's register: a register ``block`` stops the
+    request, a ``warn`` raises a ``log`` to ``warn``. Adds the rule ``register_app`` (a record names the app and the
+    action, never text). Observe mode only logs."""
+    return _register.apply(action, rules, policy, app, APP_LABEL.get(app or ""), host)
 
 
 def action_for(rule: str, policy: dict | None) -> str:
@@ -1500,7 +1518,19 @@ def merge_policy(disc: dict) -> dict:
     p["nudge"] = clean_nudge(disc.get("nudge"))
     # A firm's list comes only from a signed, locked managed policy (load_policy), never from the local file.
     p.pop("firm_rules", None)
+    p.pop(_register.KEY, None)  # likewise the register's decisions
     return p
+
+
+def managed_register_apps(path: Path | None = None) -> dict | None:
+    """The firm's ``register_apps`` from the stored signed policy, only when that document locks the key (what
+    :func:`load_policy` applies). For the capture proxy, which reads the local policy file and not the managed one."""
+    managed = load_managed_policy(path)
+    doc = (managed or {}).get("envelope", {}).get("document", {})
+    policy = doc.get("policy")
+    if not isinstance(policy, dict) or _register.KEY not in (doc.get("locked") or []):
+        return None
+    return _register.clean_register_apps(policy.get(_register.KEY))
 
 
 def load_policy(cfg: ShieldConfig) -> dict:
@@ -1546,6 +1576,13 @@ def load_policy(cfg: ShieldConfig) -> dict:
                 out[key] = block
             else:
                 out.pop(key, None)
+        elif key == _register.KEY:
+            # The firm's register decisions: only a signed, locked block counts, and only its well-formed entries.
+            block = _register.clean_register_apps(policy.get(key))
+            if block is not None:
+                out[key] = block
+            else:
+                out.pop(key, None)
         elif key == "discovery_mode" and "discovery_mode" in policy:
             # A lock that names no value leaves the device's own setting alone, so it cannot switch discovery on.
             out[key] = clean_discovery_mode(policy[key])
@@ -1572,7 +1609,7 @@ def load_policy(cfg: ShieldConfig) -> dict:
 # three work-scope keys. ``actions`` and ``files`` are not lockable yet.
 MANAGED_LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice",
                          "sync", "extra_sites", "site_profiles", "work_domains", "work_tenant_ids",
-                         "discovery_mode", "on_personal_account", "nudge", "firm_rules")
+                         "discovery_mode", "on_personal_account", "nudge", "firm_rules", "register_apps")
 
 
 def load_managed_policy(path: Path | None = None) -> dict | None:
@@ -1639,6 +1676,8 @@ def _validate_managed_policy(policy: dict) -> None:
         validate_nudge(policy["nudge"])
     if "firm_rules" in policy:
         _firm.validate_firm_rules(policy["firm_rules"])
+    if _register.KEY in policy and not isinstance(policy[_register.KEY], dict):
+        raise ValueError("register_apps must be an object mapping app name to a decision")
     if "sync" in policy and policy["sync"] not in SYNC_LEVELS:
         raise ValueError("sync must be " + ", ".join(SYNC_LEVELS[:-1])
                          + " or " + SYNC_LEVELS[-1])

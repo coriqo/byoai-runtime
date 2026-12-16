@@ -1,0 +1,83 @@
+// @vitest-environment node
+/**
+ * FINRA P-4b in the extension: the register's decisions from the signed policy (shield-register.js) and the engine
+ * hit that stops or warns a send for a registered app (shield-core.js). Same rules as shield_register_apps.py.
+ */
+import { describe, expect, it } from 'vitest'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import { createRequire } from 'node:module'
+import { REPO } from './env.mjs'
+
+const EXT = path.join(REPO, 'src', 'byoai', 'browser_extension')
+const R = createRequire(import.meta.url)(path.join(EXT, 'shield-register.js'))
+const CORE = readFileSync(path.join(EXT, 'shield-core.js'), 'utf8')
+const ENTRY = { action: 'block', reason: 'Sends customer files to an unknown host.', decided_by: 'Dana Okafor' }
+
+function engine(config) {
+  const window = {}
+  window.window = window
+  vm.runInNewContext(CORE, { window, TextEncoder, performance })
+  return window.__shieldCore.engine({ secret: [], pii: [], flag: [], validators: {}, placeholder: {}, rule_actions: {}, default_actions: {} },
+    () => config)
+}
+
+describe('shield-register.js', () => {
+  it('cleans like the Python side: unknown action warns, text cut, bad entries dropped, 500 cap', () => {
+    expect(R.clean({ Claude: { ...ENTRY, action: 'wat', extra: 1 }, '': ENTRY, x: 'bad' }))
+      .toEqual({ Claude: { action: 'warn', reason: ENTRY.reason, decided_by: 'Dana Okafor' } })
+    expect(R.clean(null)).toBeNull()
+    expect(R.clean({})).toBeNull()
+    expect(R.clean([])).toBeNull()
+    const cut = R.clean({ a: { action: 'warn', reason: 'r'.repeat(300), decided_by: 'd'.repeat(300) } }).a
+    expect([cut.reason.length, cut.decided_by.length]).toEqual([200, 100])
+    const big = Object.fromEntries(Array.from({ length: 600 }, (_, i) => [`app${String(i).padStart(4, '0')}`, ENTRY]))
+    expect(Object.keys(R.clean(big))).toHaveLength(500)
+  })
+
+  it('matches the app id, its label or the host, ignoring case and punctuation; a block beats a warn', () => {
+    expect(R.match({ 'Claude.ai': ENTRY }, ['claude', 'Claude', 'claude.ai']).name).toBe('Claude.ai')
+    expect(R.match({ ChatGPT: ENTRY }, ['claude', 'Claude', 'claude.ai'])).toBeNull()
+    const both = R.match({ 'claude ai': { ...ENTRY, action: 'warn' }, Claude: ENTRY }, ['claude', 'Claude', 'claude.ai'])
+    expect(both.entry.action).toBe('block')
+  })
+
+  it('matches hosts by domain, with www and subdomains, never by substring', () => {
+    expect(R.hostNames('www.perplexity.ai')).toEqual(['perplexity.ai', 'perplexity'])
+    for (const host of ['perplexity.ai', 'www.perplexity.ai', 'chat.perplexity.ai']) {
+      expect(R.decide({ consented: true, policy: { register_apps: { Perplexity: ENTRY } }, app: '', host })?.name).toBe('Perplexity')
+    }
+    expect(R.decide({ consented: true, policy: { register_apps: { 'perplexity.ai': ENTRY } }, app: '', host: 'www.perplexity.ai' })?.action).toBe('block')
+    expect(R.match({ Chat: ENTRY }, ['chat.openai.com'])).toBeNull()
+    for (const host of ['perplexityfake.ai', 'notperplexity.ai', 'perplexity.ai.evil.com']) {
+      expect(R.match({ Perplexity: ENTRY, Per: ENTRY }, ['', '', host])).toBeNull()
+    }
+  })
+
+  it('decides what the card says: reason and the decider, never an id', () => {
+    const d = R.decide({ consented: true, policy: { register_apps: { Claude: ENTRY } }, app: 'claude', host: 'claude.ai' })
+    expect(d).toMatchObject({ action: 'block', name: 'Claude', decided_by: 'Dana Okafor' })
+    expect(d.text).toContain(ENTRY.reason)
+    expect(d.text).toContain('Dana Okafor')
+    const w = R.decide({ consented: true, policy: { register_apps: { Claude: { action: 'warn', reason: '', decided_by: '' } } }, app: 'claude', host: 'claude.ai' })
+    expect(w.decided_by).toBe('a Coriqo approver')
+    expect(R.decide({ consented: false, policy: { register_apps: { Claude: ENTRY } }, app: 'claude', host: 'claude.ai' })).toBeNull()
+    expect(R.decide({ consented: true, policy: { register_apps: { Claude: ENTRY } }, app: 'gemini', host: 'gemini.google.com' })).toBeNull()
+    expect(R.decide({ consented: true, policy: {}, app: 'claude', host: 'claude.ai' })).toBeNull()
+  })
+})
+
+describe('the engine hit for a registered app', () => {
+  const cfg = (extra = {}) => ({ mode: 'redact', actions: {}, files: {}, ...extra })
+  it('blocks or warns whatever the text holds, and the record names only the rule', () => {
+    expect(engine(cfg({ register_app: { action: 'block' } })).scan('hello there'))
+      .toEqual([{ tier: 'flag', name: 'register_app', action: 'block' }])
+    expect(engine(cfg({ register_app: { action: 'warn' } })).scan('hello there')[0].action).toBe('warn')
+  })
+  it('does nothing without the config, with an unknown action, and only logs in observe mode', () => {
+    expect(engine(cfg()).scan('hello')).toEqual([])
+    expect(engine(cfg({ register_app: { action: 'allow' } })).scan('hello')).toEqual([])
+    expect(engine(cfg({ mode: 'observe', register_app: { action: 'block' } })).scan('hello')[0].action).toBe('log')
+  })
+})

@@ -104,6 +104,9 @@
         files: cleanFiles(c.files),
         // The firm's own sensitive terms (signed policy, cleaned again by the engine that uses it).
         firm_rules: c.firm_rules && typeof c.firm_rules === 'object' ? c.firm_rules : null,
+        // Set by the relay when the firm's register lists this app: only the action crosses (see shield-register.js).
+        register_app: c.register_app && (c.register_app.action === 'warn' || c.register_app.action === 'block')
+          ? { action: c.register_app.action } : null,
       }
     } else if (c.t === 'warn-result') {
       answered(c.send_id, c.choice)
@@ -341,7 +344,7 @@
   // same answer the desktop proxy gives.
   function refusal(rules) {
     return new Response(JSON.stringify({
-      error: { type: 'coriqo_shield_blocked', message: 'Stopped on this computer: ' + rules.join(', ') },
+      error: { type: 'coriqo_shield_blocked', message: 'Stopped on this computer: ' + rules.map((r) => (r === 'register_app' ? "your firm's AI tool register restricts this app" : r)).join(', ') },
     }), { status: 403, headers: { 'content-type': 'application/json', 'x-coriqo-shield': 'blocked' } })
   }
 

@@ -44,16 +44,19 @@ from byoai.integrations.shield import (
     action_for,
     all_message_text,
     append_row,
+    apply_register,
     evaluate,
     flag_of,
     flags_for,
     inspect_file,
     inspect_text,
     label_of,
+    managed_register_apps,
     message_text,
     proxy_alive_path,
     read_policy,
     redact_json_body,
+    register_for,
 )
 from byoai.integrations.shield_ai_shapes import MAX_BODY_BYTES, detect_shape
 
@@ -459,9 +462,10 @@ class ShieldProxy:
     """The addon. ``ledger`` and ``policy_path`` are where the shield UI reads
     and writes; policy is re-read at most every two seconds."""
 
-    def __init__(self, ledger: Path, policy_path: Path) -> None:
+    def __init__(self, ledger: Path, policy_path: Path, managed_policy_path: Path | None = None) -> None:
         self.ledger = ledger
         self.policy_path = policy_path
+        self.managed_policy_path = managed_policy_path
         self._policy: dict | None = None
         self._policy_at = 0.0
         self._unmatched: dict[str, list[float]] = {}   # host -> send-looking POSTs
@@ -476,6 +480,10 @@ class ShieldProxy:
     def policy(self) -> dict:
         if self._policy is None or time.time() - self._policy_at >= 2:
             self._policy = read_policy(self.policy_path)
+            # The firm's register decisions come from the signed managed policy, never from the local file.
+            register = managed_register_apps(self.managed_policy_path)
+            if register:
+                self._policy = {**self._policy, "register_apps": register}
             self._policy_at = time.time()
         return self._policy
 
@@ -716,6 +724,8 @@ class ShieldProxy:
         every = all_message_text(body) if isinstance(body, dict) else ""
         found = flags_for(every, replies=False, policy=policy)
         action, rules = evaluate(every, policy, flags=found)
+        # An app on the firm's register (signed register_apps) is stopped or warned about whatever the text holds.
+        action, rules = apply_register(action, rules, policy, app, host)
         extra = [flag_of(r) for r in rules]
         sig = (signature_fields(host, _path(flow), body)
                if _match(flow, SIGNATURE_PATHS) else {})
@@ -726,8 +736,9 @@ class ShieldProxy:
             return facts
 
         if action == "block":
+            reg = register_for(policy, app, host)
             stopped = [label_of(r, policy) for r in rules
-                       if action_for(r, policy) == "block"]
+                       if (reg and reg[1]["action"] == "block" if r == "register_app" else action_for(r, policy) == "block")]
             self._log("verdict.denied", target=host, app=app, verdict="blocked",
                       **sig, **facts_for_row())
             _refuse(flow, "Stopped on this computer: " + ", ".join(stopped))

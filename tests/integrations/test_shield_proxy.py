@@ -149,3 +149,18 @@ def test_reply_text_reads_openai_streams():
     assert reply_text(chat) == "hi there"
     resp = 'data: {"type":"response.output_text.delta","delta":"ok"}'
     assert reply_text(resp) == "ok"
+
+
+def test_register_block_stops_a_registered_app_from_the_signed_policy(proxy, tmp_path):
+    # FINRA P-4b: the block comes from the locked, signed managed policy; the row names the app, never the text.
+    managed = tmp_path / "managed.json"
+    managed.write_text(json.dumps({"envelope": {"document": {
+        "policy": {"mode": "redact", "register_apps": {"Claude": {"action": "block", "reason": "No.", "decided_by": "Dana"}}},
+        "locked": ["register_apps"]}}}))
+    proxy.managed_policy_path = managed
+    flow = _chat({"prompt": "an ordinary question"})
+    proxy.request(flow)
+    assert flow.response is not None and flow.response.status_code == 403
+    (row,) = _rows(proxy)
+    assert row["kind"] == "desktop.verdict.denied" and "flag:register_app" in row["flags"]
+    assert "ordinary question" not in json.dumps(row)

@@ -404,6 +404,12 @@
         for (const r of rules) if (matchesOf(r, t).length) out.push({ tier, name: r.name, action: actionFor(tier, r.name) })
       }
       out.push(...firmHits(text))
+      // The firm's register lists this app (the relay worked that out from the signed policy): a record shows
+      // `flag:register_app` and the verdict, nothing else. Observe mode only logs, as for every rule.
+      const reg = getConfig().register_app
+      if (reg && (reg.action === 'warn' || reg.action === 'block')) {
+        out.push({ tier: 'flag', name: 'register_app', action: getConfig().mode === 'observe' ? 'log' : reg.action })
+      }
       return out
     }
 

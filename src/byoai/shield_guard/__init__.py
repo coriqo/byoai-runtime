@@ -164,6 +164,8 @@ def check(body: dict | list | str, *, policy: dict | None = None,
     text = _text_of(body)
     key = key_path or _shield.FINGERPRINT_KEY
     act, rules = _shield.evaluate(text, policy)
+    # An app on the firm's register (signed register_apps) is warned about or stopped whatever the text holds.
+    act, rules = _shield.apply_register(act, rules, policy, app)
     action = {"log": "allow"}.get(act, act)
 
     # Files: never rewritten, so a warn or block on one stops the request.
@@ -256,7 +258,7 @@ class RawResult(NamedTuple):
     rewritten: bytes | None  # JSON to send instead of the original, when redacted or re-keyed
 
 
-def _text_secrets(raw: bytes, policy: dict, key: Path | None) -> Decision:
+def _text_secrets(raw: bytes, policy: dict, key: Path | None, app: str | None = None) -> Decision:
     """A body that is not JSON (multipart, binary, plain text): only the secret
     rules read it, as text, and it is never rewritten."""
     texts = [raw.decode("utf-8", "replace"), raw.decode("latin-1")]
@@ -274,7 +276,10 @@ def _text_secrets(raw: bytes, policy: dict, key: Path | None) -> Decision:
     # A firm rule reads this text too. It is never rewritten, so a firm rule that warns, redacts or blocks stops it.
     firm = [r for r in _shield.evaluate(texts[0], policy)[1] if r.startswith("firm:")]
     stop = bool(rules) or any(_shield.action_for(r, policy) != "log" for r in firm)
-    every = list(dict.fromkeys(rules + pii + firm))
+    # An app on the firm's register stops this body too, whatever it holds.
+    registered = _shield.apply_register("log", [], policy, app)[0] != "log"
+    every = list(dict.fromkeys(rules + pii + firm + (["register_app"] if registered else [])))
+    stop = stop or registered
     return Decision(
         action="block" if stop else "allow", rules=every, labels=_labels(every, policy),
         body=None, chars=len(texts[0]),
@@ -309,7 +314,7 @@ def check_raw(raw: bytes, content_encoding: str | None = None, *,
     except (ValueError, RecursionError):
         parsed = None
     if not isinstance(parsed, (dict, list)):
-        return RawResult(raw, _text_secrets(raw, policy, key_path), None)
+        return RawResult(raw, _text_secrets(raw, policy, key_path, app), None)
     target = {"body": parsed, "repeated": dropped} if dropped else parsed
     d = check(target, policy=policy, on_warn=on_warn, key_path=key_path, app=app)
     if dropped and d.body is not None:
@@ -323,8 +328,13 @@ def check_raw(raw: bytes, content_encoding: str | None = None, *,
 def blocked_payload(decision: Decision, shape: str = "openai") -> dict:
     """The JSON error for a blocked request, in the provider's own shape.
     Names rule labels only, never the matched text."""
-    what = ", ".join(decision.labels) or "sensitive data"
-    message = f"Shield stopped this request: it contains {what}."
+    held = [lab for lab in decision.labels if lab != _shield.label_of("register_app")]
+    what = ", ".join(held) or ("" if "register_app" in decision.rules else "sensitive data")
+    if "register_app" in decision.rules:
+        message = "Shield stopped this request: your firm's AI tool register restricts this app" + (
+            f", and it contains {what}." if what else ".")
+    else:
+        message = f"Shield stopped this request: it contains {what}."
     if shape == "anthropic":
         return {"type": "error", "error": {
             "type": BLOCKED_TYPE, "message": message,
