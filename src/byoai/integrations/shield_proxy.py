@@ -569,7 +569,12 @@ class ShieldProxy:
     def _log(self, kind: str, **fields: object) -> None:
         rec = {"wall_clock": time.strftime("%Y-%m-%d %H:%M:%S"),
                "kind": "desktop." + kind, **fields}
-        append_row(self.ledger, rec)
+        try:
+            append_row(self.ledger, rec)
+        except OSError as exc:
+            # A full disk or a folder that can't be written must not stop the refusal that follows:
+            # an exception here would let the request through.
+            print(f"[shield] could not write the record ({type(exc).__name__})", file=sys.stderr, flush=True)
         # stderr gets the same row: it holds no message text either.
         print("[shield] " + json.dumps(rec, default=str)[:300],
               file=sys.stderr, flush=True)
@@ -836,8 +841,8 @@ class ShieldProxy:
             self._log("chat.request", target=host, app=app, verdict="observe", redactions=[], flags=["flag:unreadable"])
             flow.metadata["shield_app"] = app
             return
-        self._log("verdict.denied", target=host, app=app, verdict="blocked", flags=["flag:unreadable"])
         _refuse(flow, "Shield could not read this message, so it was not sent.")
+        self._log("verdict.denied", target=host, app=app, verdict="blocked", flags=["flag:unreadable"])
 
     def _request(self, flow) -> None:
         if _names_two_apps(flow):
@@ -902,9 +907,9 @@ class ShieldProxy:
             reg = register_for(policy, app, host)
             stopped = [label_of(r, policy) for r in rules
                        if (reg and reg[1]["action"] == "block" if r == "register_app" else action_for(r, policy) == "block")]
+            _refuse(flow, "Stopped on this computer: " + ", ".join(stopped))  # first: nothing below may undo it
             self._log("verdict.denied", target=host, app=app, verdict="blocked",
                       **sig, **facts_for_row())
-            _refuse(flow, "Stopped on this computer: " + ", ".join(stopped))
             return
         if is_mcp:
             # MCP traffic keeps the block check it had on main (the whole body is

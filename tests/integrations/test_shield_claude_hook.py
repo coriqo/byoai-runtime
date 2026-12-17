@@ -819,6 +819,20 @@ def test_stale_replayed_changed_and_early_calls_are_refused():
         assert calls.open(json.loads(ch.seal(key, "call 7", text))) is None, text
 
 
+def test_a_call_made_before_shield_held_the_port_is_refused(cfg, monkeypatch):
+    early = ch.stamp()
+    made = []
+    real = ch.Calls.start
+    monkeypatch.setattr(ch.Calls, "start", lambda self: (made.append(ch.stamp()), time.sleep(0.01), real(self)))
+    port, _ = _serve(cfg)
+    key = KEYS[port].read_bytes()
+    for when in (early, made[0]):
+        with pytest.raises(urllib.error.HTTPError) as err:
+            _pass_on(port)(ch.seal(key, f"call {port}", when + b'{"event":"SessionStart"}'))
+        assert err.value.code == 403
+    assert _pass_on(port)(ch.seal(key, f"call {port}", ch.stamp() + b'{"event":"SessionStart"}'))
+
+
 def test_setting_the_clock_back_does_not_turn_shield_off():
     key, wall, up = b"k" * 32, [1e9], [100.0]
     calls = ch.Calls(key, wall=lambda: wall[0], steady=lambda: up[0])

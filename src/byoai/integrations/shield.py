@@ -828,21 +828,35 @@ def _fingerprint_key(path: Path = FINGERPRINT_KEY) -> bytes:
 
 
 def _local_secret(path: Path) -> bytes:
-    """32 random bytes only this user can read (mode 0600), created on first use."""
+    """32 random bytes only this user can read (mode 0600), created on first use. The file appears
+    whole or not at all, and one left short by a crash is made again."""
     import os
     import secrets
     try:
-        return path.read_bytes()
+        key = path.read_bytes()
     except FileNotFoundError:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:  # lost a creation race to the other process
-            return path.read_bytes()
-        key = secrets.token_bytes(32)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(key)
+        key = None
+    if key is not None and len(key) == 32:
         return key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(secrets.token_bytes(32))
+        if key is None:
+            try:
+                os.link(tmp, path)  # never over a key another process made meanwhile
+            except FileExistsError:
+                pass
+            except OSError:  # a disk without links
+                if not path.exists():
+                    os.replace(tmp, path)
+        else:
+            os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path.read_bytes()
 
 
 def fingerprint(text: str, key_path: Path = FINGERPRINT_KEY) -> str:
@@ -3388,7 +3402,7 @@ def coriqo_managed_reason(cfg: ShieldConfig) -> str | None:
         return "settings your IT team made on this computer"
     try:
         # On Windows any user can create the ProgramData file, so it says nothing about IT there.
-        if shield_enrol.managed_plist_path().exists() or \
+        if (sys.platform == "darwin" and shield_enrol.managed_plist_path().exists()) or \
                 (sys.platform != "win32" and shield_enrol.managed_file_path(sys.platform, os.environ).exists()) or \
                 shield_enrol._read_registry():  # Windows: HKLM\SOFTWARE\Policies\Coriqo\Shield
             return "your organisation's device management"
@@ -3422,6 +3436,8 @@ def enrol_move_problem(cfg: ShieldConfig, base_url: str) -> str | None:
     if e is not None and _origin_of(base_url) != _origin_of(e.coriqo_base_url):
         return ("This computer is already connected to Coriqo at another address. Disconnect it first "
                 "(Coriqo connection, in the Shield menu).")
+    if e is not None and not e.tenant_slug and coriqo_managed_reason(cfg):
+        return "This computer's Coriqo connection is managed by your organisation. Ask your IT team to renew it."
     if e is None and (cfg.key_dir / "enrollment.json").exists() and coriqo_managed_reason(cfg):
         return "This computer's Coriqo connection is managed by your organisation and can't be read. Ask your IT team."
     return None
@@ -4305,7 +4321,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             non-negative integer no larger than ``cap``; exactly that many bytes are read,
             under a socket timeout, so a short or slow body can't hold the thread."""
             raw_len = (self.headers.get("Content-Length") or "").strip()
-            if not raw_len.isdigit() or int(raw_len) > cap:
+            if not (raw_len.isascii() and raw_len.isdigit()) or int(raw_len) > cap:
                 self._browser_reject(400, b'{"error":"bad Content-Length"}')
                 return None
             n = int(raw_len)
@@ -4890,6 +4906,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
     harden_files(cfg.ledger, cfg.seal_path, cfg.policy_path)
     try:
         server = _Server((host, port), Handler)
+        hook_calls.start()
     except OSError as exc:
         # Never slide to another port: the extension and bookmarks look for
         # Shield at one address, and a silent move would hide it from them.

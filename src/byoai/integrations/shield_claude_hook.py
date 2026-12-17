@@ -217,6 +217,10 @@ class Calls:
         self._started = steady()
         self._seen: OrderedDict[str, float] = OrderedDict()
 
+    def start(self) -> None:
+        """Shield holds the port from now on: a call made before went to someone else, or to nobody."""
+        self._started = self._steady()
+
     def open(self, message: Any) -> tuple[Any, str, float] | None:
         """(the call, its nonce, how many seconds ago it was made), or None: not sealed with this key
         for this port, stale, or seen before. A call from before this Shield started is stale too,
@@ -232,7 +236,7 @@ class Calls:
         now = self._steady()
         age = now - made
         # 0.01 s: the stamp is rounded to a thousandth.
-        if not (made >= self._started - 0.01 and -0.01 <= age <= FRESH_S
+        if not (made >= self._started and -0.01 <= age <= FRESH_S
                 and abs(self._wall() - made_wall) <= 2 * FRESH_S):
             return None
         with self._lock:

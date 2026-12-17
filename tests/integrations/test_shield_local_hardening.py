@@ -86,3 +86,41 @@ def test_a_new_token_renews_the_connection_but_cannot_change_workspace(tmp_path,
         data=json.dumps({"base_url": "https://app.coriqo.io", "token": "x"}).encode())
     assert urllib.request.urlopen(req, timeout=5).status == 200
     assert asked == [["acme"]]
+
+
+@pytest.mark.parametrize(("token", "ok"), [
+    ("cik_live_acme.s", True), ("cik_key_acme.s", True), ("cik_key_other.s", False), ("junk", False)])
+def test_both_kinds_of_token_can_renew_the_same_workspace(tmp_path, monkeypatch, token, ok):
+    from byoai.integrations import shield_publish as pub
+    monkeypatch.delenv("BYOAI_CORIQO_LINK_WORKSPACES", raising=False)
+    cfg = make_cfg(tmp_path)
+    _enrolled(cfg, "https://app.coriqo.io")
+    monkeypatch.setattr(pub, "enroll", lambda **_: None)
+    p = pub.Publisher(shield.Feed(cfg).seals, cfg.key_dir, cfg.key_dir.parent)
+    if ok:
+        p.enrol("https://app.coriqo.io", token, allowed_tenants=["acme"])
+    else:
+        with pytest.raises(pub.WorkspacePinError, match="disconnect it first"):
+            p.enrol("https://app.coriqo.io", token, allowed_tenants=["acme"])
+
+
+def test_a_managed_connection_that_names_no_workspace_is_not_renewed_from_the_page(tmp_path, monkeypatch):
+    cfg = make_cfg(tmp_path)
+    _enrolled(cfg, "https://app.coriqo.io")
+    f = cfg.key_dir / "enrollment.json"
+    f.write_text(json.dumps({k: v for k, v in json.loads(f.read_text()).items() if k != "tenant_slug"}))
+    assert shield.enrol_move_problem(cfg, "https://app.coriqo.io") is None
+    monkeypatch.setattr(shield, "coriqo_managed_reason", lambda _: "a policy")
+    assert "IT team" in shield.enrol_move_problem(cfg, "https://app.coriqo.io")
+
+
+def test_the_local_secret_is_whole_for_everyone_who_asks_at_once(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+    for i in range(40):
+        path = tmp_path / str(i) / "hook.key"
+        with ThreadPoolExecutor(8) as pool:
+            keys = set(pool.map(lambda _, p=path: shield._local_secret(p), range(8)))
+        assert len(keys) == 1 and len(keys.pop()) == 32
+        assert [x.name for x in path.parent.iterdir()] == ["hook.key"]
+    path.write_bytes(b"")  # left by a crash
+    assert len(shield._local_secret(path)) == 32

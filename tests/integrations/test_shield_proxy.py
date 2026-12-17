@@ -272,3 +272,24 @@ def test_observe_mode_still_stops_nothing(proxy):
     assert flow.response is None
     (row,) = _rows(proxy)  # and the record says one went out unread
     assert row["kind"] == "desktop.chat.request" and row["flags"] == ["flag:unreadable"]
+
+
+def test_a_record_that_cannot_be_written_never_lets_a_stopped_message_out(proxy, monkeypatch):
+    from byoai.integrations import shield_proxy as sp
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(sp, "append_row", full)
+    deep = _chat({})
+    deep.request.set_text('{"prompt":' + "[" * 200_000 + "]" * 200_000 + "}")
+    for flow in (_chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"}), deep):
+        proxy.request(flow)
+        assert flow.response is not None
+    proxy._policy = {**proxy.policy(), "blocked_apps": ["claude"]}
+    flow = _chat({"prompt": "hello"})
+    proxy.request(flow)
+    assert flow.response is not None
+    proxy._policy = {**proxy._policy, "blocked_apps": None}
+    flow = _chat({"prompt": SECRET})  # redaction still happens
+    proxy.request(flow)
+    assert "j.rivers" not in flow.request.get_text()
