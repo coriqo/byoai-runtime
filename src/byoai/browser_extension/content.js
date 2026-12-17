@@ -66,7 +66,7 @@
    * paired Shield). Until it arrives nothing is rewritten; with no policy
    * heard from Shield yet, the privacy-first default applies: redact.
    */
-  let config = { consented: false, mode: 'redact', apps: null, paused: [], chat_paths: [], actions: {}, files: {}, firm: false }
+  let config = { consented: false, mode: 'redact', apps: null, paused: [], chat_paths: [], actions: {}, files: {}, firm: false, blocked_app: false }
   const { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime } = core
     ? core.engine(RULES, () => config)
     : {
@@ -108,6 +108,8 @@
         // Set by the relay when the firm's register lists this app: only the action crosses (see shield-register.js).
         register_app: c.register_app && (c.register_app.action === 'warn' || c.register_app.action === 'block')
           ? { action: c.register_app.action } : null,
+        // Set by the relay when a workspace administrator blocked this app (signed policy `blocked_apps`).
+        blocked_app: c.blocked_app === true,
       }
     } else if (c.t === 'firm-result') {
       firmAnswered(c)
@@ -425,7 +427,7 @@
   // same answer the desktop proxy gives.
   function refusal(rules) {
     return new Response(JSON.stringify({
-      error: { type: 'coriqo_shield_blocked', message: 'Stopped on this computer: ' + rules.map((r) => (r === 'register_app' ? "your firm's AI tool register restricts this app" : r)).join(', ') },
+      error: { type: 'coriqo_shield_blocked', message: 'Stopped on this computer: ' + rules.map((r) => (r === 'register_app' ? "your firm's AI tool register restricts this app" : r === 'blocked_app' ? 'your workspace administrator blocked this app' : r)).join(', ') },
     }), { status: 403, headers: { 'content-type': 'application/json', 'x-coriqo-shield': 'blocked' } })
   }
 
@@ -862,6 +864,20 @@
       const method = String((init && init.method) || (isRequestObject ? input.method : 'POST')).toUpperCase()
       const isChat = isChatPath(path)
       const body = init && init.body
+      if (config.consented && config.blocked_app && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
+        // An administrator's order: a chat send or a file going to this app is refused before anything else looks at
+        // it (the upload branch included), whatever the mode and whatever `apps` says. A person's pause does not lift
+        // it. The record names the app and the verdict, never the message or the file.
+        const inReq = isRequestObject && !(init && init.body != null)
+        const known0 = knownUploadEndpoint(method, url)
+        const isUpload = inReq ? (known0 || /^multipart\/form-data/i.test(String(input.headers.get('content-type') || '')))
+          : !!uploadOf(body, known0)
+        if (isChat || isUpload) {
+          emit({ kind: isChat ? 'browser.chat.request' : 'browser.chat.attachment', app, wire: path.slice(0, 60), chars: null,
+            verdict: 'blocked', flags: ['flag:blocked_app'] })
+          return Promise.resolve(refusal(['blocked_app']))
+        }
+      }
       if (filesGoverned() && (method === 'POST' || method === 'PUT')) {
         const known = knownUploadEndpoint(method, url)
         // A Request object carries its body itself (init.body absent): read a clone.
@@ -982,9 +998,14 @@
       try {
         const p = m && String(m.url).replace(/^https?:\/\/[^/]+/, '')
         if (m && !m.held && m.method === 'POST' && typeof body === 'string' && isChatPath(p)) {
-          if (!firmNeeded()) return chatXhr(this, body, p, 0, newId())
+          if (config.consented && config.blocked_app) {
+            // An administrator's order, as for fetch: the page's request fails like a refused one, and nothing is sent.
+            emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+            if (!m.sync) return failLikeNetwork(this)
+            syncRefused = true // refused below, outside the try that keeps the page working
+          } else if (!firmNeeded()) return chatXhr(this, body, p, 0, newId())
           // The firm rules need the relay's answer, which a synchronous send cannot wait for: refused below.
-          if (m.sync) syncRefused = true
+          else if (m.sync) syncRefused = true
           else {
             const xhr = this
             const token = m.token
@@ -1007,10 +1028,19 @@
       if (m && m.held) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError')
       let up = null
       try {
-        if (m && filesGoverned() && (m.method === 'POST' || m.method === 'PUT')) {
+        // An administrator's block looks at every upload, whether or not Shield governs the app's files.
+        const blockedApp = config.consented && config.blocked_app
+        if (m && (filesGoverned() || blockedApp) && (m.method === 'POST' || m.method === 'PUT')) {
           up = uploadOf(body, knownUploadEndpoint(m.method, m.url))
         }
       } catch { up = null }
+      if (up && config.consented && config.blocked_app) {
+        // The same order for a file the page uploads over XHR: nothing leaves, and the page's request fails.
+        emit({ kind: 'browser.chat.attachment', app, wire: String(m.url).replace(/^https?:\/\/[^/]+/, '').slice(0, 60), chars: null,
+          verdict: 'blocked', flags: ['flag:blocked_app'] })
+        if (m.sync) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
+        return failLikeNetwork(this)
+      }
       if (!up) return origSend.apply(this, arguments)
       const xhr = this
       if (m.sync) {

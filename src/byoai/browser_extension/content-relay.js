@@ -153,8 +153,17 @@
   function registerNow() {
     try { return globalThis.ShieldRegister ? globalThis.ShieldRegister.decide({ consented: consented === true, policy, app: site.app || '', host: location.host }) : null } catch { return null }
   }
+  // The administrator's block for this page's app (ESP-5), from the signed policy: only the fact crosses to the page world.
+  // The cleaned card ({name, title, text}) or null; callers read it once and use the same answer for the page and the card.
+  function blockedNow() {
+    try { return consented === true && globalThis.ShieldRegister ? globalThis.ShieldRegister.blockedCard(policy, site.app || '') : null } catch { return null }
+  }
+  let blocked = null // blockedNow() and registerNow(), worked out once per syncCfg and shared with tellPage
+  let registered = null
   function syncCfg() {
     applyExtra()
+    blocked = blockedNow()
+    registered = registerNow()
     if (!eng) return
     cfg = {
       consented: consented === true,
@@ -164,7 +173,8 @@
       actions: eng.cleanActions(policy && policy.actions),
       files: eng.cleanFiles(policy && policy.files),
       firm_rules: policy && policy.firm_rules && typeof policy.firm_rules === 'object' ? policy.firm_rules : null,
-      register_app: (() => { const r = registerNow(); return r ? { action: r.action } : null })(),
+      register_app: registered ? { action: registered.action } : null,
+      blocked_app: !!blocked,
     }
   }
   const firmActive = () => Array.isArray(policy?.firm_rules?.rules) && policy.firm_rules.rules.length > 0
@@ -176,7 +186,8 @@
       // Only that firm rules exist. The rules themselves (key, names, reasons, terms) stay in this world: the page
       // asks over the private port for a verdict (onFirm) and never holds the digests.
       firm: firmActive(),
-      register_app: (() => { const r = registerNow(); return r ? { action: r.action } : null })() })
+      register_app: registered ? { action: registered.action } : null,
+      blocked_app: !!blocked })
   }
   /*
    * One private MessageChannel to the page-world capture, transferred in a
@@ -280,7 +291,7 @@
     jwt: 'a JSON web token', conn_string: 'a database URL with a password',
     bearer: 'a bearer token', credential_assign: 'a password or key assignment',
     emails: 'an email address', cards: 'a card number', phone_numbers: 'a phone number',
-    core_missing: "a check Shield couldn't run", register_app: 'an app your firm restricts',
+    core_missing: "a check Shield couldn't run", register_app: 'an app your firm restricts', blocked_app: 'an app your administrator blocked',
     ssn_like: 'a social security number', wallets: 'a crypto wallet address', iban: 'an IBAN',
   }
   // A firm rule's own name and reason, from the signed policy this script holds (never from the page's label, which
@@ -1326,7 +1337,8 @@
   function refreshRegister() {
     try {
       if (disabled) return
-      const d = registerNow()
+      const blockedCard = blockedNow()
+      const d = registerNow() || (blockedCard ? { action: 'block', ...blockedCard } : null)
       const key = d ? d.action + '|' + d.name + '|' + d.text : ''
       if (key === registerShown) return
       registerShown = key

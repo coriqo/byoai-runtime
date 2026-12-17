@@ -1,0 +1,151 @@
+// @vitest-environment jsdom
+/**
+ * "Block this app" (ESP-5) in the extension: the signed policy's `blocked_apps` (kept by background.js from Shield's
+ * answer, cleaned by shield-register.js), the relay's word to the page, and the refusal of the send in content.js.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import { JSDOM } from 'jsdom'
+import { connectPage, fakeChannel, postPort, CONSENT_VERSION, viaWorker } from './port.mjs'
+import { REPO } from './env.mjs'
+
+const EXT = path.join(REPO, 'src', 'byoai', 'browser_extension')
+const read = (f) => readFileSync(path.join(EXT, f), 'utf8')
+const R = createRequire(import.meta.url)(path.join(EXT, 'shield-register.js'))
+const APPS = { claude: true, chatgpt: true, gemini: false }
+const RULES = { secret: [], pii: [], flag: [], validators: {}, placeholder: {}, rule_actions: {}, default_actions: {}, covered_apps: ['claude', 'chatgpt'] }
+const PATH = '/api/organizations/o/chat_conversations/c/completion'
+
+describe('shield-register.js: cleanBlocked', () => {
+  it('keeps sorted, de-duplicated names that are keys of apps; garbage is no block', () => {
+    expect(R.cleanBlocked(['gemini', 'claude', 'claude'], APPS)).toEqual(['claude', 'gemini'])
+    expect(R.cleanBlocked(undefined, APPS)).toBeNull()
+    expect(R.cleanBlocked([], APPS)).toBeNull()
+    expect(R.cleanBlocked('claude', APPS)).toBeNull()
+    expect(R.cleanBlocked({ claude: true }, APPS)).toBeNull()
+    expect(R.cleanBlocked(['claude'], null)).toBeNull()
+    expect(R.cleanBlocked(['claude'], ['claude'])).toBeNull()
+    expect(R.cleanBlocked([1, null, '', 'x'.repeat(65), 'nope', 'toString', 'claude'], APPS)).toEqual(['claude'])
+    const many = Object.fromEntries(Array.from({ length: 80 }, (_, i) => [`a${i}`, true]))
+    expect(R.cleanBlocked(Object.keys(many), many)).toHaveLength(50)
+  })
+
+  it('blockedCard names the app, the administrator and says what is stopped; apps false does not hide it', () => {
+    const card = R.blockedCard({ apps: APPS, blocked_apps: ['gemini'] }, 'gemini')
+    expect(card.title).toBe('Gemini is blocked by your workspace administrator')
+    expect(card.text).toMatch(/stopped in this browser/)
+    expect(R.blockedCard({ apps: APPS, blocked_apps: ['gemini'] }, 'claude')).toBeNull()
+    expect(R.blockedCard({ apps: APPS }, 'claude')).toBeNull()
+    expect(R.blockedCard(null, 'claude')).toBeNull()
+  })
+})
+
+function page(config, { host = 'claude.ai', policy = null } = {}) {
+  const dom = new JSDOM('<!doctype html><body></body>', { url: `https://${host}/` })
+  const win = dom.window
+  const sent = []
+  const xhrSent = []
+  const captured = []
+  win.XMLHttpRequest.prototype.open = function (m, u) { this.__u = u }
+  win.XMLHttpRequest.prototype.send = function (b) { xhrSent.push({ url: String(this.__u), body: b }) }
+  win.__shieldRules = RULES
+  win.addEventListener('shield-agent-capture', (ev) => captured.push(ev.detail))
+  win.fetch = async (_input, init) => { sent.push(init?.body ?? null); return new Response('{}') }
+  const ctx = vm.createContext({ window: win, document: win.document, location: { host }, CustomEvent: win.CustomEvent,
+    XMLHttpRequest: win.XMLHttpRequest, Request, Response, TextDecoder, TextEncoder, crypto, FormData, Blob, JSON, URL, ArrayBuffer, Uint8Array,
+    MessageChannel: function () { return fakeChannel(captured) },
+    setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), Date: { now: () => Date.now() },
+    chrome: viaWorker({ runtime: { lastError: undefined, sendMessage: (_m, cb) => cb?.() },
+      storage: { local: { get: (_k, cb) => cb({ consent: { version: CONSENT_VERSION }, shield_policy: policy }) }, onChanged: { addListener() {} } } }) })
+  win.postMessage = (data, _origin, transfer) => postPort(win, win.Event, transfer[0], data)
+  for (const f of ['consent.js', 'shield-register.js', 'shield-sites.js', 'shield-core.js', 'content.js']) vm.runInContext(read(f), ctx)
+  if (policy) vm.runInContext(read('content-relay.js'), ctx)   // the relay reads the stored policy and tells the page
+  else connectPage(win, win.Event, { consented: true, mode: 'observe', apps: APPS, ...config }, captured)
+  return { win, sent, xhrSent, captured, post: (raw = '{"prompt":"hello"}') => win.fetch(`https://${host}${PATH}`, { method: 'POST', body: raw }) }
+}
+
+beforeEach(() => { vi.useFakeTimers() })
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
+
+describe('content.js: a blocked app', () => {
+  it('refuses the send with the administrator reason, whatever the mode or apps say, and records no text', async () => {
+    const p = page({ blocked_app: true, apps: { ...APPS, claude: false } })
+    const res = await p.post('{"prompt":"secret plans"}')
+    expect(res.status).toBe(403)
+    const body = await res.json()
+    expect(body.error.type).toBe('coriqo_shield_blocked')
+    expect(body.error.message).toContain('your workspace administrator blocked this app')
+    expect(p.sent).toEqual([])
+    const row = p.captured.find((r) => r.kind === 'browser.chat.request')
+    expect(row).toMatchObject({ app: 'claude', verdict: 'blocked', flags: ['flag:blocked_app'] })
+    expect(JSON.stringify(p.captured)).not.toContain('secret plans')
+  })
+
+  it('refuses a file upload before the upload branch looks at it, in fetch and in XHR', async () => {
+    const form = () => { const f = new FormData(); f.set('file', new Blob(['quarterly numbers'], { type: 'text/plain' }), 'q.txt'); return f }
+    const p = page({ blocked_app: true, apps: { ...APPS, claude: false }, files: { claude: 'allow' } })
+    const res = await p.win.fetch('https://claude.ai/api/organizations/o/upload', { method: 'POST', body: form() })
+    expect(res.status).toBe(403)
+    expect((await res.json()).error.message).toContain('your workspace administrator blocked this app')
+    expect(p.sent).toEqual([])
+    const x = new p.win.XMLHttpRequest()
+    x.open('PUT', 'https://files.oaiusercontent.com/files/f1/raw')
+    x.send(new Blob(['quarterly numbers']))
+    expect(p.xhrSent.filter((r) => r.url.includes('oaiusercontent'))).toEqual([])
+    const rows = p.captured.filter((r) => r.kind === 'browser.chat.attachment')
+    expect(rows.length).toBeGreaterThanOrEqual(1)
+    expect(rows.every((r) => r.verdict === 'blocked' && r.flags[0] === 'flag:blocked_app')).toBe(true)
+    expect(JSON.stringify(p.captured)).not.toContain('quarterly')
+  })
+
+  it('a file upload goes through as before when the app is not blocked', async () => {
+    const f = new FormData()
+    f.set('file', new Blob(['x']), 'a.txt')
+    const p = page({ files: { claude: 'allow' } })
+    const res = await p.win.fetch('https://claude.ai/api/organizations/o/upload', { method: 'POST', body: f })
+    expect(res.status).toBe(200)
+    expect(p.sent).toHaveLength(1)
+  })
+
+  it('does nothing without the flag: the send goes through exactly as before', async () => {
+    for (const cfg of [{}, { blocked_app: false }, { blocked_app: 'yes' }, { blocked_app: 1 }]) {
+      const p = page(cfg)
+      const res = await p.post()
+      expect(res.status).toBe(200)
+      expect(p.sent).toHaveLength(1)
+    }
+  })
+
+  it('does not refuse without the person consent, which governs every part of the extension', async () => {
+    const p = page({ blocked_app: true, consented: false })
+    expect((await p.post()).status).toBe(200)
+  })
+
+  it('a read or a rename of a blocked app is not a send', async () => {
+    const p = page({ blocked_app: true })
+    const res = await p.win.fetch('https://claude.ai' + PATH, { method: 'GET' })
+    expect(res.status).toBe(200)
+  })
+})
+
+describe('content-relay.js: from the stored policy to the page', () => {
+  const stored = (extra) => ({ mode: 'observe', apps: APPS, ...extra })
+
+  it('a policy that blocks this app refuses the send, even in observe mode with the app switched off', async () => {
+    const p = page({}, { policy: stored({ apps: { ...APPS, claude: false }, blocked_apps: ['claude'] }) })
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await p.post()).status).toBe(403)
+    expect(p.sent).toEqual([])
+  })
+
+  it('a policy that blocks another app, none, [] or garbage leaves this app alone', async () => {
+    for (const blocked_apps of [['chatgpt'], undefined, [], 'claude', ['nope'], { claude: true }]) {
+      const p = page({}, { policy: stored({ blocked_apps }) })
+      await vi.advanceTimersByTimeAsync(50)
+      expect((await p.post()).status).toBe(200)
+    }
+  })
+})
