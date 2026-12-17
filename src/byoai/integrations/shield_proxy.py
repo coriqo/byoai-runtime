@@ -127,6 +127,18 @@ INTERESTING = (
     re.compile(r"/backend-api/(f/)?conversation$"),     # chatgpt.com chat send
     *SIGNATURE_PATHS,                                   # model-API wire formats
 )
+# A blocked app still answers reads (a page load) so its page can open and say why. A write passes only on one of
+# these exact routes, with one of these methods: whole-path, no further segments, nothing else. Not MEANS, which is a
+# set of unanchored search patterns.
+_READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+EXEMPT_WRITES = (
+    (re.compile(r"^/(?:api/)?auth/(?:callback|signin|signout|session|csrf)$"), frozenset({"POST"})),
+    (re.compile(r"^/(?:api/)?(?:login|logout)$"), frozenset({"POST"})),
+    (re.compile(r"^/oauth/(?:authorize|token|callback)$"), frozenset({"POST"})),
+    (re.compile(r"^/api/organizations/[^/]+/usage$"), frozenset({"POST"})),
+)
+# A request that passes this way must be small and plain: no file, no multipart.
+SIGN_IN_BODY_MAX = 8 * 1024
 # MCP JSON-RPC over HTTP: bodies go through shield_mcp_detect as well.
 # The exact /mcp segment: /mcp_servers is not MCP traffic.
 MCP_PATH = re.compile(r"/api/organizations/[^/]+/mcp(?:/|$)")
@@ -241,6 +253,58 @@ def multipart_files(content_type: str, body: bytes):
 def _path(flow) -> str:
     parts = flow.request.path_components
     return "/" + "/".join(parts) if parts else (flow.request.path or "")
+
+
+def _is_upgrade(flow) -> bool:
+    """A request to switch protocol (a WebSocket). Unreadable headers count as an upgrade: the answer fails closed."""
+    try:
+        seen = {str(k).lower(): str(v) for k, v in (getattr(flow.request, "headers", None) or {}).items()}
+        return "upgrade" in seen.get("connection", "").lower() or bool(seen.get("upgrade", "").strip())
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _raw_path(flow) -> str:
+    return str(getattr(flow.request, "path", "") or "").split("?", 1)[0].split("#", 1)[0]
+
+
+def _raw_matches(flow, patterns) -> bool:
+    raw = _raw_path(flow)
+    return any(p.search(raw) for p in patterns)
+
+
+def _odd_path(flow) -> bool:
+    """A path that could be read two ways: not starting with a slash, an empty segment or a double slash, dot
+    segments, an encoded slash, backslash, dot or percent sign, or a NUL. Such a path is never exempt."""
+    p = _raw_path(flow)
+    low = p.lower()
+    if not p.startswith("/") or "//" in p or "\\" in p or any(x in low for x in ("%2f", "%5c", "%2e", "%00", "%25")):
+        return True
+    segs = p.split("/")[1:]
+    return any(sg in (".", "..") for sg in segs) or (p != "/" and segs[-1] == "")
+
+
+def _exempt_write(flow, method: str) -> bool:
+    path = _raw_path(flow)
+    return any(rx.search(path) and method in methods for rx, methods in EXEMPT_WRITES)
+
+
+def _small_plain_body(flow) -> bool:
+    """True only for a request with no file content type and a body of at most ``SIGN_IN_BODY_MAX`` bytes. Anything
+    unreadable is not small: the answer fails closed."""
+    req = flow.request
+    try:
+        headers = getattr(req, "headers", None) or {}
+        ctype = str(headers.get("content-type", "") or "").lower()
+        if "multipart" in ctype or "octet-stream" in ctype:
+            return False
+        length = headers.get("content-length")
+        if length is not None and (not str(length).isdigit() or int(length) > SIGN_IN_BODY_MAX):
+            return False
+        body = req.get_content(strict=False) if hasattr(req, "get_content") else req.get_text(strict=False)
+        return len(body or b"") <= SIGN_IN_BODY_MAX
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _match(flow, patterns) -> bool:
@@ -471,6 +535,7 @@ class ShieldProxy:
         self._unmatched: dict[str, list[float]] = {}   # host -> send-looking POSTs
         self._inspected: dict[str, float] = {}         # host -> last inspected send
         self._mcp_pending: dict = {}  # shield_mcp_detect request-id correlation (bounded)
+        self._blocked_logged: dict[str, float] = {}    # host -> last refusal row for a non-chat write
         self._noted: set[str] = set()                  # uncovered hosts already logged
         self._discovered: dict[str, None] = {}         # unknown hosts reported as AI-shaped (LRU, bounded)
         self._discover_skipped = False                 # likewise for 'an encoded body was not looked at'
@@ -685,7 +750,64 @@ class ShieldProxy:
         except Exception:
             return
 
+    def _blocked_app(self, flow) -> str | None:
+        """The app tag when an administrator blocked the app this flow talks to (signed ``blocked_apps``), else None."""
+        app = app_for_host(flow.request.pretty_host or "")
+        if app is None or app not in (self.policy().get("blocked_apps") or ()):
+            return None
+        return app
+
+    def _record_blocked(self, flow, app: str, always: bool) -> None:
+        host = flow.request.pretty_host or ""
+        now = time.time()
+        if always or now - self._blocked_logged.get(host, 0.0) >= 60:
+            self._blocked_logged[host] = now
+            self._log("verdict.denied", target=host, app=app, verdict="blocked", flags=["flag:blocked_app"])
+
+    def _blocked_send(self, flow) -> bool:
+        """An administrator blocked this app (the signed policy's ``blocked_apps``): refuse everything that is not a
+        plain read, whatever ``apps`` says about it and whatever the mode, so no message and no file leaves for it.
+        A WebSocket upgrade is refused first (it is a GET, and a socket carries chat). A GET, HEAD or OPTIONS passes,
+        and a write passes only on an exact route in ``EXEMPT_WRITES`` with a small plain body, a clean path and not
+        a chat path. The record names the app and the host, never the message or the file. Returns whether it refused."""
+        app = self._blocked_app(flow)
+        if app is None:
+            return False
+        interesting = _match(flow, INTERESTING) or _raw_matches(flow, INTERESTING)
+        if _is_upgrade(flow):
+            self._record_blocked(flow, app, True)
+            _refuse(flow, BLOCKED_APP_MESSAGE)
+            return True
+        method = str(getattr(flow.request, "method", "POST") or "POST").upper()
+        if method in _READ_METHODS and not interesting:
+            return False
+        if method not in _READ_METHODS and not interesting and not _odd_path(flow) and _exempt_write(flow, method) \
+                and _small_plain_body(flow):
+            return False
+        # A chat send is always recorded; other writes (uploads, telemetry) at most once a minute per host.
+        self._record_blocked(flow, app, interesting)
+        _refuse(flow, BLOCKED_APP_MESSAGE)
+        return True
+
+    def websocket_message(self, flow) -> None:
+        """A WebSocket message to a blocked app (a socket opened before the policy arrived): drop it and close the
+        connection. Nothing of the message is read or recorded beyond the app and host."""
+        app = self._blocked_app(flow)
+        if app is None:
+            return
+        self._record_blocked(flow, app, False)
+        try:
+            flow.websocket.messages[-1].drop()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            flow.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
     def request(self, flow) -> None:
+        if self._blocked_send(flow):
+            return
         app = self._governed(flow)
         if app is None:
             host = flow.request.pretty_host or ""
@@ -818,6 +940,10 @@ class ShieldProxy:
             facts.update(observe_reply(flow.request.pretty_host or "", _path(flow), raw))
         self._log("chat.response", target=flow.request.pretty_host or "",
                   app=app, status=flow.response.status_code, **facts)
+
+
+BLOCKED_APP_MESSAGE = ("Your workspace administrator blocked this app. Messages to it are stopped on this "
+                       "computer. Ask your administrator if you need access.")
 
 
 def _refuse(flow, message: str) -> None:

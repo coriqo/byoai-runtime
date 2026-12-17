@@ -153,8 +153,17 @@
   function registerNow() {
     try { return globalThis.ShieldRegister ? globalThis.ShieldRegister.decide({ consented: consented === true, policy, app: site.app || '', host: location.host }) : null } catch { return null }
   }
+  // The administrator's block for this page's app (ESP-5), from the signed policy: only the fact crosses to the page world.
+  // The cleaned card ({name, title, text}) or null; callers read it once and use the same answer for the page and the card.
+  function blockedNow() {
+    try { return consented === true && globalThis.ShieldRegister ? globalThis.ShieldRegister.blockedCard(policy, site.app || '') : null } catch { return null }
+  }
+  let blocked = null // blockedNow() and registerNow(), worked out once per syncCfg and shared with tellPage
+  let registered = null
   function syncCfg() {
     applyExtra()
+    blocked = blockedNow()
+    registered = registerNow()
     if (!eng) return
     cfg = {
       consented: consented === true,
@@ -164,7 +173,8 @@
       actions: eng.cleanActions(policy && policy.actions),
       files: eng.cleanFiles(policy && policy.files),
       firm_rules: policy && policy.firm_rules && typeof policy.firm_rules === 'object' ? policy.firm_rules : null,
-      register_app: (() => { const r = registerNow(); return r ? { action: r.action } : null })(),
+      register_app: registered ? { action: registered.action } : null,
+      blocked_app: !!blocked,
     }
   }
   const firmActive = () => Array.isArray(policy?.firm_rules?.rules) && policy.firm_rules.rules.length > 0
@@ -176,7 +186,8 @@
       // Only that firm rules exist. The rules themselves (key, names, reasons, terms) stay in this world: the page
       // asks over the private port for a verdict (onFirm) and never holds the digests.
       firm: firmActive(),
-      register_app: (() => { const r = registerNow(); return r ? { action: r.action } : null })() })
+      register_app: registered ? { action: registered.action } : null,
+      blocked_app: !!blocked })
   }
   /*
    * One private MessageChannel to the page-world capture, transferred in a
@@ -280,7 +291,7 @@
     jwt: 'a JSON web token', conn_string: 'a database URL with a password',
     bearer: 'a bearer token', credential_assign: 'a password or key assignment',
     emails: 'an email address', cards: 'a card number', phone_numbers: 'a phone number',
-    core_missing: "a check Shield couldn't run", unchecked: "content Shield couldn't read in full", register_app: 'an app your firm restricts',
+    core_missing: "a check Shield couldn't run", unchecked: "content Shield couldn't read in full", register_app: 'an app your firm restricts', blocked_app: 'an app your administrator blocked',
     ssn_like: 'a social security number', wallets: 'a crypto wallet address', iban: 'an IBAN',
   }
   // A firm rule's own name and reason, from the signed policy this script holds (never from the page's label, which
@@ -960,6 +971,17 @@
     } finally { bypass = false }
   }
 
+  // An administrator's block applies to this page's app and the person consented: the gate refuses before governing().
+  const blockedGate = () => !disabled && !!blocked && cfg && cfg.consented === true
+  // Files handed to a blocked app (a picked file, a drop, a paste) never reach the page.
+  function refuseBlockedFiles(ev, kind, target, files) {
+    stop(ev)
+    clear(kind, target)
+    forward({ kind: 'browser.chat.attachment', stage: 'input', app: gateApp, name: null, bytes: null, sha256: null, scanned: false,
+      flags: ['flag:blocked_app'], rules_version: RULES.rules_version, gate_id: newId(), verdict: 'blocked' })
+    onNotice({ names: files.map(nameOfFile).slice(0, 5), labels: ['blocked_app'], verdict: 'blocked' })
+  }
+
   function gateSend(ev, kind, compose) {
     if (!eng) return diag('skip:no-engine')
     if (!compose) return diag(`skip:no-compose:${kind}`, kind)
@@ -967,6 +989,14 @@
     const text = readText(compose)
     const halt = () => { stop(ev); if (kind === 'key') stopKeyUntil = Date.now() + 2000 }
     if (!text.trim()) return diag('skip:empty')
+    if (blockedGate()) {
+      // An administrator blocked this app: nothing is sent from the box, whatever Shield governs and whatever the
+      // mode. The row holds the length and the rule name, never the text.
+      halt()
+      gateRow({ chars: text.length, flags: ['flag:blocked_app'], gate_id: newId(), verdict: 'blocked' })
+      onNotice({ message: true, labels: ['blocked_app'], verdict: 'blocked' })
+      return
+    }
     if (!governing()) return diag(`skip:not-governing:${cfg.consented ? 'c' : 'nc'}:${cfg.apps === null ? 'all' : cfg.apps[gateApp] ? 'on' : 'off'}`)
     diag('judged', kind)
     const now = Date.now()
@@ -1184,7 +1214,14 @@
     const t = tgt(ev)
     if (!eng || !isFileInput(t)) return
     if (bypass) { bypass = false; return }
-    if (!t.files || !t.files.length || !governing()) return
+    if (!t.files || !t.files.length) return
+    if (blockedGate()) {
+      if (pendingInputs.has(t)) { stop(ev); return }
+      pendingInputs.add(t)
+      try { refuseBlockedFiles(ev, 'input', t, Array.from(t.files)) } finally { setTimeout(() => pendingInputs.delete(t), 0) }
+      return
+    }
+    if (!governing()) return
     stop(ev)
     if (pendingInputs.has(t)) return // its `input` and `change` are one pick
     pendingInputs.add(t)
@@ -1195,7 +1232,9 @@
     if (!eng) return
     if (bypass) { bypass = false; return }
     const files = dt && dt.files ? Array.from(dt.files) : []
-    if (!files.length || !governing()) return
+    if (!files.length) return
+    if (blockedGate()) { refuseBlockedFiles(ev, kind, tgt(ev), files); return }
+    if (!governing()) return
     stop(ev)
     processFiles(kind, tgt(ev), files, dt).catch(() => {})
   }
@@ -1327,7 +1366,8 @@
   function refreshRegister() {
     try {
       if (disabled) return
-      const d = registerNow()
+      const blockedCard = blockedNow()
+      const d = registerNow() || (blockedCard ? { action: 'block', ...blockedCard } : null)
       const key = d ? d.action + '|' + d.name + '|' + d.text : ''
       if (key === registerShown) return
       registerShown = key

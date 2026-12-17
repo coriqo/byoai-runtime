@@ -55,6 +55,7 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
+from byoai.integrations import shield_blocked_apps as _blocked
 from byoai.integrations.shield import APP_LABEL, records_for
 from byoai.integrations.shield_sync import aggregate_daily, build_event, sync_level
 from byoai.recorder.canonical import canonicalize
@@ -538,6 +539,22 @@ class Publisher:
             return None
         return v
 
+    def _enforcing_blocks(self) -> bool:
+        """The same check the capability uses: the capture proxy is running and applying policy. Fails to False."""
+        try:
+            return _blocked.enforcing(self._protection())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _applied_blocked_apps(self) -> list[str] | None:
+        """The app names this Mac refuses under the applied policy (``blocked_apps``, as the proxy reads them), or
+        None when that policy blocks nothing. Read from the same signed document and the same cleaner the proxy uses,
+        so what is acknowledged is what is enforced."""
+        if not _blocked.ENFORCED:
+            return None
+        return _blocked.enforceable(
+            _blocked.enforced_names((self._own_managed() or {}).get("envelope", {}).get("document")))
+
     def _note_applied(self, version: int | None) -> None:
         """Queue the acknowledgement of a version just applied (or found applied
         and never acknowledged). One per version: an acknowledged version is
@@ -560,6 +577,9 @@ class Publisher:
             "version": version, "applied_at": applied_at, "n": n,
             "batch_id": hashlib.sha256(
                 f"stop_ack|{self._sync_device_id()}|{version}|{applied_at}|{n}".encode()).hexdigest()[:32]}
+        names = self._applied_blocked_apps() if self._enforcing_blocks() else None
+        if names:
+            s.stop_ack_pending["blocked_apps"] = names  # frozen with the batch: a resend names the same apps
         s.stop_ack_failures, s.stop_ack_next_attempt_at = 0, 0.0
         self._save()
 
@@ -588,6 +608,11 @@ class Publisher:
             "batch_id": pending["batch_id"],
             "stop_ack": {"policy_version": pending["version"], "applied_at": pending["applied_at"]},
         }
+        names = pending.get("blocked_apps")
+        # Checked again now: an ack never claims enforcement the proxy is not giving. Otherwise the names are left out
+        # and Coriqo reads the block as not acknowledged.
+        if names and self._enforcing_blocks():  # only when the applied policy blocks apps; omitted otherwise, as before
+            body["stop_ack"]["blocked_apps"] = list(names)
         try:
             with self._client_factory() as client:
                 resp = post_signed_batch(client, enrolment.coriqo_base_url,
@@ -1145,6 +1170,7 @@ class Publisher:
         this device's currently applied managed-policy version (None if
         unmanaged), so Coriqo can tell a device's policy has drifted."""
         block: dict = dict(UNKNOWN_PROTECTION)
+        enforcing = False
         try:
             p = self._protection()
             reasons = [str(r) for r in (p.get("reasons") or [])]
@@ -1152,9 +1178,14 @@ class Publisher:
             block = {"protecting": bool(p.get("protecting")) and not reasons,
                      "reasons": reasons,
                      "mode": str(mode) if mode is not None else None}
+            # A block is refused by the capture proxy, so it counts only while that proxy is running and this Mac's
+            # traffic goes through it: every reason must be a known harmless one (an unknown code is not enforcing).
+            enforcing = _blocked.enforcing(p)
         except Exception:  # noqa: BLE001
             pass
         block["policy_version"] = self._managed_policy_version()
+        if enforcing:
+            block["capabilities"] = [_blocked.CAPABILITY]  # absent otherwise: the body is what it was before
         return block
 
     def _managed_policy_version(self) -> int | None:

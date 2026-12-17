@@ -197,3 +197,52 @@ A device acknowledges the managed-policy version it applied, never text:
   never resent (a 402 pauses and is queued again from the applied version).
 - `apps: {name: false}` still means "not checked". The browser extension on its
   own cannot block a site, so its acknowledgement confirms the version only.
+
+### Blocked apps (`blocked_apps`)
+
+"Block this app" is a separate, additive policy field. `apps: {name: false}` keeps its meaning (not checked); it is
+never a block.
+
+- **Policy.** `document.policy.blocked_apps` is a sorted array of app names, each a key of the same policy's
+  `apps`, at most 50, and `"blocked_apps"` is in `document.locked`. Absent means no block; Coriqo never sends `[]`.
+  A newer version without the field lifts the block. A device reads the field only from a signed, locked policy
+  (a local file can never set it) and ignores what it cannot read: not a list, names that are not strings of 1 to 64
+  characters or not keys of `apps`, duplicates. Nothing readable left means no block.
+- **Enforcement.** The Mac's capture proxy refuses every write to a blocked app's hosts (chat, model-API, uploads, anything but a read) with a 403 and
+  the words "Your workspace administrator blocked this app", whatever the mode, whatever `apps` says for it and
+  whether or not the person paused anything. GET, HEAD and OPTIONS still pass, and so do a few exact sign-in routes (such as `/oauth/token`, `/api/auth/callback`, `/login`) and the usage paths, each only with a small body (8 KB at most) and no file content type; a nested path never matches. The record is a `desktop.verdict.denied` row with
+  `flag:blocked_app`: the app and the host, never the message. The browser extension, when it works from Shield's
+  policy (paired with Shield on the Mac), refuses chat sends and file uploads in the page and shows a card with the same words.
+- **Capability.** The Mac's checkpoint `shield` block carries `"capabilities": ["blocked_apps"]` (an array of up
+  to 8 strings matching `^[a-z][a-z0-9_]{0,39}$`) only while that build enforces the above: the capture proxy is running and this Mac's traffic goes through it. Every reason the protection check gives must be a known harmless one (`policy_monitor_only`, `no_apps_enabled`); an unknown reason means not enforcing. Otherwise the key is absent and the checkpoint is exactly what it was before. The ack names follow the same check, at queue time and again at send time. Coriqo orders a block only
+  for a computer that reports it. The browser extension on its own sends no checkpoint and no capability.
+- **Acknowledgement.** When the applied policy carries `blocked_apps`, `stop_ack` gains `blocked_apps`: the
+  names this Mac enforces now, sorted, de-duplicated, 1 to 64 characters each, at most 50. It is omitted when the
+  applied policy blocks nothing. The names are fixed with the batch when it is queued, so a resend is identical. A new
+  version that adds or removes names is a new version and is acknowledged again; the same version is never
+  acknowledged twice, restarts included. Everything above for `stop_ack` still holds.
+
+- **What this build can refuse.** Each surface refuses only what it can see, and the acknowledgement claims only what the
+  Mac itself enforces.
+  - *Mac capture proxy:* `claude`, `chatgpt`, `github_copilot`, `mistral`, `deepseek`, `groq`, `openrouter`,
+    `together`, `gemini_api` and `azure_openai`. It refuses every write and every WebSocket (an upgrade request, and any
+    message on a socket already open, which is dropped and the connection closed). Only a few exact sign-in routes and
+    one usage route pass as writes, and only with a small body, a clean path (no dot segments, encoded slashes, empty
+    segments) and never a chat path.
+  - *Browser extension* (when paired with Shield): `claude`, `chatgpt`, `gemini` and `copilot`. It stops the message box
+    and the send button, and picked, dropped and pasted files. In the page, while the app is blocked, it refuses every
+    write (fetch, XHR and `sendBeacon`, one rule) except a few exact sign-in routes with no body or a small text
+    body; reads still load. A body that is not text, a chat route (Gemini's batch RPC included) or a path that could
+    be read two ways is refused. WebSockets are refused in the page and in same-origin frames.
+    **Browser-side enforcement is best effort.** It cannot reach page scripts that got a clean browser function before
+    the extension ran, other extension contexts, a cross-origin frame, or a browser profile without the extension. The
+    Mac proxy is the stronger control, because it sees the traffic whatever the page does.
+    The Mac cannot check that the extension is installed, so it never claims it.
+  - *In-process guard* (`shield_guard.check` and `check_raw`): refuses in any mode when the caller names the app
+    (`app=`). A call with no app name cannot be matched and is not refused.
+  - `stop_ack.blocked_apps` lists only the names in the proxy list above. A blocked name outside it (for example `gemini`
+    or `copilot`) is left out, and Coriqo shows that block as Not acknowledged.
+
+```json
+"stop_ack": {"policy_version": 12, "applied_at": "2026-12-16T10:00:00Z", "blocked_apps": ["chatgpt", "claude"]}
+```
