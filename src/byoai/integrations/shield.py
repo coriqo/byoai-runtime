@@ -51,6 +51,7 @@ from typing import Any
 
 from byoai.integrations import shield_firm_rules as _firm
 from byoai.integrations import shield_register_apps as _register
+from byoai.integrations import shield_scope_records as _scope
 from byoai.integrations.shield_ai_shapes import MODEL_RE as _AI_MODEL
 from byoai.integrations.shield_extra_sites import (
     clean_extra_sites,
@@ -387,6 +388,29 @@ def apply_register(action: str, rules: list[str], policy: dict | None, app: str 
     request, a ``warn`` raises a ``log`` to ``warn``. Adds the rule ``register_app`` (a record names the app and the
     action, never text). Observe mode only logs."""
     return _register.apply(action, rules, policy, app, APP_LABEL.get(app or ""), host)
+
+
+def records_for(policy: dict | None, app: str | None, host: str | None = None) -> dict:
+    """What is kept about a record for this app: its scope's ``keep_text`` and ``retention_days`` when the signed
+    policy has a records decision for it (app id, label or host, matched as the register is), else the
+    policy-wide values. ``{"keep_text", "retention_days", "scope", "set_by"}``."""
+    # A row with no validated host (a browser row carries only its app) is matched under every host the app is known
+    # by, so a scope keyed by "claude.ai" reaches it; the stricter entry wins when several hosts are scoped.
+    hosts = [] if host else sorted(h for h, a in _APP_TAG_FOR_HOST.items() if a == app)
+    return _scope.resolve(policy, app, APP_LABEL.get(app or ""), host, *hosts)
+
+
+def records_identity(row: dict) -> tuple[str | None, str | None]:
+    """The (app, host) a ledger row is resolved under, the one answer for every reader of ``scope_records`` (preview,
+    seal, retention cutoff). A tool row has no app; any other row defaults to ``claude`` as the feed does; a
+    discovered-site row is its domain. The host is the row's ``target`` when it has one."""
+    kind = row.get("kind") if isinstance(row.get("kind"), str) else ""
+    if kind == BROWSER_DISCOVERED_KIND:
+        dom = row.get("domain")
+        return None, dom if isinstance(dom, str) else None
+    app = row.get("app") if isinstance(row.get("app"), str) else None
+    host = row.get("target") if isinstance(row.get("target"), str) else None
+    return (None if kind.startswith("tool.") else (app or "claude")), host
 
 
 def action_for(rule: str, policy: dict | None) -> str:
@@ -818,9 +842,12 @@ def fingerprint(text: str, key_path: Path = FINGERPRINT_KEY) -> str:
 
 
 def inspect_text(text: str, policy: dict, *, rules: str = "request",
-                 key_path: Path = FINGERPRINT_KEY, flags: list | None = None) -> dict:
+                 key_path: Path = FINGERPRINT_KEY, flags: list | None = None,
+                 records: dict | None = None) -> dict:
     """What a ledger row may hold about a message: rule hits, length and a
-    keyed fingerprint. The redacted preview only when the admin opted in."""
+    keyed fingerprint. The redacted preview only when the admin opted in.
+    ``records`` (from :func:`records_for`) is what is kept for this app: its ``keep_text`` decides the preview and the
+    row stores the values it was made under (``records``); without it the policy-wide values apply."""
     if rules == "reply":
         found = [(reply_tier(r), r) for r, p in REPLY_RULES if p.search(text)]
     else:
@@ -831,7 +858,9 @@ def inspect_text(text: str, policy: dict, *, rules: str = "request",
         "chars": len(text),
         "text_hmac": fingerprint(text, key_path) if text else None,
     }
-    if policy.get("keep_text"):
+    rec = records if records is not None else records_for(policy, None)
+    out["records"] = _scope.stamp(rec)
+    if rec["keep_text"]:
         out["preview"] = redact(text)[:200]
     return out
 
@@ -1524,6 +1553,7 @@ def merge_policy(disc: dict) -> dict:
     # A firm's list comes only from a signed, locked managed policy (load_policy), never from the local file.
     p.pop("firm_rules", None)
     p.pop(_register.KEY, None)  # likewise the register's decisions
+    p.pop(_scope.KEY, None)  # and the records decisions: a local file cannot set or weaken them
     return p
 
 
@@ -1595,6 +1625,13 @@ def load_policy(cfg: ShieldConfig) -> dict:
                 out[key] = block
             else:
                 out.pop(key, None)
+        elif key == _scope.KEY:
+            # The firm's records decisions: only a signed, locked block counts, and only its readable entries.
+            block = _scope.clean_scope_records(policy.get(key))
+            if block is not None:
+                out[key] = block
+            else:
+                out.pop(key, None)
         elif key == "discovery_mode" and "discovery_mode" in policy:
             # A lock that names no value leaves the device's own setting alone, so it cannot switch discovery on.
             out[key] = clean_discovery_mode(policy[key])
@@ -1621,7 +1658,8 @@ def load_policy(cfg: ShieldConfig) -> dict:
 # three work-scope keys. ``actions`` and ``files`` are not lockable yet.
 MANAGED_LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice",
                          "sync", "extra_sites", "site_profiles", "work_domains", "work_tenant_ids",
-                         "discovery_mode", "on_personal_account", "nudge", "firm_rules", "register_apps")
+                         "discovery_mode", "on_personal_account", "nudge", "firm_rules", "register_apps",
+                         "scope_records")
 
 
 def load_managed_policy(path: Path | None = None) -> dict | None:
@@ -1690,6 +1728,8 @@ def _validate_managed_policy(policy: dict) -> None:
         _firm.validate_firm_rules(policy["firm_rules"])
     if _register.KEY in policy and not isinstance(policy[_register.KEY], dict):
         raise ValueError("register_apps must be an object mapping app name to a decision")
+    if _scope.KEY in policy and not isinstance(policy[_scope.KEY], dict):
+        raise ValueError("scope_records must be an object mapping app name to a records decision")
     if "sync" in policy and policy["sync"] not in SYNC_LEVELS:
         raise ValueError("sync must be " + ", ".join(SYNC_LEVELS[:-1])
                          + " or " + SYNC_LEVELS[-1])
@@ -1803,7 +1843,9 @@ def read_policy(path: Path | None) -> dict:
 
 def is_less_private(policy: dict) -> bool:
     """Record-only mode or stored previews: weaker than the default."""
-    return policy.get("mode") == "observe" or bool(policy.get("keep_text"))
+    scoped = _scope.clean_scope_records(policy.get(_scope.KEY)) or {}
+    return (policy.get("mode") == "observe" or bool(policy.get("keep_text"))
+            or any(e["keep_text"] for e in scoped.values()))
 
 
 # The capture proxy writes this next to the ledger while it runs (pid and
@@ -2007,11 +2049,22 @@ def _read_rows(ledger: Path) -> list[dict]:
     return rows
 
 
+def _row_cutoff(policy: dict, row: dict, cache: dict) -> str:
+    """The date before which this row is past retention: its app's scope in the signed policy, else the
+    policy-wide ``retention_days``. Read from the current policy, not from the row, so a local edit of the
+    ledger cannot lengthen it."""
+    key = records_identity(row)
+    if key not in cache:
+        cache[key] = _cutoff(records_for(policy, *key)["retention_days"])
+    return cache[key]
+
+
 def privacy_report(cfg: ShieldConfig, seals: SealChain | None = None) -> dict:
     """Facts for the "What Shield keeps" panel, read from disk, not assumed."""
     policy = load_policy(cfg)
     rows = _read_rows(cfg.ledger)
-    cutoff = _cutoff(policy["retention_days"])
+    cuts: dict = {}
+    past = sum(1 for r in rows if _row_date(r) and _row_date(r) < _row_cutoff(policy, r, cuts))
     dates = [d for d in (_row_date(r) for r in rows) if d]
     sealed_with_text = 0
     if seals is not None:
@@ -2021,12 +2074,16 @@ def privacy_report(cfg: ShieldConfig, seals: SealChain | None = None) -> dict:
         "rows_with_text": sum(1 for r in rows
                               if any(r.get(f) for f in TEXT_FIELDS)),
         "oldest_row": min(dates) if dates else None,
-        "rows_past_retention": sum(1 for d in dates if d < cutoff),
+        "rows_past_retention": past,
         "sealed_with_text": sealed_with_text,
         "keep_text": policy["keep_text"],
         "retention_days": policy["retention_days"],
         "mode": policy["mode"],
         "less_private": is_less_private(policy),
+        # The records decision for each app that has one (the panel says "set by the records decision").
+        "scope_records": [{"app": name, "scope": name, "keep_text": e["keep_text"],
+                           "retention_days": e["retention_days"], "set_by": e["set_by"]}
+                          for name, e in sorted((_scope.clean_scope_records(policy.get(_scope.KEY)) or {}).items())],
         # "Where your data lives": real paths, not a description of them.
         "ledger_path": str(cfg.ledger.resolve()),
         "seal_path": str(cfg.seal_path.resolve()),
@@ -2041,7 +2098,7 @@ def scrub_ledger(cfg: ShieldConfig, key_path: Path = FINGERPRINT_KEY, *,
     can't append into a file that is about to be replaced."""
     import os
     policy = load_policy(cfg)
-    cutoff = _cutoff(policy["retention_days"])
+    cuts: dict = {}
     scrubbed = deleted = 0
     if not cfg.ledger.exists():
         return {"scrubbed": 0, "deleted": 0, "ledger_rows": 0}
@@ -2053,7 +2110,7 @@ def scrub_ledger(cfg: ShieldConfig, key_path: Path = FINGERPRINT_KEY, *,
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if _row_date(row) and _row_date(row) < cutoff:
+                if _row_date(row) and _row_date(row) < _row_cutoff(policy, row, cuts):
                     deleted += 1
                     continue
                 text = next((row[f] for f in TEXT_FIELDS
@@ -2354,6 +2411,7 @@ class Feed:
         # Policy-outcome markers for the row being absorbed (see shield_policy_outcome)
         # and the apps whose browser traffic went unrecognised (the canary).
         self._cur_app: str | None = None
+        self._cur_host: str | None = None  # the row's target, so the seal resolves records as the preview does
         self._cur_unreadable = False
         self._cur_warned = False
         self._unmatched: dict[str, str] = {}
@@ -2454,7 +2512,9 @@ class Feed:
         elif kind == "browser.chat.request" and app in self._unmatched \
                 and r.get("chars") is not None:
             del self._unmatched[app]  # a send of this app was inspected again
-        self._cur_app = None if kind.startswith("tool.") else (app or "claude")
+        self._cur_app, self._cur_host = records_identity(r)
+        if kind == BROWSER_DISCOVERED_KIND:
+            self._cur_app = app or "claude"  # as before: a sighting is listed under the default app
         from byoai.integrations.shield_policy_outcome import row_unreadable
         self._cur_unreadable = row_unreadable(kind, r)
         self._cur_warned = kind == "desktop.chat.request" and r.get("action") == "warn"
@@ -2511,7 +2571,8 @@ class Feed:
         wall = r.get("wall_clock", "")
         ts = wall.split()[-1] if wall else ""
         date = wall[:10] or time.strftime("%Y-%m-%d")
-        keep_text = bool(self._policy.get("keep_text"))
+        # A preview is shown only when this row's app may keep text: its scope's decision, else the policy-wide one.
+        keep_text = records_for(self._policy, *records_identity(r))["keep_text"]
         if kind == "desktop.meta":
             self._note_sighting(r, date, ts)
             return
@@ -2772,7 +2833,10 @@ class Feed:
             item["_seal_payload"]["file"] = file
         if item["model"]["identification"] != "unknown":
             item["_seal_payload"]["model"] = item["model"]  # absent when unknown: old seals unchanged
-        if self._policy.get("keep_text"):
+        rec = records_for(self._policy, self._cur_app, self._cur_host)
+        if rec["scope"]:  # sealed only for an app with a records decision, so every other seal stays as it was
+            item["_seal_payload"]["records"] = _scope.stamp(rec)
+        if rec["keep_text"]:
             item["_seal_payload"]["text_redacted"] = item["verb"][:400]
         item["seal"] = (self.seals.stamp(item["_seal_payload"])
                         if item["status"] != "running" else "")
