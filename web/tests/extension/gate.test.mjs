@@ -68,6 +68,7 @@ function gate({ host = 'claude.ai', config = {}, html, consent = { version: CONS
   }
   win.DataTransfer = DT
   const policy = { mode: config.mode ?? 'redact', apps: null, actions: config.actions ?? null, files: config.files ?? null,
+    ...(config.firm_rules ? { firm_rules: config.firm_rules } : {}),
     ...(config.register_apps ? { register_apps: config.register_apps } : {}) }
   const ctx = vm.createContext({ window: win, document: win.document, location: win.location, CustomEvent: win.CustomEvent,
     JSON, crypto, TextDecoder, TextEncoder, Uint8Array, ArrayBuffer,
@@ -589,5 +590,73 @@ describe('input gate: review findings', () => {
     w.buttons()['Send anyway'].click()
     await vi.waitFor(() => expect(w.requests().at(-1)).toMatchObject({ verdict: 'blocked', reason: 'send_retry_needed' }), { timeout: 3000 })
     expect(w.noticeText()).toContain("Shield couldn't press send for you")
+  })
+})
+
+// The firm's rules stay in this (isolated) world: the page asks for a verdict over the private port and never
+// receives the key, names, reasons or terms.
+describe('firm rules: checked in the relay, never given to the page', () => {
+  const FIX = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', 'shield_firm_rules_cases.json'), 'utf8'))
+  const firmGate = () => gate({ config: { firm_rules: FIX.block } })
+  const ask = (w, id, texts) => { w.port.postMessage({ t: 'firm', id, texts }); return w.toPage.filter((m) => m.t === 'firm-result' && m.id === id) }
+  const SECRET = /00112233|firm_rules|Falcon|Restricted|Account format|restricted list|internal account|"rules"|terms|digest/i
+
+  it('the config the page gets says only that firm rules exist', () => {
+    const w = firmGate()
+    const cfg = w.toPage.find((m) => m.t === 'config')
+    expect(cfg.firm).toBe(true)
+    expect('firm_rules' in cfg).toBe(false)
+    expect(JSON.stringify(cfg)).not.toMatch(SECRET)
+    expect(JSON.stringify(gate().toPage.find((m) => m.t === 'config').firm)).toBe('false')
+  })
+
+  it('a block rule answers block, with no rule text in the answer', () => {
+    const w = firmGate()
+    const [r] = ask(w, 'a', ['the project falcon deal'])
+    expect(r).toEqual({ t: 'firm-result', id: 'a', action: 'block' })
+    expect(JSON.stringify(w.toPage)).not.toMatch(/Falcon|00112233/i)
+  })
+
+  it('in observe mode a block rule is recorded as a firm flag and the send goes unchanged', () => {
+    const w = gate({ config: { firm_rules: FIX.block, mode: 'observe' } })
+    const [r] = ask(w, 'o', ['the project falcon deal'])
+    expect(r).toEqual({ t: 'firm-result', id: 'o', action: 'go', texts: null, count: 0 })
+    w.port.postMessage({ t: 'capture', row: { kind: 'browser.chat.request', send_id: 'o', chars: 5, flags: [] }, text: '' })
+    expect(w.requests().find((q) => q.send_id === 'o').flags).toEqual(['firm:fr_00000001'])
+  })
+
+  it('a redact rule answers with the text rewritten, and the record gets the rule id from the relay', () => {
+    const w = firmGate()
+    const [r] = ask(w, 'b', ['send ABC-123 now', 'plain'])
+    expect(r).toEqual({ t: 'firm-result', id: 'b', action: 'go', texts: ['send [FIRM_1] now', 'plain'], count: 1 })
+    expect(JSON.stringify(r)).not.toMatch(SECRET)
+    w.port.postMessage({ t: 'capture', row: { kind: 'browser.chat.request', send_id: 'b', chars: 5, flags: ['pii:emails'] }, text: '' })
+    const row = w.requests().find((q) => q.send_id === 'b')
+    expect(row.flags).toEqual(['pii:emails', 'firm:fr_00000002'])
+    expect(row.redactions).toEqual(['firm:fr_00000002'])
+  })
+
+  it('clean text and an unrelated leaf pass unchanged', () => {
+    const [r] = ask(firmGate(), 'c', ['hello', 'world'])
+    expect(r).toEqual({ t: 'firm-result', id: 'c', action: 'go', texts: null, count: 0 })
+  })
+
+  it('a warn rule asks in the relay; the page only hears the person\'s choice', async () => {
+    const w = firmGate()
+    w.port.postMessage({ t: 'firm', id: 'd', texts: ['account ACCT-123456'] })
+    await w.barUp()
+    expect(w.toPage.some((m) => m.id === 'd')).toBe(false)
+    w.buttons()['Cancel'].click()
+    await vi.waitFor(() => expect(w.toPage.find((m) => m.id === 'd')).toEqual({ t: 'firm-result', id: 'd', action: 'cancel' }))
+    w.port.postMessage({ t: 'firm', id: 'e', texts: ['account ACCT-123456'] })
+    await vi.waitFor(() => expect(w.buttons()['Send redacted']).toBeTruthy())
+    w.buttons()['Send redacted'].click()
+    await vi.waitFor(() => expect(w.toPage.find((m) => m.id === 'e')).toEqual({ t: 'firm-result', id: 'e', action: 'go', texts: ['account [FIRM_1]'], count: 1 }))
+  })
+
+  it('a malformed request is refused, and with no rules the answer is go', () => {
+    const w = firmGate()
+    expect(ask(w, 'f', [1, 2])[0].action).toBe('block')
+    expect(ask(gate(), 'g', ['project falcon'])[0].action).toBe('go') // no rules in force: nothing to apply
   })
 })

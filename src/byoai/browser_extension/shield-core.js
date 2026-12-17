@@ -245,7 +245,7 @@
         } else continue
         rules.push(c)
       }
-      return { digest, rules, timeoutMs, overran: new Set() }
+      return { digest, rules, timeoutMs }
     }
     function firm() {
       const b = getConfig().firm_rules || null
@@ -253,16 +253,17 @@
       return firmC
     }
     const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
-    // [[start, end]] a regex rule matched, or null when it overran its budget (then skipped from here on).
+    // [[start, end]] a regex rule matched, or null when it overran its budget. An overrun is reported for this text
+    // only: the rule is tried again on the next one, never switched off for the page.
     function regexSpans(f, r, text) {
-      if (f.overran.has(r.id) || r.skipped) return null
+      if (r.skipped) return null
       const t0 = now()
       const out = []
       for (const m of text.slice(0, FIRM_MAX_REGEX_INPUT).matchAll(r.rx)) {
         if (m[0].length) out.push([m.index, m.index + m[0].length])
-        if (now() - t0 > f.timeoutMs) { f.overran.add(r.id); return null }
+        if (now() - t0 > f.timeoutMs) return null
       }
-      if (now() - t0 > f.timeoutMs) { f.overran.add(r.id); return null }
+      if (now() - t0 > f.timeoutMs) return null
       return out
     }
     function seqSpans(digs, spans, seqs) {
@@ -310,8 +311,9 @@
       const run = firmRun(text, null)
       if (!run.hits) return []
       return run.hits.map(({ rule, timeout }) => timeout
-        // Fail closed: a pattern that could not be checked in time warns (a flag-only rule just logs).
-        ? { tier: 'firm', name: `timeout:${rule.id}`, action: getConfig().mode === 'observe' || rule.action === 'log' ? 'log' : 'warn' }
+        // Fail closed: a pattern that could not be checked in time acts as its rule would have: a block or redact rule
+        // blocks (the text it should have caught is unknown), a warn rule warns, a flag-only rule logs.
+        ? { tier: 'firm', name: `timeout:${rule.id}`, action: getConfig().mode === 'observe' || rule.action === 'log' ? 'log' : rule.action === 'warn' ? 'warn' : 'block' }
         : { tier: 'firm', name: rule.id, action: getConfig().mode === 'observe' ? 'log' : rule.action })
     }
     // `[FIRM_n]` for each firm rule in `names` that matches; the text is the NFKC form only when something matched.
@@ -458,7 +460,7 @@
       return out
     }
 
-    async function fileFacts(part) {
+    async function fileFacts(part, sink) {
       if (part.stream) return { name: null, mime: '', bytes: null, sha256: null, scanned: false, hits: registerHits() }
       const buf = part.bytes ?? await part.blob.arrayBuffer()
       const mime = part.blob ? cleanMime(part.blob.type) : cleanMime(part.mime)
@@ -467,7 +469,11 @@
       const sha256 = hex(await crypto.subtle.digest('SHA-256', buf))
       const scanned = bytes <= MAX_FILE_SCAN && (textLike(name, mime) || (part.raw === true && !name && readsAsText(buf)))
       let hits = []
-      if (scanned) hits = scanFile(part.scanText !== undefined ? decodeText(buf) + '\n' + part.scanText : decodeText(buf))
+      if (scanned) {
+        const text = part.scanText !== undefined ? decodeText(buf) + '\n' + part.scanText : decodeText(buf)
+        hits = scanFile(text)
+        if (sink) sink.text = text
+      }
       // A file to an app on the firm's register is stopped or warned about, read or not (never scanFile's text rules only).
       hits.push(...registerHits())
       return { name, mime, bytes, sha256, scanned, hits }
@@ -494,18 +500,37 @@
      * `level(f)` is 0 allow, 1 warn, 2 block; `labels` are the rule names (and
      * "unreadable") that raised it; nothing here holds file text past the call.
      */
-    async function assessFiles(app_, parts) {
+    /*
+     * `firmCheck(texts)` is for a world that does not hold the firm's rules (the page): given each scannable part's
+     * decoded text (null for a part that was not read), it resolves to one list of firm hits ({name, action}) per part.
+     * If it cannot answer, every part that has text gets a blocking firm hit (observe mode logs only, via fileAction).
+     */
+    async function assessFiles(app_, parts, firmCheck) {
       const facts = []
+      const texts = []
       for (const p of parts) {
+        const sink = {}
         try {
-          facts.push(await fileFacts(p))
+          facts.push(await fileFacts(p, sink))
+          texts.push(typeof sink.text === 'string' ? sink.text : null)
         } catch {
+          texts.push(null)
           // Could not read or hash this file: never break the app, but say so in
           // the record, and let the file policy decide (warn asks, block stops).
           facts.push({ name: p.name, mime: p.blob ? cleanMime(p.blob.type) : cleanMime(p.mime),
             bytes: p.blob ? p.blob.size : (p.bytes ? p.bytes.byteLength : null), sha256: null, scanned: false,
             hits: registerHits(), unreadable: true })
         }
+      }
+      if (firmCheck && texts.some((t) => t !== null)) {
+        let answer = null
+        try { answer = await firmCheck(texts) } catch { answer = null }
+        facts.forEach((f, i) => {
+          if (texts[i] === null) return
+          const hs = Array.isArray(answer) && Array.isArray(answer[i]) ? answer[i] : null
+          if (!hs) f.hits.push({ tier: 'firm', name: 'unchecked', action: 'block' })
+          else for (const h of hs) f.hits.push({ tier: 'firm', name: h.name, action: h.action })
+        })
       }
       const level = (f) => FILE_ORDER[fileAction(app_, f.hits)]
       const labels = []
@@ -520,7 +545,7 @@
       return { facts, labels, top, level, flagsOf }
     }
 
-    return { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime, firmHmacHex: hmacSha256Hex, firmNormalise: normalise }
+    return { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime, firmHits, firmHmacHex: hmacSha256Hex, firmNormalise: normalise }
   }
 
   Object.defineProperty(window, '__shieldCore', { value: Object.freeze({ engine }), writable: false, configurable: false })

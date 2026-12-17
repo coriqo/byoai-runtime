@@ -82,7 +82,7 @@ function world({ host = 'claude.ai', config = {}, relay = false, realRules = fal
   // A request to a blob: address is how the extension makes a refused upload fail; let jsdom fail it for real.
   XP.send = function (b) { if (String(urls.get(this)).startsWith('blob:')) return realSend.apply(this, arguments); xhrSent.push(b) }
   win.addEventListener('shield-agent-capture', (ev) => captured.push(ev.detail))
-  const policy = relay ? { mode: config.mode ?? 'redact', apps: null, actions: config.actions ?? null, files: config.files ?? null } : null
+  const policy = relay ? { mode: config.mode ?? 'redact', apps: null, actions: config.actions ?? null, files: config.files ?? null, ...(config.firm_rules ? { firm_rules: config.firm_rules } : {}) } : null
   const ctx = vm.createContext({ window: win, document: win.document, location: win.location, CustomEvent: win.CustomEvent,
     Request, Response, TextDecoder, TextEncoder, crypto, FormData: nodeForms ? NODE_FORMDATA : FormData, Blob, JSON, URL, ArrayBuffer, Uint8Array,
     XMLHttpRequest: win.XMLHttpRequest, TypeError, Request, URLSearchParams, ReadableStream,
@@ -849,6 +849,111 @@ describe('FormData and unreadable chat bodies', () => {
   })
 })
 
+// The firm's rules are in the relay: the page sends each file's decoded text over the private port and merges the answer.
+describe('firm rules apply to uploads (asked of the relay)', () => {
+  const HIT = { name: 'fr_00000001', action: 'block' }
+  const answer = (w, reply) => {
+    w.asked = []
+    w.w.relay.onmessage = (ev) => {
+      if (ev.data.t !== 'firm-files') return
+      w.asked.push(ev.data)
+      w.w.relay.postMessage({ t: 'firm-files-result', id: ev.data.id, ...reply(ev.data) })
+    }
+  }
+  const FIRM = { firm: true }
+
+  it('a matching file is refused, a clean one goes; only the decoded text and ids cross', async () => {
+    const w = make({ config: FIRM })
+    answer(w, (m) => ({ hits: m.texts.map((t) => (t && t.includes('falcon') ? [HIT] : [])) }))
+    const res = await w.post(uploadForm('the project falcon deal'))
+    expect(res.status).toBe(403)
+    expect(w.sent).toEqual([])
+    expect(w.rows()[0]).toMatchObject({ verdict: 'blocked', flags: ['firm:fr_00000001'] })
+    expect(w.asked[0].texts).toEqual(['the project falcon deal'])
+    await w.post(uploadForm('hello\n'))
+    expect(w.sent).toHaveLength(1)
+  })
+
+  it('a non-text file is not sent to the relay; the Blob, bytes and Request shapes are asked too', async () => {
+    const w = make({ config: FIRM })
+    answer(w, () => ({ hits: [[HIT]] }))
+    expect((await w.post(new Blob(['falcon'], { type: 'text/plain' }))).status).toBe(403)
+    expect((await w.post(new TextEncoder().encode('falcon'))).status).toBe(403)
+    expect(w.asked).toHaveLength(2)
+    const bin = make({ config: FIRM })
+    answer(bin, () => ({ hits: [[]] }))
+    await bin.post(uploadForm('x', 'a.bin', 'application/octet-stream'))
+    expect(bin.asked).toEqual([])
+    expect(bin.sent).toHaveLength(1)
+  })
+
+  it('end to end through the real relay: a block rule refuses, a warn rule asks, a clean file goes', async () => {
+    const rules = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', 'shield_firm_rules_cases.json'), 'utf8')).block
+    const w = make({ relay: true, config: { firm_rules: rules } })
+    expect((await w.post(uploadForm('the project falcon deal'))).status).toBe(403)
+    expect(w.rows()[0].flags).toEqual(['firm:fr_00000001'])
+    const p = w.post(uploadForm('account ACCT-123456'))
+    await vi.waitFor(() => expect(buttons()['Cancel']).toBeTruthy())
+    expect(cur.w.shadow.textContent).not.toMatch(/ACCT-123456/)
+    buttons()['Cancel'].click()
+    expect((await p).status).toBe(403)
+    await w.post(uploadForm('hello\n'))
+    expect(w.sent).toHaveLength(1)
+  })
+
+  it('no relay answer fails closed outside observe mode, and observe lets it go', async () => {
+    const w = make({ config: FIRM })
+    w.w.relay.onmessage = null
+    w.w.relay.postMessage({ t: 'relay-closed' })
+    const res = await w.post(uploadForm('hello\n'))
+    expect(res.status).toBe(403)
+    expect(w.sent).toEqual([])
+    expect(w.rows()[0].flags).toEqual(['firm:unchecked'])
+    const o = make({ config: { ...FIRM, mode: 'observe' } })
+    o.w.relay.onmessage = null
+    o.w.relay.postMessage({ t: 'relay-closed' })
+    await o.post(uploadForm('hello\n'))
+    expect(o.sent).toHaveLength(1)
+  })
+
+  it('a malformed answer (wrong length, bad id) is treated as no answer', async () => {
+    const w = make({ config: FIRM })
+    answer(w, () => ({ hits: [[], []] }))
+    expect((await w.post(uploadForm('hello\n'))).status).toBe(403)
+    const x = make({ config: FIRM })
+    answer(x, () => ({ hits: [[{ name: 'Falcon', action: 'log' }]] }))
+    expect((await x.post(uploadForm('hello\n'))).status).toBe(403)
+  })
+
+  it('without firm rules nothing is asked', async () => {
+    const w = make({})
+    answer(w, () => ({ hits: [[HIT]] }))
+    await w.post(uploadForm('hello\n'))
+    expect(w.asked).toEqual([])
+    expect(w.sent).toHaveLength(1)
+  })
+
+  it('a synchronous XHR upload is refused while firm rules are in force; an async one is checked', async () => {
+    const w = make({ host: 'chatgpt.com', config: FIRM })
+    answer(w, () => ({ hits: [[HIT]] }))
+    const x = new w.win.XMLHttpRequest()
+    x.open('PUT', GPT_PUT, false)
+    expect(() => x.send(new Blob(['hello\n']))).toThrow()
+    expect(w.xhrSent).toEqual([])
+    const { events } = xhrPut(w.win, new Blob(['falcon']))
+    await vi.waitFor(() => expect(events).toContain('loadend'))
+    expect(w.xhrSent).toEqual([])
+  })
+
+  it('sendBeacon is checked and not sent on a match or when nothing answers', async () => {
+    const known = 'https://claude.ai' + CLAUDE_UPLOAD
+    const w = make({ config: FIRM })
+    answer(w, () => ({ hits: [[HIT]] }))
+    w.win.navigator.sendBeacon(known, uploadForm('falcon'))
+    await vi.waitFor(() => expect(w.rows()).toHaveLength(1))
+    expect(w.beacons).toEqual([])
+  })
+})
 
 describe('P-4b: files to an app on the firm register', () => {
   const REG = { register_app: { action: 'block' } }

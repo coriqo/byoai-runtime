@@ -68,4 +68,34 @@ describe('firm rules in the page engine', () => {
     expect(e2.scan('ACCT-123456').map((h) => `${h.tier}:${h.name}:${h.action}`)).toEqual(['firm:timeout:fr_00000003:warn'])
     expect(e2.scan('ACCT-123456').map((h) => h.name)).toEqual(['timeout:fr_00000003'])
   })
+
+  // A clock that jumps 10 ms per read stands in for a pattern that ran long.
+  function slowEngine(block) {
+    let t = 0
+    const w = {}
+    w.window = w
+    vm.runInNewContext(CORE, { window: w, TextEncoder, performance: { now: () => (t += 10) } })
+    return w.__shieldCore.engine({ secret: [], pii: [], flag: [] }, () => cfg({ firm_rules: block }))
+  }
+  const regexBlock = (action) => ({ ...FIX.block, regex_timeout_ms: 1, rules: [
+    { ...FIX.block.rules.find((r) => r.match.type === 'regex'), action }] })
+
+  it('a block or redact rule that ran over its time blocks; a warn rule warns; a flag-only rule logs', () => {
+    for (const [action, want] of [['block', 'block'], ['redact', 'block'], ['warn', 'warn'], ['flag', 'log']]) {
+      expect(slowEngine(regexBlock(action)).scan('ACCT-123456').map((h) => h.action)).toEqual([want])
+    }
+    expect(engine(cfg({ firm_rules: regexBlock('block'), mode: 'observe' })).scan('ACCT-123456').map((h) => h.action)).toEqual(['log'])
+  })
+
+  it('one overrun never switches the rule off: the next text is checked again', () => {
+    let t = 0
+    let slow = true
+    const w = {}
+    w.window = w
+    vm.runInNewContext(CORE, { window: w, TextEncoder, performance: { now: () => (slow ? (t += 10) : t) } })
+    const e = w.__shieldCore.engine({ secret: [], pii: [], flag: [] }, () => cfg({ firm_rules: regexBlock('block') }))
+    expect(e.scan('ACCT-123456').map((h) => h.name)).toEqual(['timeout:fr_00000003'])
+    slow = false
+    expect(e.scan('ACCT-123456').map((h) => `${h.name}:${h.action}`)).toEqual(['fr_00000003:block'])
+  })
 })
