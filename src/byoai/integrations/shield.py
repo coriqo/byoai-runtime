@@ -380,9 +380,10 @@ def clean_actions(raw: object) -> dict:
 def register_for(policy: dict | None, app: str | None, host: str | None = None):
     """(register name, entry) when this app is on the firm's register (signed ``register_apps``), else None. The
     app id, its label and the host are tried, so "Claude", "claude" and "claude.ai" all match."""
-    if not (policy or {}).get(_register.KEY):
+    listed = (policy or {}).get(_register.KEY)
+    if not listed:
         return None
-    return _register.match(policy[_register.KEY], app, APP_LABEL.get(app or ""), host)
+    return _register.match(listed, app, APP_LABEL.get(app or ""), host)
 
 
 def apply_register(action: str, rules: list[str], policy: dict | None, app: str | None,
@@ -407,7 +408,8 @@ def records_identity(row: dict) -> tuple[str | None, str | None]:
     """The (app, host) a ledger row is resolved under, the one answer for every reader of ``scope_records`` (preview,
     seal, retention cutoff). A tool row has no app; any other row defaults to ``claude`` as the feed does; a
     discovered-site row is its domain. The host is the row's ``target`` when it has one."""
-    kind = row.get("kind") if isinstance(row.get("kind"), str) else ""
+    kind = row.get("kind")
+    kind = kind if isinstance(kind, str) else ""
     if kind == BROWSER_DISCOVERED_KIND:
         dom = row.get("domain")
         return None, dom if isinstance(dom, str) else None
@@ -760,7 +762,7 @@ def redact_with_rules(text: str, policy: dict | None = None,
         if changed:
             hit.append(rule)
     block = (policy or {}).get("firm_rules")
-    if block and policy.get("mode") != "observe":
+    if policy and block and policy.get("mode") != "observe":
         text, ids = _firm.redact(text, block, state, lambda r: r["action"] == "redact")
         hit.extend(f"firm:{i}" for i in ids)
     return text, hit
