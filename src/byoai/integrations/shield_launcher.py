@@ -7,6 +7,7 @@ the one place that turns it into an instruction instead of a traceback.
 """
 from __future__ import annotations
 
+import io
 import sys
 from pathlib import Path
 
@@ -35,6 +36,11 @@ def log_output_without_console(data_dir: Path = SHIELD_DIR) -> None:
     """With no console (the Windows standalone build, so starting at logon opens no
     window; pythonw; a service) print() would raise: send output to shield.log.
     UTF-8, because Windows' default cp1252 can't write every character Shield prints."""
+    for stream in (sys.stdout, sys.stderr):
+        # A pipe or NUL someone gave us is cp1252 on Windows too: one arrow in a status line would
+        # end Shield there, after it took its port.
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     if sys.stdout is not None and sys.stderr is not None:
         return
     data_dir.mkdir(parents=True, exist_ok=True)

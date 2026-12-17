@@ -61,8 +61,8 @@ def start_here(program: Path) -> None:
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     for command in commands:
         try:
-            subprocess.Popen(command, env=env, creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # No output handles, as at sign-in: each then writes to the person's shield.log.
+            subprocess.Popen(command, env=env, creationflags=flags, close_fds=True)
         except OSError as exc:
             print(f"Could not start {Path(command[0]).name}: {type(exc).__name__}", file=sys.stderr)
 
