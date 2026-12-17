@@ -8,7 +8,7 @@ together with the files below. Nobody on the computer has to click anything.
 
 | Profile | What it does | Edit before upload |
 |---|---|---|
-| `coriqo-shield-enrolment.mobileconfig` | Enrolment token and server address (`com.coriqo.shield`), and opens the menu bar app at login (`com.coriqo.shield.app`) | Replace `REPLACE_WITH_ENROL_TOKEN`; change `ServerUrl` only for a private Coriqo server |
+| `coriqo-shield-enrolment.mobileconfig` | Enrolment token and server address (`com.coriqo.shield`), and opens the menu bar app at login (`com.coriqo.shield.app`) | Replace `REPLACE_WITH_ENROL_TOKEN`; change `ServerUrl` only for a private Coriqo server. Optional: set `RequireAccount` to `<true/>` (see "Require an account") |
 | `coriqo-shield-login-items.mobileconfig` | Marks Shield's login items as managed (macOS 13+): no "background item added" notice, and users cannot switch them off | Nothing |
 | `coriqo-shield-browser-extension.mobileconfig` | Force-installs the Shield extension in Chrome and Edge | Nothing |
 
@@ -25,8 +25,8 @@ login item.
 
 ## Windows (`windows/`)
 
-The enrolment token reaches Shield through `HKLM\SOFTWARE\Policies\Coriqo\Shield` (`EnrolToken`,
-`ServerUrl`). Use whichever of these suits your tool. You need only one:
+The settings reach Shield through `HKLM\SOFTWARE\Policies\Coriqo\Shield` (`EnrolToken`,
+`ServerUrl`, `RequireAccount`). The `.msi` sets only the first two. Use whichever of these suits your tool. You need only one:
 
 | Option | Use with |
 |---|---|
@@ -37,6 +37,26 @@ The enrolment token reaches Shield through `HKLM\SOFTWARE\Policies\Coriqo\Shield
 For the browser extension on Windows, use Chrome's and Edge's own policy templates
 (`ExtensionSettings`, or Intune's settings catalog). The registry form is in
 `docs/msp-zero-touch.md`.
+
+## Require an account
+
+`RequireAccount` (off by default) makes connecting Shield to Coriqo a requirement instead of
+an offer. Shield's connect page then has no Skip, and the menu bar or tray app opens that
+page once each time it starts until the computer is connected.
+
+- **With a token:** Shield connects by itself at login, and the person only sees the page if
+  that has not happened about 3 minutes after the app starts.
+- **Without a token:** leave out `EnrolToken` (in the profile, delete the key and its
+  `REPLACE_WITH_ENROL_TOKEN` string; in the Intune script, set `$Token` to `''`). Each person
+  signs in to Coriqo. If you run your own Coriqo server, set `ServerUrl`: the sign-in uses it.
+- **Keep the setting in place** after the token is used. Remove only `EnrolToken`.
+- **What it stops:** only AI tools that check with Shield first can be held until the person
+  connects. Other AI tools keep working, and Shield keeps its record on the computer either way.
+- **Offline:** a computer that is already connected is never held because it can't reach Coriqo.
+- It does not check which workspace the person joins. To pin that, set
+  `BYOAI_CORIQO_LINK_WORKSPACES` (see `CONFIGURATION.md`).
+
+`byoai-shield doctor` shows whether the setting is on, and why if Shield is ignoring it.
 
 ## The capture certificate: nothing to push
 

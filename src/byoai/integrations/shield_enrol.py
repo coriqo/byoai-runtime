@@ -22,6 +22,10 @@ The token is a credential: it is never printed, logged or put in an error.
 Already enrolled is success (the command can run on every login); ``--force``
 re-enrols. The command runs as the user whose Shield it sets up, because the
 device key lives under that user's ``~/.byoai/shield``.
+
+The same managed source can also say that people must connect this computer to
+Coriqo (``RequireAccount``, JSON ``require_account``), with or without a token:
+see :func:`read_account_requirement`.
 """
 from __future__ import annotations
 
@@ -36,6 +40,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -82,7 +87,7 @@ def _read_registry() -> dict:
     out: dict = {}
     try:
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, REGISTRY_KEY) as key:
-            for name in ("EnrolToken", "ServerUrl"):
+            for name in ("EnrolToken", "ServerUrl", "RequireAccount"):
                 try:
                     value, _kind = winreg.QueryValueEx(key, name)
                 except FileNotFoundError:
@@ -104,7 +109,7 @@ def _is_trusted(path: Path, *, uid: int | None) -> str | None:
     if st.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
         return f"{path} is writable by group or other; run: chmod go-w '{path}'"
     if st.st_uid not in (0, uid):
-        return f"{path} is owned by another user; it must be owned by root or by this user"
+        return f"{path} is owned by another user; it must be owned by root{'' if uid == 0 else ' or by this user'}"
     return None
 
 
@@ -148,6 +153,11 @@ def read_managed(*, platform: str | None = None, env: Mapping[str, str] | None =
                 return ManagedEnrolment(token, _clean(data.get("ServerUrl")), f"managed preference {plist}")
 
     path = file_path or managed_file_path(platform, env)
+    if platform == "win32":
+        # Any user can create folders under ProgramData, so a file there may be another user's.
+        if path.exists():
+            raise EnrolInputError(f"{path} is ignored on Windows; set EnrolToken in HKLM\\{REGISTRY_KEY}")
+        return None
     if path.exists():
         why = _is_trusted(path, uid=uid)
         if why:
@@ -160,6 +170,63 @@ def read_managed(*, platform: str | None = None, env: Mapping[str, str] | None =
         if token:
             return ManagedEnrolment(token, _clean(data.get("server_url")), f"file {path}")
     return None
+
+
+@dataclass(frozen=True)
+class AccountRequirement:
+    required: bool = False
+    server_url: str | None = None  # the address set next to it, for the person's sign-in
+    source: str | None = None
+    problem: str | None = None     # why a setting that is present was not followed
+
+
+def _requirement(value: object, server_url: object, source: str) -> AccountRequirement:
+    if not isinstance(value, int) or value not in (0, 1):  # bool, or a registry DWORD
+        return AccountRequirement(source=source, problem=f"RequireAccount in {source} must be true or false "
+                                                         "(1 or 0 in the registry), so it is treated as off.")
+    return AccountRequirement(bool(value), _clean(server_url), source)
+
+
+def read_account_requirement(*, platform: str | None = None, env: Mapping[str, str] | None = None,
+                             registry: Callable[[], dict] | None = None,
+                             plist_path: Path | None = None, file_path: Path | None = None,
+                             uid: int | None = None) -> AccountRequirement:
+    """Whether the organisation requires people to connect this computer. Off unless an
+    administrator's setting plainly says on; never raises.
+
+    Stricter than the token about who wrote it, because this can stop someone working: the
+    file must be root's (``uid`` is the owner to accept, root unless a test says otherwise),
+    and on Windows only the registry counts, since Shield can't tell who wrote the file."""
+    platform = platform or sys.platform
+    try:
+        if platform == "win32":
+            values = (registry or _read_registry)()
+            if "RequireAccount" in values:
+                return _requirement(values["RequireAccount"], values.get("ServerUrl"),
+                                    f"registry HKLM\\{REGISTRY_KEY}")
+        sources: list[tuple[Path, Callable[[bytes], Any], str, str, str]] = [
+            (file_path or managed_file_path(platform, os.environ if env is None else env),
+             json.loads, "require_account", "server_url", "file")]
+        if platform == "darwin":
+            sources.insert(0, (plist_path or managed_plist_path(), plistlib.loads,
+                               "RequireAccount", "ServerUrl", "managed preference"))
+        for path, loads, key, url_key, kind in sources:
+            if not path.exists():
+                continue
+            try:
+                data = loads(path.read_bytes())
+            except Exception as exc:  # noqa: BLE001 - plistlib lets several parser errors out
+                return AccountRequirement(source=f"{kind} {path}", problem=f"cannot read {path}: {exc}")
+            if not isinstance(data, dict) or key not in data:
+                continue
+            why = (f"{key} in {path} is ignored on Windows; set RequireAccount in HKLM\\{REGISTRY_KEY}"
+                   if platform == "win32" else _is_trusted(path, uid=uid or 0))
+            if why:
+                return AccountRequirement(source=f"{kind} {path}", problem=why)
+            return _requirement(data[key], data.get(url_key), f"{kind} {path}")
+    except Exception as exc:  # noqa: BLE001 - an unreadable setting is off, never an error
+        return AccountRequirement(problem=f"cannot read the managed settings: {exc}")
+    return AccountRequirement()
 
 
 def check_server_url(url: str) -> str:

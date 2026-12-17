@@ -21,6 +21,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from byoai.integrations import shield_netwatch as netwatch
 from byoai.integrations import shield_policy_outcome as po
 from byoai.integrations.shield_events import adapt_row
 from byoai.shield_signatures import AppCatalog, AppEntry, load_app_catalog, model_host_entry
@@ -133,7 +134,7 @@ def _group(groups: dict[str, dict[str, Any]], cat: AppCatalog, tag: str | None,
         "category": None, "nature": None, "tier": None, "verified": False,
         "evidence_levels": set(), "collectors": set(), "events": 0, "messages": 0,
         "first_seen": None, "last_seen": None, "installed": False,
-        "_tags": set(), "_gaps": set(), "_enforced": 0, "_unreadable": 0, "_slug": None,
+        "programs": set(), "_tags": set(), "_gaps": set(), "_enforced": 0, "_unreadable": 0, "_slug": None,
     })
     if entry:
         g.update(name=_slug(entry), catalog_id=entry.id, vendor=entry.vendor,
@@ -159,6 +160,9 @@ def build_apps(rows: Iterable[Mapping[str, Any]], cat: AppCatalog | None = None,
     seen_visits: set[tuple[str, str]] = set()
     unmatched: dict[str, str] = {}  # app tag -> reason, cleared when a send reads again
     for row in rows:
+        if isinstance(row, Mapping) and row.get("kind") == netwatch.KIND:
+            _add_connection(groups, cat, row, since, until)
+            continue
         try:
             envs = adapt_row(row, seen_visits)
         except Exception:  # noqa: BLE001 - one bad row must not hide the rest
@@ -214,6 +218,7 @@ def build_apps(rows: Iterable[Mapping[str, Any]], cat: AppCatalog | None = None,
         g["evidence_levels"] = levels
         g["evidence"] = levels[0] if levels else "unattested"
         g["collectors"] = sorted(g["collectors"])
+        g["programs"] = sorted(g["programs"])
         _finish(g, approvals, COVERED_APPS, unmatched)
         apps.append(g)
     apps.sort(key=lambda a: (a["catalog_id"] is None, -a["events"], a["key"]))
@@ -223,6 +228,28 @@ def build_apps(rows: Iterable[Mapping[str, Any]], cat: AppCatalog | None = None,
         "installed_only": [_finish_installed(g, approvals) for g in installed_only],
         "catalog_error": cat.error,
     }
+
+
+def _add_connection(groups: dict[str, dict[str, Any]], cat: AppCatalog, row: Mapping[str, Any],
+                    since: str, until: str) -> None:
+    """A connection ``shield_netwatch`` saw. Not an envelope row: that contract has no collector
+    for it. It shows the app was connected, never a message, so the evidence is ``inferred``."""
+    seen = netwatch.clean_row(dict(row))
+    clock = _clock(row)
+    if seen is None or ((since or until) and not (
+            clock and (not since or clock[:10] >= since) and (not until or clock[:10] <= until))):
+        return
+    g = _group(groups, cat, None, seen["host"])
+    possible = seen["match"] == "shared_address"
+    name = netwatch.PROGRAM_LABEL.get(seen["program"], seen["program"])
+    g["programs"].add(f"{name} (possible)" if possible else name)
+    g["evidence_levels"].add("inferred")
+    g["collectors"].add("network_watch")
+    g["_gaps"].add("address shared with other sites" if possible else "connection seen, content not read")
+    g["events"] += 1
+    if clock:
+        g["first_seen"] = min(filter(None, (g["first_seen"], clock)))
+        g["last_seen"] = max(filter(None, (g["last_seen"], clock)))
 
 
 def _fold_discovered(groups: dict[str, dict[str, Any]], cat: AppCatalog,

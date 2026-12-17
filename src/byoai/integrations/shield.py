@@ -43,11 +43,11 @@ import threading
 import time
 import uuid
 from collections import deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from byoai.integrations import shield_blocked_apps as _blocked
 from byoai.integrations import shield_firm_rules as _firm
@@ -76,6 +76,9 @@ from byoai.integrations.shield_work_scope import (
 from byoai.recorder.keys import load_or_create_device_key
 from byoai.recorder.merkle import MerkleTree, checkpoint_leaf_hash
 from byoai.shield_signatures import APP_PROVIDER, model_view
+
+if TYPE_CHECKING:
+    from byoai.integrations.shield_netwatch import NetWatch
 
 
 def _port_from_env(default: int = 17831) -> int:
@@ -379,9 +382,10 @@ def clean_actions(raw: object) -> dict:
 def register_for(policy: dict | None, app: str | None, host: str | None = None):
     """(register name, entry) when this app is on the firm's register (signed ``register_apps``), else None. The
     app id, its label and the host are tried, so "Claude", "claude" and "claude.ai" all match."""
-    if not (policy or {}).get(_register.KEY):
+    listed = (policy or {}).get(_register.KEY)
+    if not listed:
         return None
-    return _register.match(policy[_register.KEY], app, APP_LABEL.get(app or ""), host)
+    return _register.match(listed, app, APP_LABEL.get(app or ""), host)
 
 
 def apply_register(action: str, rules: list[str], policy: dict | None, app: str | None,
@@ -406,7 +410,8 @@ def records_identity(row: dict) -> tuple[str | None, str | None]:
     """The (app, host) a ledger row is resolved under, the one answer for every reader of ``scope_records`` (preview,
     seal, retention cutoff). A tool row has no app; any other row defaults to ``claude`` as the feed does; a
     discovered-site row is its domain. The host is the row's ``target`` when it has one."""
-    kind = row.get("kind") if isinstance(row.get("kind"), str) else ""
+    kind = row.get("kind")
+    kind = kind if isinstance(kind, str) else ""
     if kind == BROWSER_DISCOVERED_KIND:
         dom = row.get("domain")
         return None, dom if isinstance(dom, str) else None
@@ -759,7 +764,7 @@ def redact_with_rules(text: str, policy: dict | None = None,
         if changed:
             hit.append(rule)
     block = (policy or {}).get("firm_rules")
-    if block and policy.get("mode") != "observe":
+    if policy and block and policy.get("mode") != "observe":
         text, ids = _firm.redact(text, block, state, lambda r: r["action"] == "redact")
         hit.extend(f"firm:{i}" for i in ids)
     return text, hit
@@ -817,23 +822,41 @@ def redact(text: str) -> str:
 
 
 def _fingerprint_key(path: Path = FINGERPRINT_KEY) -> bytes:
-    """Per-device secret for message fingerprints, created on first use
-    (mode 0600). Keyed so a fingerprint of a short message can't be reversed
-    by hashing guesses."""
+    """Per-device secret for message fingerprints. Keyed so a fingerprint of a
+    short message can't be reversed by hashing guesses."""
+    return _local_secret(path)
+
+
+def _local_secret(path: Path) -> bytes:
+    """32 random bytes only this user can read (mode 0600), created on first use. The file appears
+    whole or not at all, and one left short by a crash is made again."""
     import os
     import secrets
     try:
-        return path.read_bytes()
+        key = path.read_bytes()
     except FileNotFoundError:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        except FileExistsError:  # lost a creation race to the other process
-            return path.read_bytes()
-        key = secrets.token_bytes(32)
-        with os.fdopen(fd, "wb") as fh:
-            fh.write(key)
+        key = None
+    if key is not None and len(key) == 32:
         return key
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(secrets.token_bytes(32))
+        if key is None:
+            try:
+                os.link(tmp, path)  # never over a key another process made meanwhile
+            except FileExistsError:
+                pass
+            except OSError:  # a disk without links
+                if not path.exists():
+                    os.replace(tmp, path)
+        else:
+            os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path.read_bytes()
 
 
 def fingerprint(text: str, key_path: Path = FINGERPRINT_KEY) -> str:
@@ -2553,6 +2576,25 @@ class Feed:
         while len(self.sightings) > self._SIGHTINGS_MAX:
             self.sightings.pop(next(iter(self.sightings)))
 
+    def _note_connection(self, r: dict, date: str, ts: str) -> None:
+        """A program ``shield_netwatch`` saw connected to an AI service: one sighting per program, host
+        and day, for Shield Sync. A match on an address other sites share is only a possibility, so it
+        stays on this computer."""
+        from byoai.integrations.shield_netwatch import PROGRAM_LABEL, clean_row
+        row = clean_row(r)
+        if row is None or row["match"] == "shared_address":
+            return
+        # A known AI program is named; any other is reported by the service it reached, because a
+        # program's own file name is not something the sync promise covers.
+        app = row["program"] if row["program"] in PROGRAM_LABEL else None
+        key = f"net {app} {row['host']} {date}"
+        if key in self.sightings:
+            return
+        self.sightings[key] = {"_sighting": True, "id": self._current_id, "host": row["host"],
+                               "app": app, "date": date, "ts": ts}
+        while len(self.sightings) > self._SIGHTINGS_MAX:
+            self.sightings.pop(next(iter(self.sightings)))
+
     def _note_discovered(self, r: dict, date: str, ts: str) -> None:
         """A site the extension's broad mode spotted (``browser.ai.discovered``): host-level facts only. Every row is
         sealed (replaying the ledger seals nothing twice); one sighting per host per day goes to Shield Sync as
@@ -2587,6 +2629,9 @@ class Feed:
         if kind == "desktop.meta":
             self._note_sighting(r, date, ts)
             return
+        if kind == "desktop.net.seen":
+            self._note_connection(r, date, ts)
+            return
         if kind == BROWSER_DISCOVERED_KIND:
             self._note_discovered(r, date, ts)
             return
@@ -2605,17 +2650,19 @@ class Feed:
             if shown is None and keep_text and legacy:
                 shown = redact(legacy)[:200]
             blocked = kind == "desktop.verdict.denied"
-            verb = shown or (f"Message to {label} stopped on this Mac"
+            to = "Claude Code" if r.get("via") else label
+            verb = shown or (f"Message to {to} stopped on this Mac"
                              if blocked else
-                             f"Message to {label} · {_chars(chars)}"
+                             f"Message to {to} · {_chars(chars)}"
                              if chars is not None else
-                             f"Message to {label} · sent before privacy settings")
+                             f"Message to {to} · sent before privacy settings")
             self._add(source="desktop", surface=f"{label} · desktop", ts=ts,
                       verb=verb, date=date, flags_box=flags_box,
                       status="blocked" if blocked else "answered",
                       verdict=r.get("verdict"), text_hmac=r.get("text_hmac"),
                       chars=chars, redactions=r.get("redactions"),
                       model=model_view(r.get("provider"), r.get("model"), app=app))
+            self.items[0]["_via"] = r.get("via")  # a reply the proxy saw never belongs to it
         elif kind == "desktop.chat.response":
             if r.get("mcp") is True:
                 self._add_mcp_requests(r)
@@ -2708,6 +2755,13 @@ class Feed:
             self.items[0]["call_id"] = r.get("call_id")
             self.items[0]["tool_stages"] = _tool_stages()
             self.items[0]["_seal_payload"].update(_tool_join_keys(r))
+            if r.get("via"):
+                # Claude Code asked for this tool. No result row may ever come (the person can
+                # refuse it), so it is complete, and sealed, as a request.
+                it = self.items[0]
+                it["_via"], it["status"], it["_pending"] = r["via"], "answered", False
+                it["_seal_payload"].update(status="answered", call_id=r.get("call_id"), tool=tool)
+                it["seal"] = self.seals.stamp(it["_seal_payload"])
         elif kind in ("tool.result", "tool.error"):
             # Seal on completion, so the seal binds the outcome too (and a
             # finished row always carries a seal).
@@ -2761,7 +2815,18 @@ class Feed:
                 and isinstance(cid, str) and _CALL_ID.fullmatch(cid)
                 and r.get("reported_by") == "app"):
             return
-        if any(it.get("call_id") == cid for it in self.items):
+        match = next((it for it in self.items if it.get("call_id") == cid), None)
+        if match is not None and match.get("_via") and not match.get("_reported"):
+            # Claude Code's own request, now reported by it as run: one row, not two.
+            match["_reported"] = True
+            match["status"] = "failed" if r.get("ok") is False else "answered"
+            match["tool_stages"] = _tool_stages(reported=True)
+            match["tier"] = _tier(match)
+            match["_seal_payload"] = {**match["_seal_payload"], "status": match["status"],
+                                      "reported_by": "app"}
+            match["seal"] = self.seals.stamp(match["_seal_payload"])
+            return
+        if match is not None:
             return  # a replayed report, or an id that is not its own
         ident = r.get("identity") or {}
         who = ident.get("client_name") if isinstance(ident, dict) else None
@@ -2904,7 +2969,7 @@ class Feed:
             return
         send_id = r.get("send_id")
         for it in self.items:                     # newest first
-            if it["source"] != source or not it["surface"].startswith(label):
+            if it["source"] != source or not it["surface"].startswith(label) or it.get("_via"):
                 continue
             if send_id and it.get("_send_id") != send_id:
                 continue
@@ -2939,7 +3004,7 @@ class Feed:
             (reply_tier(ru), ru, "") for ru, p in REPLY_RULES
             if isinstance(r.get("preview"), str) and p.search(r["preview"])]
         for it in self.items:
-            if it["source"] != "desktop" or it["reply"] is not None:
+            if it["source"] != "desktop" or it["reply"] is not None or it.get("_via"):
                 continue
             if not it["surface"].startswith(APP_LABEL.get(app, app)):
                 continue
@@ -3276,6 +3341,13 @@ def request_problem(method: str, path: str, headers) -> str | None:
     # local process the keys. The Origin must name the same host:port this
     # request was addressed to — Shield's own page in production, the Vite
     # dev server proxying in dev.
+    if path == "/api/agent-hook":
+        # Claude Code's hook command, a local program. A browser always sends an Origin on
+        # a POST (and Sec-Fetch-*), and can't send the header without a preflight that is
+        # never approved, so no page or extension script gets through.
+        if origin or headers.get("Sec-Fetch-Site") or headers.get("X-Shield-Hook") != "1":
+            return "Only the Shield hook command can use this."
+        return None
     if path.startswith("/api/coriqo/") and not origin:
         # Enrolling sends a one-time token to a server and changes who this
         # computer reports to, so it fails closed: Shield's own page always
@@ -3329,13 +3401,56 @@ def coriqo_managed_reason(cfg: ShieldConfig) -> str | None:
     if workspace_pin():
         return "settings your IT team made on this computer"
     try:
-        if shield_enrol.managed_plist_path().exists() or \
-                shield_enrol.managed_file_path(sys.platform, os.environ).exists() or \
+        # On Windows any user can create the ProgramData file, so it says nothing about IT there.
+        if (sys.platform == "darwin" and shield_enrol.managed_plist_path().exists()) or \
+                (sys.platform != "win32" and shield_enrol.managed_file_path(sys.platform, os.environ).exists()) or \
                 shield_enrol._read_registry():  # Windows: HKLM\SOFTWARE\Policies\Coriqo\Shield
             return "your organisation's device management"
     except OSError:
         return "your organisation's device management"
     return None
+
+
+def _origin_of(url: str) -> tuple[str, str, int | None]:
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url.strip())
+        return u.scheme.lower(), (u.hostname or "").lower(), u.port or {"https": 443, "http": 80}.get(u.scheme.lower())
+    except ValueError:
+        return "", "", None
+
+
+def enrol_move_problem(cfg: ShieldConfig, base_url: str) -> str | None:
+    """Why Shield's page may not enrol this computer at ``base_url``, or None. A connected computer
+    can be enrolled again only where it already reports (a new token after Coriqo stopped accepting
+    it); another server needs a Disconnect first, which is refused when an organisation manages it."""
+    from byoai.integrations.shield_enrol import read_account_requirement
+    from byoai.recorder.enroll import EnrollmentError, load_enrollment_state
+    need = read_account_requirement()
+    if need.required and need.server_url and _origin_of(base_url) != _origin_of(need.server_url):
+        return f"Your organisation requires this computer to connect to {need.server_url}."
+    try:
+        e = load_enrollment_state(cfg.key_dir)
+    except EnrollmentError:
+        e = None
+    if e is not None and _origin_of(base_url) != _origin_of(e.coriqo_base_url):
+        return ("This computer is already connected to Coriqo at another address. Disconnect it first "
+                "(Coriqo connection, in the Shield menu).")
+    if e is not None and not e.tenant_slug and coriqo_managed_reason(cfg):
+        return "This computer's Coriqo connection is managed by your organisation. Ask your IT team to renew it."
+    if e is None and (cfg.key_dir / "enrollment.json").exists() and coriqo_managed_reason(cfg):
+        return "This computer's Coriqo connection is managed by your organisation and can't be read. Ask your IT team."
+    return None
+
+
+def enrol_token_waiting() -> bool:
+    """IT's enrolment token is on this computer, so `byoai-shield enrol` (at login, after a
+    random delay) may connect it with nobody signing in."""
+    from byoai.integrations import shield_enrol
+    try:
+        return shield_enrol.read_managed() is not None
+    except (shield_enrol.EnrolInputError, OSError):
+        return False
 
 
 def disconnect_coriqo(cfg: ShieldConfig, publisher: Any) -> str:
@@ -3356,12 +3471,23 @@ def disconnect_coriqo(cfg: ShieldConfig, publisher: Any) -> str:
 
 
 def _desktop_base(cfg: ShieldConfig | None = None) -> str:
-    """Coriqo's address for the desktop sign-in: IT's BYOAI_CORIQO_URL, else the person's
-    saved address, else the default; held to the Mac's list of allowed hosts when its
-    owner set one (as the enrol page is)."""
+    """Coriqo's address for the desktop sign-in: the ServerUrl of an organisation that
+    requires an account, else BYOAI_CORIQO_URL, else the person's saved address, else the
+    default; held to the Mac's list of allowed hosts when its owner set one (as the enrol
+    page is)."""
     from byoai.integrations import shield_link_hosts as LH
-    from byoai.integrations.shield_connect import ConnectError, coriqo_base
+    from byoai.integrations.shield_connect import (
+        ConnectError,
+        check_address,
+        coriqo_base,
+    )
+    from byoai.integrations.shield_enrol import read_account_requirement
     base = coriqo_base(data_dir=cfg.key_dir.parent if cfg else None)
+    # An organisation that requires an account may run its own Coriqo, and the person
+    # can't change the address then: use the one set next to the requirement.
+    need = read_account_requirement()
+    if need.required and need.server_url:  # over BYOAI_CORIQO_URL too: a person can set that one
+        base = check_address(need.server_url)
     # IT's list (set or locked) binds this path as it binds the extension's.
     if LH.managed() and link_host_problem(base):
         raise ConnectError("This computer's administrator has not allowed Shield to connect to "
@@ -3692,9 +3818,28 @@ def shared_key_dir_problem(key_dir: Path) -> str | None:
     return None
 
 
+class _Server(ThreadingHTTPServer):
+    """On Windows SO_REUSEADDR lets another program bind the same port beside Shield; hold it alone."""
+    allow_reuse_address = _sys.platform != "win32"
+
+    def server_bind(self) -> None:
+        import socket
+        if _sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)  # pyright: ignore[reportAttributeAccessIssue]
+        super().server_bind()
+
+
 def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
-          feed: Feed | None = None) -> None:
-    """Run the capture shield (API + static UI) until interrupted."""
+          feed: Feed | None = None, netwatch: NetWatch | None = None, hook_sessions: Any = None,
+          account_gate: Callable[[], str | None] | None = None) -> None:
+    """Run the capture shield (API + static UI) until interrupted.
+
+    ``netwatch`` is the running connection watcher whose state ``/api/network`` reports.
+    ``hook_sessions`` is shared with the transcript reader. ``account_gate`` returns None, or
+    the message a Claude Code prompt is stopped with (see ``shield_claude_hook``)."""
+    from byoai.integrations import shield_claude_hook as claude_hook
+    hook_sessions = hook_sessions or claude_hook.HookSessions()
+    hook_calls = claude_hook.Calls(_local_secret(cfg.key_dir.parent / claude_hook.KEY_FILE), port)
     problem = shared_key_dir_problem(cfg.key_dir)
     if problem:
         raise SystemExit(f"byoai-shield: {problem}")
@@ -3752,6 +3897,15 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             return False
 
     class Handler(BaseHTTPRequestHandler):
+        def end_headers(self) -> None:
+            # No page may frame Shield's (a click in a framed page carries Shield's own Origin).
+            sent = b"".join(getattr(self, "_headers_buffer", [])).lower()
+            for name, value in (("X-Frame-Options", "DENY"), ("X-Content-Type-Options", "nosniff"),
+                                ("Content-Security-Policy", "frame-ancestors 'none'")):
+                if f"\r\n{name.lower()}:".encode() not in sent:
+                    self.send_header(name, value)
+            super().end_headers()
+
         def _send(self, code, body, ctype="application/json",
                   cache="no-store"):
             self.send_response(code)
@@ -3786,10 +3940,17 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             import os
 
             from byoai.integrations import shield_connect as sc
-            return {**publisher.status(),
+            from byoai.integrations.shield_enrol import read_account_requirement
+            status = publisher.status()
+            required = read_account_requirement().required
+            return {**status,
                     # The person chose to carry on without Coriqo: the menu bar app then
-                    # offers a quiet Sign in instead of pressing them to connect.
-                    "skipped": sc.skipped_at(cfg.key_dir.parent) is not None,
+                    # offers a quiet Sign in instead of pressing them to connect. Never
+                    # when the organisation requires an account.
+                    "skipped": not required and sc.skipped_at(cfg.key_dir.parent) is not None,
+                    "account_required": required,
+                    # The apps give IT's own enrolment time to finish before opening the page.
+                    "enrol_token_waiting": required and not status["connected"] and enrol_token_waiting(),
                     "marketing_url": os.environ.get("BYOAI_CORIQO_MARKETING_URL")
                     or "https://coriqo.com"}
 
@@ -3944,6 +4105,10 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 qs = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
                 self._send(200, json.dumps(apps_view(feed.cfg.ledger, qs)).encode())
                 return
+            if path == "/api/network":  # what is connected to AI services now, see shield_netwatch
+                self._send(200, json.dumps(netwatch.status() if netwatch else {
+                    "state": "off", "checked_at": None, "every_s": None, "current": []}).encode())
+                return
             if path == "/api/coriqo":
                 self._send(200, json.dumps(self._coriqo()).encode())
                 return
@@ -3974,6 +4139,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 return
             if self.path.split("?")[0] == "/api/browser":
                 self._browser_ingest()
+                return
+            if self.path.split("?")[0] == claude_hook.PATH:
+                self._agent_hook()
                 return
             if self.path.split("?")[0] == "/api/browser/hmac":
                 self._browser_hmac()
@@ -4020,12 +4188,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if self.path.split("?")[0] != "/api/policy":
                 self._send(404, b'{"error":"not found"}')
                 return
-            n = int(self.headers.get("Content-Length", 0))
             policy = load_policy(cfg)
-            try:
-                payload = json.loads(self.rfile.read(n) or b"{}")
-            except Exception:
-                self._send(400, b'{"error":"invalid json"}')
+            payload = self._read_json(1024 * 1024)
+            if payload is None:
                 return
             if not isinstance(payload, dict):
                 self._send(400, b'{"error":"expected a JSON object"}')
@@ -4050,17 +4215,38 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 {**policy, "covered_apps": list(COVERED_APPS),
                  "input_only_apps": list(INPUT_ONLY_APPS)}).encode())
 
+        def _agent_hook(self) -> None:
+            """One Claude Code hook call (``byoai-shield hook claude-code``)."""
+            message = self._read_json(claude_hook.MAX_SEALED)
+            if message is None:
+                return
+            opened = hook_calls.open(message)
+            if opened is None or not isinstance(opened[0], dict):
+                self._send(403, b'{"error":"Only this user\'s Shield hook command can use this."}')
+                return
+            payload, nonce, age = opened
+            started = time.monotonic() - age  # from when the hook asked: it may have given up by now
+            port = payload.get("proxy_port")
+            alive = read_proxy_alive(cfg.ledger) if isinstance(port, int) else None
+            try:
+                answer = claude_hook.handle_event(
+                    payload, load_policy(cfg), sessions=hook_sessions, account_gate=account_gate,
+                    write=lambda r: append_row(cfg.ledger, r), started=started,
+                    proxied=alive is not None and alive.get("port") == port)
+            except Exception:  # noqa: BLE001 - the command lets Claude Code go on; no traceback with a prompt in it
+                self._send(500, b'{"error":"could not check this"}')
+                return
+            self._send(200, hook_calls.answer(nonce, answer))
+            feed.poll()  # seal now, after the answer: Claude Code is waiting for it
+
         def _browser_ingest(self) -> None:
             """Rows from the browser extension: same ledger, same seal chain,
             same privacy-first stance as the desktop proxy. The extension was
             told the endpoint at install; an unconfigured one is not an error
             here — it is recorded, subject to the same policy as everything
             else."""
-            n = int(self.headers.get("Content-Length", 0))
-            try:
-                payload = json.loads(self.rfile.read(n) or b"{}")
-            except Exception:
-                self._send(400, b'{"error":"invalid json"}')
+            payload = self._read_json(8 * 1024 * 1024)
+            if payload is None:
                 return
             rows = payload.get("rows") if isinstance(payload, dict) else None
             if not isinstance(rows, list) or not rows:
@@ -4135,7 +4321,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             non-negative integer no larger than ``cap``; exactly that many bytes are read,
             under a socket timeout, so a short or slow body can't hold the thread."""
             raw_len = (self.headers.get("Content-Length") or "").strip()
-            if not raw_len.isdigit() or int(raw_len) > cap:
+            if not (raw_len.isascii() and raw_len.isdigit()) or int(raw_len) > cap:
                 self._browser_reject(400, b'{"error":"bad Content-Length"}')
                 return None
             n = int(raw_len)
@@ -4149,10 +4335,12 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 self._browser_reject(400, b'{"error":"body not received"}')
                 return None
             try:
-                return json.loads(data or b"{}")
-            except Exception:
+                out = json.loads(data or b"{}")
+            except Exception:  # nested past what can be read is a RecursionError
+                out = None
+            if out is None:  # a bare null too: no route takes one
                 self._browser_reject(400, b'{"error":"invalid json"}')
-                return None
+            return out
 
         def _browser_reject(self, code: int, body: bytes) -> None:
             if _over_budget(reject_calls, BROWSER_REJECTS_PER_MINUTE):
@@ -4343,9 +4531,14 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             """Start Shield's own Coriqo sign-in: only from Shield's page (a JSON POST with
             this Shield's Origin, which request_problem requires). Answers {url} to open."""
             from byoai.integrations import shield_connect as sc
+            from byoai.integrations.shield_enrol import read_account_requirement
             if publisher.enrolment() is not None:
                 self._send(409, b'{"error":"This computer is already connected to Coriqo."}')
                 return
+            if read_account_requirement().required and (cfg.key_dir / "enrollment.json").exists():
+                # A damaged enrolment: it would refuse this sign-in, and Disconnect is IT's, so
+                # the person would have no way to do what is required. Set it aside (kept, renamed).
+                disconnect_coriqo(cfg, publisher)
             try:
                 port = int(self.server.server_address[1])  # type: ignore[index]  # an (host, port) pair here
                 url = connector.start(port, _desktop_base(cfg))
@@ -4365,6 +4558,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             import html
 
             from byoai.integrations import shield_connect as sc
+            from byoai.integrations.shield_enrol import read_account_requirement
             js = ("<script>async function post(p,b){const m=document.getElementById('msg');"
                   "try{const r=await fetch(p,{method:'POST',headers:{'Content-Type':'application/json'},"
                   "body:JSON.stringify(b||{})});const j=await r.json().catch(()=>({}));"
@@ -4408,8 +4602,8 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             # The person already chose to carry on without Coriqo: say what is true of Shield
             # here, and leave the way back without pressing for it. Same promise as the
             # extension's popup after its Skip ("Shield works fully without it").
-            skipped = sc.skipped_at(cfg.key_dir.parent) is not None
-            if skipped:
+            required = read_account_requirement().required
+            if not required and sc.skipped_at(cfg.key_dir.parent) is not None:
                 observe = str(load_policy(cfg).get("mode") or "") == "observe"
                 doing = ("It records what you send to AI apps on this Mac, and seals the record here."
                          if observe else
@@ -4425,17 +4619,24 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                         '</button></div><p id="msg"></p>' + js + _CONNECT_JS)
                 show(200, "Not connected to Coriqo", body, "ok")
                 return
-            body = ("<p>Sign in to Coriqo to link this computer to your workspace. Shield then sends its "
+            if required:
+                lead = "<p><b>Your organisation requires this computer to be connected to Coriqo.</b></p>"
+                below = ('<p class="fine">Until you connect, some AI tools on this computer may not accept your '
+                         "prompts. Shield keeps its record on this computer either way.</p>")
+                skip_js = ""
+            else:
+                lead = ""
+                below = ('<div class="quiet"><button id="skip" class="btn secondary">Skip for now</button>'
+                         "<p class=\"fine\">Shield keeps checking and sealing on this Mac either way. You can "
+                         "connect later from the Coriqo Shield menu.</p></div>")
+                skip_js = ("<script>document.getElementById('skip').onclick=async()=>{"
+                           "if(await post('/api/coriqo/skip',{on:true}))location.reload()}</script>")
+            body = (lead + "<p>Sign in to Coriqo to link this computer to your workspace. Shield then sends its "
                     f'sealed record there.</p><div class="addr"><span>Coriqo address</span><code>{host}</code>'
                     f"</div>{change}"
                     + (f"<p>{html.escape(problem)}</p>" if problem else "")
-                    + '<div class="actions"><button id="go" class="btn">Sign in to Coriqo</button></div>'
-                    '<div class="quiet"><button id="skip" class="btn secondary">Skip for now</button>'
-                    "<p class=\"fine\">Shield keeps checking and sealing on this Mac either way. You can "
-                    "connect later from the Coriqo Shield menu.</p></div>"
-                    '<p id="msg"></p>' + js + _CONNECT_JS
-                    + "<script>document.getElementById('skip').onclick=async()=>{"
-                    "if(await post('/api/coriqo/skip',{on:true}))location.reload()}</script>")
+                    + '<div class="actions"><button id="go" class="btn">Sign in to Coriqo</button></div>' + below
+                    + '<p id="msg"></p>' + js + _CONNECT_JS + skip_js)
             show(200, "Connect to Coriqo", body)
 
         def _coriqo_address(self) -> None:
@@ -4469,10 +4670,15 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             """Remember that the person chose to carry on without Coriqo, or forget it
             ({on: true|false}; own page only). Nothing is sent anywhere, no token is kept and
             no enrolment is touched: it only decides whether this page and the menu bar app
-            ask again. IT's own enrolment is unaffected and may still connect this Mac."""
+            ask again. IT's own enrolment is unaffected and may still connect this Mac.
+            Refused while the organisation requires an account."""
             from byoai.integrations import shield_connect as sc
+            from byoai.integrations.shield_enrol import read_account_requirement
             payload = self._read_json(1024)
             if payload is None:
+                return
+            if read_account_requirement().required:
+                self._send(403, b'{"error":"Your organisation requires this computer to be connected to Coriqo."}')
                 return
             on = payload.get("on") if isinstance(payload, dict) else None
             if not isinstance(on, bool):
@@ -4618,11 +4824,8 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             one this Mac was told to trust (see :func:`link_host_problem`)."""
             from byoai.integrations.shield_publish import WorkspacePinError
             from byoai.recorder.enroll import EnrollmentError
-            n = int(self.headers.get("Content-Length", 0))
-            try:
-                payload = json.loads(self.rfile.read(n) or b"{}")
-            except ValueError:
-                self._send(400, b'{"error":"invalid json"}')
+            payload = self._read_json(64 * 1024)
+            if payload is None:
                 return
             if not isinstance(payload, dict):
                 self._send(400, b'{"error":"invalid json"}')
@@ -4641,8 +4844,17 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 if problem:
                     self._send(403, json.dumps({"error": problem}).encode())
                     return
+            pin = workspace_pin()
+            if not link:
+                refusal = enrol_move_problem(cfg, str(payload.get("base_url") or ""))
+                if refusal:
+                    self._send(403, json.dumps({"error": refusal}).encode())
+                    return
+                current = (self._enrolled_summary() or {}).get("workspace")
+                # A new token may renew this connection, not move it to another workspace.
+                if current and (not pin or current.lower() in [p.lower() for p in pin]):
+                    pin = [current]
             try:
-                pin = workspace_pin()
                 status = publisher.enrol(str(payload.get("base_url") or ""),
                                          str(payload.get("token") or ""), keep_existing=link,
                                          allowed_tenants=pin or None)
@@ -4693,7 +4905,8 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
 
     harden_files(cfg.ledger, cfg.seal_path, cfg.policy_path)
     try:
-        server = ThreadingHTTPServer((host, port), Handler)
+        server = _Server((host, port), Handler)
+        hook_calls.start()
     except OSError as exc:
         # Never slide to another port: the extension and bookmarks look for
         # Shield at one address, and a silent move would hide it from them.
@@ -4834,7 +5047,7 @@ def main() -> None:  # console-script entrypoint: byoai-shield
     if "/" not in args.ledger and "\\" not in args.ledger and "." not in args.ledger \
             and not Path(args.ledger).exists():
         ap.error(f"unknown command {args.ledger!r}. Commands: enrol, doctor, link-host, "
-                 "approve-browser, install-native-host, unpair-browser, capture, discover. "
+                 "approve-browser, install-native-host, unpair-browser, capture, discover, hook. "
                  "An older Shield may not have this command yet.")
     from byoai.integrations.shield_launcher import log_output_without_console
     log_output_without_console(DATA_DIR)
@@ -4843,6 +5056,17 @@ def main() -> None:  # console-script entrypoint: byoai-shield
         raise SystemExit(shield_login.run(
             install=args.install_login_item, ledger=args.ledger, port=args.port))
     cfg = default_paths(args.ledger)
+    # One Shield per record: two that start together would both seal what is waiting, and the record
+    # would look changed. A moment's wait lets one that is being replaced finish.
+    from byoai.integrations.shield_capture import hold_lock
+    lock_path = cfg.seal_path.with_name(cfg.seal_path.stem + ".lock")
+    for _ in range(20):
+        lock = hold_lock(lock_path)
+        if lock is not None:
+            break
+        time.sleep(0.25)
+    else:
+        raise SystemExit("byoai-shield: Shield is already running for this record.")
     feed = Feed(cfg)
 
     def _watcher():
@@ -4865,7 +5089,16 @@ def main() -> None:  # console-script entrypoint: byoai-shield
     except (OSError, SystemExit) as exc:
         print(f"note: browser extension helper not registered ({exc}); "
               "run `byoai-shield install-native-host`", file=_sys.stderr)
-    serve(cfg, host=args.host, port=args.port, feed=feed)
+    from byoai.integrations.shield_netwatch import NetWatch
+    netwatch = NetWatch(cfg.ledger, lambda: load_policy(cfg).get("discovery_mode") != "off")
+    netwatch.start()
+    # Claude Code sessions whose hooks don't reach Shield are read from its own session files.
+    from byoai.integrations import shield_claude_hook, shield_claude_transcripts
+    from byoai.integrations.shield_account_gate import account_gate
+    hook_sessions = shield_claude_hook.HookSessions()
+    shield_claude_transcripts.start(cfg.ledger, lambda: load_policy(cfg), hook_sessions)
+    serve(cfg, host=args.host, port=args.port, feed=feed, netwatch=netwatch,
+          hook_sessions=hook_sessions, account_gate=lambda: account_gate(cfg, args.port))
 
 
 if __name__ == "__main__":

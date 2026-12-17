@@ -89,7 +89,9 @@
         "mcp_interposer",
         "recorder",
         "governed_tool",
-        "scanner"
+        "scanner",
+        "agent_hook",
+        "agent_transcript"
       ]
     },
     "policy_action": {
@@ -691,7 +693,9 @@
           },
           "collector": {
             "enum": [
-              "desktop_proxy"
+              "desktop_proxy",
+              "agent_hook",
+              "agent_transcript"
             ]
           },
           "evidence_level": {
@@ -786,7 +790,9 @@
           },
           "collector": {
             "enum": [
-              "desktop_proxy"
+              "desktop_proxy",
+              "agent_hook",
+              "agent_transcript"
             ]
           },
           "evidence_level": {
@@ -818,7 +824,9 @@
           },
           "collector": {
             "enum": [
-              "desktop_proxy"
+              "desktop_proxy",
+              "agent_hook",
+              "agent_transcript"
             ]
           },
           "evidence_level": {
@@ -881,7 +889,9 @@
           },
           "collector": {
             "enum": [
-              "mcp_interposer"
+              "mcp_interposer",
+              "agent_hook",
+              "agent_transcript"
             ]
           },
           "evidence_level": {

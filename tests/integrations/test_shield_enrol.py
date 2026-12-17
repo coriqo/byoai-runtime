@@ -99,10 +99,11 @@ def test_windows_registry_source(tmp_path):
     assert "registry" in out and TOKEN not in out + err
 
 
-def test_windows_without_registry_values_falls_through_to_file(tmp_path):
+def test_windows_reads_only_the_registry(tmp_path):
+    """Any user can create the ProgramData file, so it must not enrol someone else."""
     p = _managed_file(tmp_path, {"token": TOKEN, "server_url": URL})
-    rc, _o, err = _run([], tmp_path, platform="win32", registry=lambda: {}, file_path=p)
-    assert rc == 0, err
+    rc, out, err = _run([], tmp_path, platform="win32", registry=lambda: {}, file_path=p)
+    assert rc != 0 and "ignored on Windows" in err and TOKEN not in out + err
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission check")

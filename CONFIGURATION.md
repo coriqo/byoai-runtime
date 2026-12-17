@@ -205,6 +205,28 @@ Rows with a `sha256` appear in the feed and are sealed with a `file` object (`mi
 
 What is scanned: every string in the request body except id-like keys (`id`, `*_id`, `uuid`, `model`, `signature`, media types) and base64 payloads (the top-level `model` name is not scanned as text; the extension records it as the `model` fact when the request states it), so system prompts, tool results, tool inputs and document text count as much as the typed message. Secret rules always scan the whole body; personal-detail and flag rules scan the first and last 1,000,000 characters of a body over 2,000,000 and add `flag:oversize`. A private key block is replaced whole when its END line follows within 8 KB; otherwise the send is still stopped on the header. In the extension, policy and warn answers travel over a private channel set up before the page's own scripts run, so the page can't lower the policy or answer the warn card itself; with no live channel a held send is redacted, never sent as typed.
 
+### Claude Code capture (`byoai-shield`)
+
+| Variable | Default | What it does |
+|---|---|---|
+| `BYOAI_SHIELD_PORT` | `17831` | Also the port `byoai-shield hook claude-code` asks. |
+| `BYOAI_SHIELD_CLAUDE_TRANSCRIPTS` | on | `off`, `0`, `false` or `no` stops Shield reading Claude Code's session files for sessions its hooks did not report. |
+
+A hook can stop a prompt but not rewrite it, so the policy's `redact` works differently here:
+
+| Found in the prompt | `redact` (default for personal details) | `block` |
+|---|---|---|
+| Card number, IBAN, SSN, or five or more different email addresses | Stopped; the person is asked to remove it | Stopped |
+| An email address, phone number or wallet address | Sent as typed; the person is told, and the record says it was sent | Stopped |
+
+API keys, tokens and private keys follow `secret`, which is `block` by default.
+
+The installers add Claude Code's hooks as `managed-settings.d/50-coriqo-shield.json` in its
+managed settings folder. `byoai-shield hook claude-code --install-managed` (or
+`--remove-managed`), run as an administrator from the standalone build, does the same by hand.
+Claude Code uses one managed source: with server-managed settings or an MDM policy in place it
+ignores this file, so add the hooks to that policy instead.
+
 ### Shield Rekor anchoring (`byoai-shield`)
 
 | Variable | Default | What it does |
@@ -322,8 +344,8 @@ The key (`cik_disc_<workspace>.<secret>`) and address come from `--key` / `--ser
 managed location (same trust rules as `enrol`: not writable by group or other, owned by root or the user; https
 only): Windows registry `HKLM\SOFTWARE\Policies\Coriqo\Shield` values `DiscoveryKey` and `ServerUrl`; macOS
 `/Library/Managed Preferences/com.coriqo.shield.plist` (same keys); or JSON `{"key": ..., "server_url": ...}` at
-`/etc/coriqo/shield/discover.json`, `/Library/Application Support/Coriqo/Shield/discover.json` or
-`%ProgramData%\Coriqo\Shield\discover.json`. `--no-managed` skips these; `--jitter-seconds N` waits a random
+`/etc/coriqo/shield/discover.json` or `/Library/Application Support/Coriqo/Shield/discover.json` (on Windows only
+the registry is read: any user can create files under `%ProgramData%`). `--no-managed` skips these; `--jitter-seconds N` waits a random
 0..N seconds first (max 900). `--key` shows in the process list: prefer the file or managed route. With `--send`
 the report goes to the server, not stdout (add `--out` to also keep a copy). The key is never printed, logged or
 put in an error, and server text is never echoed. Transient answers (502/503/504, 409, a 429 with a Retry-After
@@ -362,7 +384,6 @@ location the admin's tool writes:
 | macOS | managed preference `/Library/Managed Preferences/com.coriqo.shield.plist` | `EnrolToken`, `ServerUrl` |
 | macOS | file `/Library/Application Support/Coriqo/Shield/enrol.json` | `token`, `server_url` |
 | Linux | file `/etc/coriqo/shield/enrol.json` | `token`, `server_url` |
-| Windows | file `%ProgramData%\Coriqo\Shield\enrol.json` | `token`, `server_url` |
 
 A managed file or preference must not be writable by group or other and must be
 owned by root or the running user, otherwise the command refuses and says why
@@ -372,6 +393,14 @@ Other flags: `--force` (enrol again), `--no-managed`, `--jitter-seconds N`
 (wait a random 0..N seconds, at most 900, so a push to many computers does not
 arrive together). A busy server (HTTP 429/502/503/504) is retried up to three
 times with backoff. Step-by-step for Jamf and Intune: `docs/msp-zero-touch.md`.
+
+The same place can hold `RequireAccount` (registry DWORD `1`, managed preference
+`<true/>`, or `"require_account": true` in the macOS or Linux file; default off), with or
+without a token. People are then asked to connect Shield to Coriqo with no Skip, at the
+`ServerUrl` set next to it, and AI tools that check with Shield first can be held until they
+do. For this setting the file must be root's, and the Windows file is ignored (use the
+registry). `GET /api/coriqo` reports it as `account_required`; `byoai-shield doctor` says if
+it is on, or why it is not followed. Details: `docs/msp-zero-touch.md`.
 
 ### Deploying Shield with an MDM (standalone installers, no Python)
 

@@ -28,6 +28,7 @@ the proxy and the shield UI can't disagree about what a rule is.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -248,6 +249,22 @@ def multipart_files(content_type: str, body: bytes):
             continue
         mime = str(hdrs.get("content-type", "") or "").split(";", 1)[0].strip().lower()
         yield (str(fname) or None, mime or "application/octet-stream", payload)
+
+
+def _host_of(flow) -> str:
+    """The host this request is judged by. ``pretty_host`` prefers the client's Host header, so a covered
+    destination is taken first: a program can't name another site there and go unchecked."""
+    real, named = getattr(flow.request, "host", None), flow.request.pretty_host or ""
+    if isinstance(real, str) and (app_for_host(real) or (not_covered_reason(real) and not app_for_host(named))):
+        return real
+    return named
+
+
+def _names_two_apps(flow) -> bool:
+    """The destination is one AI app and the Host header another: no rule can be sure which it is for."""
+    real = getattr(flow.request, "host", None)
+    a, b = app_for_host(real if isinstance(real, str) else None), app_for_host(flow.request.pretty_host or "")
+    return bool(a and b and a != b)
 
 
 def _path(flow) -> str:
@@ -546,22 +563,32 @@ class ShieldProxy:
         if self._policy is None or time.time() - self._policy_at >= 2:
             # The local file with the signed managed policy's locked keys over it (mode, apps, firm_rules,
             # register_apps ...), as the console and the extension read it.
-            self._policy = load_effective_policy(self.policy_path, self.managed_policy_path)
+            try:
+                self._policy = load_effective_policy(self.policy_path, self.managed_policy_path)
+            except Exception:
+                if self._policy is None:
+                    raise
+                # Keep the last one that loaded, and try again in two seconds.
             self._policy_at = time.time()
         return self._policy
 
     def _log(self, kind: str, **fields: object) -> None:
         rec = {"wall_clock": time.strftime("%Y-%m-%d %H:%M:%S"),
                "kind": "desktop." + kind, **fields}
-        append_row(self.ledger, rec)
-        # stderr gets the same row: it holds no message text either.
-        print("[shield] " + json.dumps(rec, default=str)[:300],
-              file=sys.stderr, flush=True)
+        # Never raises: a full disk or a closed stderr must not stop the refusal around it, since
+        # an exception in an addon lets the request through.
+        try:
+            append_row(self.ledger, rec)
+        except (OSError, ValueError) as exc:
+            rec = {"record_not_written": type(exc).__name__, "kind": rec["kind"]}
+        with contextlib.suppress(OSError, ValueError):
+            # stderr gets the same row: it holds no message text either.
+            print("[shield] " + json.dumps(rec, default=str)[:300], file=sys.stderr, flush=True)
 
     def _governed(self, flow) -> str | None:
         """The app tag when this flow is one Shield should look at, else None
         (not an AI host, or the admin turned that app off)."""
-        host = flow.request.pretty_host or ""
+        host = _host_of(flow)
         app = app_for_host(host)
         if app not in COVERED_APPS or not self.policy()["apps"].get(app, False):
             return None
@@ -752,13 +779,13 @@ class ShieldProxy:
 
     def _blocked_app(self, flow) -> str | None:
         """The app tag when an administrator blocked the app this flow talks to (signed ``blocked_apps``), else None."""
-        app = app_for_host(flow.request.pretty_host or "")
+        app = app_for_host(_host_of(flow))
         if app is None or app not in (self.policy().get("blocked_apps") or ()):
             return None
         return app
 
     def _record_blocked(self, flow, app: str, always: bool) -> None:
-        host = flow.request.pretty_host or ""
+        host = _host_of(flow)
         now = time.time()
         if always or now - self._blocked_logged.get(host, 0.0) >= 60:
             self._blocked_logged[host] = now
@@ -775,8 +802,8 @@ class ShieldProxy:
             return False
         interesting = _match(flow, INTERESTING) or _raw_matches(flow, INTERESTING)
         if _is_upgrade(flow):
-            self._record_blocked(flow, app, True)
             _refuse(flow, BLOCKED_APP_MESSAGE)
+            self._record_blocked(flow, app, True)
             return True
         method = str(getattr(flow.request, "method", "POST") or "POST").upper()
         if method in _READ_METHODS and not interesting:
@@ -785,8 +812,8 @@ class ShieldProxy:
                 and _small_plain_body(flow):
             return False
         # A chat send is always recorded; other writes (uploads, telemetry) at most once a minute per host.
-        self._record_blocked(flow, app, interesting)
         _refuse(flow, BLOCKED_APP_MESSAGE)
+        self._record_blocked(flow, app, interesting)
         return True
 
     def websocket_message(self, flow) -> None:
@@ -806,11 +833,49 @@ class ShieldProxy:
             pass
 
     def request(self, flow) -> None:
+        """Inspect one request. Whatever goes wrong on the way (a body nested past what Python can walk, a
+        file that can't be read), the message was not checked, so it isn't sent, unless the policy only records.
+        mitmproxy itself would log the error and send it."""
+        try:
+            self._request(flow)
+        except Exception as exc:  # noqa: BLE001 - see above
+            if flow.response is None:
+                self._unreadable(flow, type(exc).__name__)
+
+    def _unreadable(self, flow, error: str | None = None) -> None:
+        """Depends on nothing that may be what failed: the last policy that loaded decides, and with
+        none the message is refused."""
+        host = _host_of(flow)
+        app = app_for_host(host)
+        if error:
+            with contextlib.suppress(OSError, ValueError):
+                print(f"[shield] a request to {host} could not be checked ({error})", file=sys.stderr, flush=True)
+        if app is None:
+            return  # not an AI app: nothing was to be checked
+        policy = self._policy or {}
+        if app in (policy.get("blocked_apps") or ()):
+            _refuse(flow, BLOCKED_APP_MESSAGE)
+            return
+        if policy.get("mode") == "observe":  # it goes out, and the record says it went unread
+            self._log("chat.request", target=host, app=app, verdict="observe", redactions=[], flags=["flag:unreadable"])
+            flow.metadata["shield_app"] = app
+            return
+        _refuse(flow, "Shield could not read this message, so it was not sent.")
+        self._log("verdict.denied", target=host, app=app, verdict="blocked", flags=["flag:unreadable"])
+
+    def _request(self, flow) -> None:
+        if _names_two_apps(flow):
+            if self.policy()["mode"] != "observe":
+                self._unreadable(flow)
+                return
+            if self.policy().get("blocked_apps"):  # a block holds in every mode, and this could be for that app
+                _refuse(flow, BLOCKED_APP_MESSAGE)
+                return
         if self._blocked_send(flow):
             return
         app = self._governed(flow)
         if app is None:
-            host = flow.request.pretty_host or ""
+            host = _host_of(flow)
             reason = not_covered_reason(host)
             if reason and _clean_host(host) not in self._noted:
                 self._noted.add(_clean_host(host))
@@ -818,7 +883,7 @@ class ShieldProxy:
             elif not reason and app_for_host(host) is None:
                 self._discover(flow, _clean_host(host))
             return
-        host = flow.request.pretty_host or ""
+        host = _host_of(flow)
         if _match(flow, MEANS):
             self._log("meta", target=host, app=app, path=_path(flow)[:120])
             return
@@ -838,10 +903,10 @@ class ShieldProxy:
             body = json.loads(raw)
         except ValueError:
             body = {}
-        text = message_text(body) if isinstance(body, dict) else ""
-        # The decision looks at every turn the body carries (the same fields
-        # redaction rewrites), so a secret in earlier history can't ride along.
         every = all_message_text(body) if isinstance(body, dict) else ""
+        text = message_text(body) if isinstance(body, dict) else ""
+        # The decision looks at every turn the body carries (``every``, the same fields
+        # redaction rewrites), so a secret in earlier history can't ride along.
         found = flags_for(every, replies=False, policy=policy)
         action, rules = evaluate(every, policy, flags=found)
         # An app on the firm's register (signed register_apps) is stopped or warned about whatever the text holds.
@@ -861,9 +926,9 @@ class ShieldProxy:
             reg = register_for(policy, app, host)
             stopped = [label_of(r, policy) for r in rules
                        if (reg and reg[1]["action"] == "block" if r == "register_app" else action_for(r, policy) == "block")]
+            _refuse(flow, "Stopped on this computer: " + ", ".join(stopped))  # first: nothing below may undo it
             self._log("verdict.denied", target=host, app=app, verdict="blocked",
                       **sig, **facts_for_row())
-            _refuse(flow, "Stopped on this computer: " + ", ".join(stopped))
             return
         if is_mcp:
             # MCP traffic keeps the block check it had on main (the whole body is
@@ -924,7 +989,7 @@ class ShieldProxy:
         if app is None or flow.response is None:
             return
         if MCP_PATH.search(_path(flow)):
-            self._mcp(flow.response, app, flow.request.pretty_host or "", "response")
+            self._mcp(flow.response, app, _host_of(flow), "response")
             return
         try:
             raw = flow.response.get_text(strict=False) or ""
@@ -933,12 +998,12 @@ class ShieldProxy:
         text = reply_text(raw)
         policy = self.policy()
         facts = inspect_text(text, policy, rules="reply",
-                             records=records_for(policy, app, flow.request.pretty_host or ""))
+                             records=records_for(policy, app, _host_of(flow)))
         sig = flow.metadata.get("shield_sig")
         if sig:
             facts.update(sig)
-            facts.update(observe_reply(flow.request.pretty_host or "", _path(flow), raw))
-        self._log("chat.response", target=flow.request.pretty_host or "",
+            facts.update(observe_reply(_host_of(flow), _path(flow), raw))
+        self._log("chat.response", target=_host_of(flow),
                   app=app, status=flow.response.status_code, **facts)
 
 

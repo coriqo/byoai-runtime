@@ -8,7 +8,7 @@ MAC = Path(__file__).resolve().parent.parent / "packaging" / "macos"
 
 
 def test_installer_scripts_are_valid_shell():
-    for name in ("install-for-user.sh", "uninstall.sh", "postinstall"):
+    for name in ("install-for-user.sh", "uninstall.sh", "postinstall", "claude-code-hooks.sh"):
         subprocess.run(["sh", "-n", str(MAC / name)], check=True)
 
 

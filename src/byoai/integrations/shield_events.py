@@ -141,6 +141,11 @@ _FIXED = {  # kind -> (ai_event_type, collector)
     "tool.reported": ("ai.tool.executed", "governed_tool"),
 }
 
+#: Rows that reach an existing kind another way than its usual collector: the row's ``via``
+#: says which (``shield_claude_hook``, ``shield_claude_transcripts``).
+_VIA = {"claude_hook": "agent_hook", "claude_transcript": "agent_transcript"}
+_VIA_KINDS = ("desktop.chat.request", "desktop.verdict.denied", "desktop.meta", "tool.call")
+
 
 def _model(row: Mapping[str, Any], source: str) -> dict[str, str]:
     """The envelope ``model`` object. The schema has no top-level ``provider`` or
@@ -258,6 +263,9 @@ def adapt_row(row: Mapping[str, Any],
     if not isinstance(kind, str) or kind not in _FIXED:
         return []
     event_type, collector = _FIXED[kind]
+    via = row.get("via")
+    if kind in _VIA_KINDS and isinstance(via, str):
+        collector = _VIA.get(via, collector)
     evidence = "observed"
     if kind == "tool.call":
         evidence = "observed_requested"

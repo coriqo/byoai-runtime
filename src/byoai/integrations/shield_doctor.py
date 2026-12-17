@@ -53,6 +53,17 @@ def check_managed(**managed_kw) -> tuple[Check, shield_enrol.ManagedEnrolment | 
                  "" if status == OK else "Check the token was copied whole from Coriqo."), m
 
 
+def check_account_required(enrolled: bool, **managed_kw) -> Check | None:
+    """Only when an administrator set it: on, or set in a way Shield will not follow."""
+    r = shield_enrol.read_account_requirement(**managed_kw)
+    if r.problem:
+        return Check("account required", WARN, r.problem, "Until this is fixed, nobody is asked to connect.")
+    if not r.required:
+        return None
+    return Check("account required", OK if enrolled else WARN, f"yes, from {r.source}",
+                 "" if enrolled else "Open Shield's Coriqo page (/coriqo/connect) and sign in.")
+
+
 def check_server(url: str | None, client: httpx.Client) -> list[Check]:
     if not url:
         return [Check("server address", WARN, "No server address known.",
@@ -144,6 +155,9 @@ def run_doctor(*, key_dir: Path, port: int, server: str | None = None,
         if own:
             client.close()
     checks += [enrol_check, check_service(port, connect)]
+    required = check_account_required(state is not None, platform=platform, **managed_kw)
+    if required:
+        checks.append(required)
     agent = check_login_agent(platform, login_agent)
     if agent:
         checks.append(agent)

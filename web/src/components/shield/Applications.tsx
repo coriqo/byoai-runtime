@@ -26,6 +26,7 @@ export const COLLECTOR_LABEL: Record<string, string> = {
   recorder: 'Recorder',
   governed_tool: 'Governed tool',
   scanner: 'Scanner',
+  network_watch: 'Network connections',
 }
 const evidenceLabel = (e: string) => EVIDENCE_LABEL[e] ?? humanize(e)
 
@@ -42,6 +43,9 @@ function Row({ app, installed }: { app: ShieldApp; installed?: boolean }) {
       <td>
         <b>{app.vendor ?? app.name}</b>
         {app.vendor && <><br /><span className="mono">{app.name}</span></>}
+        {app.programs && app.programs.length > 0 && (
+          <><br /><span className="verdict-facts">Connected from {app.programs.join(', ')}</span></>
+        )}
         {installed && <><br /><span className="verdict-facts">{app.status ?? 'Found installed, not seen in traffic'}</span></>}
       </td>
       <td>{app.category ? humanize(app.category) : '—'}</td>
@@ -66,7 +70,8 @@ function Row({ app, installed }: { app: ShieldApp; installed?: boolean }) {
         {[...app.collectors.map(c => COLLECTOR_LABEL[c] ?? humanize(c)),
           ...(installed && !app.collectors.includes('scanner') ? ['Found by scanner'] : [])].join(', ') || '—'}
       </td>
-      <td>{installed ? '—' : plural(app.messages ?? app.events, 'message', 'messages')}</td>
+      <td>{installed ? '—' : app.collectors.every(c => c === 'network_watch')
+        ? 'Connected, not counted' : plural(app.messages ?? app.events, 'message', 'messages')}</td>
       <td>{installed ? day(app.found_at) : day(app.first_seen)}</td>
       <td>{installed ? '—' : day(app.last_seen)}</td>
       <td>

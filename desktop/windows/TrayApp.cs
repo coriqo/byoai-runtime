@@ -26,6 +26,8 @@ public sealed class TrayApp : ApplicationContext
     private readonly Icon _baseIcon;
     private readonly Dictionary<ShieldStateKind, Icon> _icons = new();
     private ConsoleWindow? _window;
+    private readonly DateTime _launched = DateTime.UtcNow;
+    private bool _askedToConnect;
 
     private readonly ToolStripMenuItem _status = new() { Enabled = false };
     private readonly ToolStripMenuItem _detail = new() { Enabled = false, Visible = false };
@@ -46,8 +48,7 @@ public sealed class TrayApp : ApplicationContext
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Open Shield", null, (_, _) => ShowWindow("shield"));
         menu.Items.Add("Shield settings", null, (_, _) => ShowWindow("shield?tab=settings"));
-        menu.Items.Add("Connect to Coriqo", null,
-            (_, _) => ConsoleWindow.OpenExternal(new Uri(ShieldClient.Base, "coriqo/connect").ToString()));
+        menu.Items.Add("Connect to Coriqo", null, (_, _) => OpenConnectPage());
         menu.Items.Add(new ToolStripSeparator());
         _captureOn.Click += (_, _) => RunShield("capture");
         _captureOff.Click += (_, _) => RunShield("capture --stop");
@@ -64,8 +65,24 @@ public sealed class TrayApp : ApplicationContext
         _tray.Visible = true;
 
         _client.Changed += Render;
+        _client.Changed += AskToConnectOnce;
         Render();
         _ = _client.RefreshAsync();
+    }
+
+    private static void OpenConnectPage() =>
+        ConsoleWindow.OpenExternal(new Uri(ShieldClient.Base, "coriqo/connect").ToString());
+
+    /// Opens the page at most once per launch when the organisation requires an account. With an
+    /// enrolment token from IT on this PC, the enrolment at logon (which waits up to 2 minutes)
+    /// gets to finish first, so most people never see the page.
+    private void AskToConnectOnce()
+    {
+        var c = _client.Coriqo;
+        if (_askedToConnect || c?.MustConnect != true) return;
+        if (c.EnrolTokenWaiting == true && DateTime.UtcNow - _launched < TimeSpan.FromMinutes(3)) return;
+        _askedToConnect = true;
+        OpenConnectPage();
     }
 
     private void Render()
@@ -75,6 +92,7 @@ public sealed class TrayApp : ApplicationContext
         {
             ShieldStateKind.Protecting => ("Shield is protecting this PC", Color.FromArgb(0x22, 0xA0, 0x5A)),
             ShieldStateKind.Attention => ("Shield needs attention", Color.FromArgb(0xE0, 0x9B, 0x16)),
+            ShieldStateKind.AccountRequired => ("Connect this PC to Coriqo", Color.FromArgb(0xE0, 0x9B, 0x16)),
             ShieldStateKind.Stopped => ("Shield is not running", Color.FromArgb(0xD9, 0x3A, 0x3A)),
             _ => ("Shield is starting…", Color.FromArgb(0x8A, 0x8F, 0x99)),
         };

@@ -224,3 +224,160 @@ def test_a_local_file_cannot_turn_text_keeping_on_for_a_scoped_app(proxy, tmp_pa
     proxy.request(_chat({"prompt": SECRET}))
     (row,) = _rows(proxy)
     assert "preview" not in row and row["records"]["retention_days"] == 7 and row["records"]["keep_text"] is False
+
+
+def test_a_host_header_naming_another_site_does_not_skip_the_check(proxy):
+    flow = _chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"})
+    flow.request.host, flow.request.pretty_host = "claude.ai", "example.org"
+    proxy.request(flow)
+    assert flow.response is not None and _rows(proxy)[0]["verdict"] == "blocked"
+
+
+def test_a_body_nested_too_deep_to_read_is_not_sent(proxy):
+    flow = _Flow("claude.ai", "/api/organizations/o1/chat_conversations/c1/completion",
+                 '{"prompt":' + "[" * 200_000 + '"AKIAQWERTYUIOPASDFGH"' + "]" * 200_000 + "}")
+    proxy.request(flow)
+    assert flow.response is not None
+    assert _rows(proxy)[-1]["flags"] == ["flag:unreadable"]
+
+
+def test_a_destination_and_a_host_header_for_two_different_apps_are_refused(proxy):
+    flow = _chat({"prompt": "hello"})
+    flow.request.host, flow.request.pretty_host = "claude.ai", "chatgpt.com"
+    proxy.request(flow)
+    assert flow.response is not None and _rows(proxy)[-1]["flags"] == ["flag:unreadable"]
+
+
+def test_an_uncovered_destination_with_a_covered_host_header_is_still_checked(proxy):
+    flow = _chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"})
+    for real in ("10.0.0.9", "api2.cursor.sh", "example.org"):
+        flow.request.host, flow.response = real, None
+        proxy.request(flow)
+        assert flow.response is not None, real
+
+
+@pytest.mark.parametrize("depth", [300, 600, 900, 2000, 20_000])
+def test_no_depth_lets_a_detail_through_unredacted(proxy, depth):
+    raw = '{"prompt":"write to j.rivers@example.org","x":' + "[" * depth + "]" * depth + "}"
+    flow = _Flow("claude.ai", "/api/organizations/o1/chat_conversations/c1/completion", raw)
+    proxy.request(flow)
+    assert flow.response is not None or "j.rivers" not in flow.request.get_text()
+
+
+def test_observe_mode_still_stops_nothing(proxy):
+    proxy.policy_path.write_text(json.dumps({"policy_version": 2, "mode": "observe"}))
+    flow = _Flow("claude.ai", "/api/organizations/o1/chat_conversations/c1/completion",
+                 '{"prompt":"x","y":' + "[" * 200_000 + "]" * 200_000 + "}")
+    proxy.request(flow)
+    assert flow.response is None
+    (row,) = _rows(proxy)  # and the record says one went out unread
+    assert row["kind"] == "desktop.chat.request" and row["flags"] == ["flag:unreadable"]
+
+
+def test_a_record_that_cannot_be_written_never_lets_a_stopped_message_out(proxy, monkeypatch):
+    from byoai.integrations import shield_proxy as sp
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(sp, "append_row", full)
+    deep = _chat({})
+    deep.request.set_text('{"prompt":' + "[" * 200_000 + "]" * 200_000 + "}")
+    for flow in (_chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"}), deep):
+        proxy.request(flow)
+        assert flow.response is not None
+    proxy._policy = {**proxy.policy(), "blocked_apps": ["claude"]}
+    flow = _chat({"prompt": "hello"})
+    proxy.request(flow)
+    assert flow.response is not None
+    proxy._policy = {**proxy._policy, "blocked_apps": None}
+    flow = _chat({"prompt": SECRET})  # redaction still happens
+    proxy.request(flow)
+    assert "j.rivers" not in flow.request.get_text()
+
+
+@pytest.mark.parametrize("broken", ["append_row", "evaluate", "inspect_text", "all_message_text", "redact_json_body",
+                                    "records_for", "apply_register"])
+def test_any_error_while_checking_means_not_sent(proxy, monkeypatch, broken):
+    from byoai.integrations import shield_proxy as sp
+
+    def fail(*_, **__):
+        raise RuntimeError("broken") if broken != "append_row" else OSError(28, "full")
+    monkeypatch.setattr(sp, broken, fail)
+    flow = _chat({"prompt": SECRET})
+    proxy.request(flow)
+    assert flow.response is not None or "j.rivers" not in flow.request.get_text()
+    flow = _chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"})
+    proxy.request(flow)
+    assert flow.response is not None
+    proxy._policy = {**proxy.policy(), "mode": "observe"}  # record-only stops nothing, whatever breaks
+    flow = _chat({"prompt": SECRET})
+    proxy.request(flow)
+    assert flow.response is None
+
+
+def test_an_upload_whose_check_fails_is_not_sent(proxy, monkeypatch):
+    from byoai.integrations import shield_proxy as sp
+
+    def fail(*_, **__):
+        raise OSError(28, "full")
+    monkeypatch.setattr(sp, "inspect_file", fail)
+    flow = _Flow("claude.ai", "/api/organizations/o1/upload", "")
+    body = b'--b\r\nContent-Disposition: form-data; name="f"; filename="a.txt"\r\n\r\nhi\r\n--b--\r\n'
+    flow.request.headers = {"content-type": "multipart/form-data; boundary=b"}
+    flow.request.get_content = lambda strict=False: body
+    flow.request.method = "POST"
+    proxy.request(flow)
+    assert flow.response is not None
+
+
+def test_an_error_on_a_site_that_is_not_an_ai_app_stops_nothing(proxy, monkeypatch):
+    from byoai.integrations import shield_proxy as sp
+    monkeypatch.setattr(sp, "not_covered_reason", lambda *_: 1 / 0)
+    flow = _Flow("bank.example", "/pay", "{}")
+    with __import__("contextlib").suppress(ZeroDivisionError):
+        proxy.request(flow)
+    assert flow.response is None
+
+
+def test_a_full_disk_that_takes_the_log_with_it_stops_no_refusal(proxy, monkeypatch):
+    """Without a console, stderr is a file on the same disk as the ledger."""
+    import sys
+
+    from byoai.integrations import shield_proxy as sp
+
+    class Full:
+        def write(self, _):
+            raise OSError(28, "full")
+
+        def flush(self):
+            raise OSError(28, "full")
+
+    def full(*_):
+        raise OSError(28, "full")
+    monkeypatch.setattr(sp, "append_row", full)
+    monkeypatch.setattr(sys, "stderr", Full())
+    for policy in ({"blocked_apps": ["claude"]}, {"blocked_apps": ["claude"], "mode": "observe"}, {}):
+        proxy._policy = {**proxy.policy(), "blocked_apps": None, "mode": "redact", **policy}
+        flow = _chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"})
+        proxy.request(flow)
+        assert flow.response is not None, policy
+
+
+def test_a_policy_that_stops_loading_leaves_the_last_one_in_force(proxy, monkeypatch):
+    from byoai.integrations import shield_proxy as sp
+
+    def fail(*_):
+        raise PermissionError("no")
+    proxy.policy()
+    monkeypatch.setattr(sp, "load_effective_policy", fail)
+    proxy._policy_at = 0
+    flow = _chat({"prompt": SECRET})
+    proxy.request(flow)
+    assert flow.response is None and "j.rivers" not in flow.request.get_text()  # redacted as before
+    proxy._policy = None  # never loaded at all
+    flow = _chat({"prompt": "hello"})
+    proxy.request(flow)
+    assert flow.response is not None
+    other = _Flow("example.org", "/x", "{}")
+    proxy.request(other)
+    assert other.response is None

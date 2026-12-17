@@ -45,6 +45,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import random
 import threading
 import time
@@ -348,14 +349,17 @@ class Publisher:
         if not token.strip():
             raise ValueError("Paste the enrolment token from Coriqo")
         refusal = ("That Coriqo workspace is not one this computer may join "
-                   "(BYOAI_CORIQO_LINK_WORKSPACES). It has not been connected.")
+                   "(BYOAI_CORIQO_LINK_WORKSPACES). It has not been connected."
+                   if os.environ.get("BYOAI_CORIQO_LINK_WORKSPACES", "").strip() else
+                   "That token is not for the Coriqo workspace this computer is connected to. "
+                   "To move it, disconnect it first.")
         if allowed_tenants is not None:
             allowed_tenants = [t.strip().lower() for t in allowed_tenants]  # slugs are case-insensitive
-            # The one-time token names its workspace (cik_live_<slug>.<secret>), so a
+            # The token names its workspace (cik_live_<slug>.<secret>, or cik_key_ for a reusable one), so a
             # token for another workspace is refused before anything is sent to Coriqo.
             # An unreadable token is refused too: with a pin set, unknown is not allowed.
-            head = token.strip().split(".", 1)[0]
-            slug = head[len("cik_live_"):] if head.startswith("cik_live_") else None
+            from byoai.recorder.hardware_id import tenant_slug_from_token
+            slug = tenant_slug_from_token(token)
             if slug is None or slug.lower() not in allowed_tenants:
                 raise WorkspacePinError(refusal)
         with self._lock:

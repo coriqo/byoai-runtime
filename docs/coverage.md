@@ -88,3 +88,26 @@ honest-gap or fail makes the scenario row honest-gap or fail.
 - Missed traffic shows up in two places, and only when the traffic reaches the proxy as TCP: a `desktop.meta` row with `not_covered` for a host that is seen but not inspected (pinned or binary protocols), and a `desktop.health.unmatched` canary row after three send-looking POSTs to a host go unrecognised within ten minutes.
 - If a customer needs full coverage, block outbound UDP 443 at the network, so that browsers and apps fall back to TCP through the proxy. On managed Macs, Chrome's `QuicAllowed` policy set to `false` does the same for Chrome only; other apps need their own setting or the network block.
 - After any change like this, check that the apps in use still connect, and confirm that rows appear for a test send.
+
+## Network watch (no proxy)
+
+On macOS and Windows, Shield also lists which programs have a connection open to an
+AI service (`src/byoai/integrations/shield_netwatch.py`). It needs no proxy, no
+certificate and no admin rights. It is not a row in the matrix, because it shows
+**that** a program was connected, never what was sent, and it cannot block.
+
+| Seen | How sure |
+|---|---|
+| Claude Code, Claude desktop, Codex, ChatGPT desktop, Cursor, Windsurf, GitHub Copilot, Gemini CLI, Perplexity, Microsoft Copilot | Known program with a connection open |
+| Any other program (a script, a custom agent) connected to Anthropic, GitHub Copilot, Cursor, Codeium, Cohere or Fireworks | Address used only by that service |
+| Any other program connected to OpenAI, Mistral, xAI, DeepSeek, Groq, OpenRouter, Together or Perplexity | Possible only: the address also serves other sites. Kept on the computer, never sent to Coriqo |
+
+Not seen: scripts that call Gemini, Bedrock or Azure OpenAI (their addresses do not
+tell AI from the vendor's other services), connections shorter than the 20 seconds
+between two looks, QUIC, other users' programs, and web browsers, which the extension
+covers. Traffic already going through Shield's capture proxy is recorded there instead.
+
+The watch looks up the AI services' names by DNS every 30 to 40 minutes, at
+a different moment on each computer, so those names show
+in the network's DNS log even on a computer that uses none of them. `discovery_mode:
+"off"` in the policy turns the watch and the lookups off.

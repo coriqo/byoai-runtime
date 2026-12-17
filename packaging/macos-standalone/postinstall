@@ -21,6 +21,11 @@ done
 
 "$EXE" install-native-host --system || echo "Coriqo Shield: browser helper not registered"
 
+# Claude Code's hooks, as a file of our own in its managed settings (nothing of the
+# organisation's is touched). Best effort: without them Shield reads Claude Code's session
+# files instead, which records but can't stop anything.
+"$EXE" hook claude-code --install-managed || echo "Coriqo Shield: Claude Code hooks not added"
+
 # Put the command on PATH, so admins and MDM scripts can run `byoai-shield enrol` by name.
 # Only replace a link (ours, or a stale one); never overwrite a real file someone put there.
 mkdir -p /usr/local/bin
