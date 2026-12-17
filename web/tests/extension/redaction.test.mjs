@@ -394,3 +394,29 @@ describe('page capture: firm rules are asked of the relay', () => {
     expect(q.sent[0].get('prompt')).toBe('hello')
   })
 })
+
+describe('page capture: bodies that are not one JSON object (round 3 review)', () => {
+  const AWS = 'AKIAIOSFODNN7EXAMPLE'
+  it('every value of a repeated form name is checked and redacted by position', async () => {
+    const p = page('claude.ai', agreed('redact'))
+    const fd = new FormData()
+    fd.append('q', `key ${AWS}`)
+    fd.append('q', 'hello')
+    expect((await p.send(fd)).status).toBe(403)
+    expect(p.sent).toEqual([])
+    const r = page('claude.ai', agreed('redact'))
+    const two = new FormData()
+    two.append('q', 'ann@example.com')
+    two.append('q', 'bob@example.com')
+    await r.send(two)
+    expect([...r.sent[0].entries()]).toEqual([['q', '[EMAIL_1]'], ['q', '[EMAIL_2]']])
+  })
+  it('a JSON array body and a plain text body get the built-in rules', async () => {
+    const p = page('claude.ai', agreed('redact'))
+    expect((await p.send(JSON.stringify(['hi', `key ${AWS}`]))).status).toBe(403)
+    expect((await p.send(`key ${AWS}`)).status).toBe(403)
+    expect(p.sent).toEqual([])
+    await p.send(JSON.stringify(['mail ann@example.com']))
+    expect(JSON.parse(p.sent[0])).toEqual(['mail [EMAIL_1]'])
+  })
+})

@@ -659,6 +659,13 @@ describe('firm rules: checked in the relay, never given to the page', () => {
     expect(ask(w, 'f', [1, 2])[0].action).toBe('block')
     expect(ask(gate(), 'g', ['project falcon'])[0].action).toBe('go') // no rules in force: nothing to apply
   })
+
+  it('upload texts: a part that could not be read in full is unchecked (the rules\' own action); a text past the old cut is found', () => {
+    const w = firmGate()
+    w.port.postMessage({ t: 'firm-files', id: 'h', texts: [null, 'project falcon', 'a '.repeat(250_000) + 'project falcon'] })
+    const r = w.toPage.find((m) => m.t === 'firm-files-result' && m.id === 'h')
+    expect(r.hits).toEqual([[{ name: 'unchecked', action: 'block' }], [{ name: 'fr_00000001', action: 'block' }], [{ name: 'fr_00000001', action: 'block' }]])
+  })
 })
 
 describe('an administrator-blocked app at the input gate (ESP-5)', () => {

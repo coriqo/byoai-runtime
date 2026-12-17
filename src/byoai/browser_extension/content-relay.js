@@ -291,7 +291,7 @@
     jwt: 'a JSON web token', conn_string: 'a database URL with a password',
     bearer: 'a bearer token', credential_assign: 'a password or key assignment',
     emails: 'an email address', cards: 'a card number', phone_numbers: 'a phone number',
-    core_missing: "a check Shield couldn't run", register_app: 'an app your firm restricts', blocked_app: 'an app your administrator blocked',
+    core_missing: "a check Shield couldn't run", unchecked: "content Shield couldn't read in full", register_app: 'an app your firm restricts', blocked_app: 'an app your administrator blocked',
     ssn_like: 'a social security number', wallets: 'a crypto wallet address', iban: 'an IBAN',
   }
   // A firm rule's own name and reason, from the signed policy this script holds (never from the page's label, which
@@ -375,11 +375,12 @@
     if (typeof id !== 'string' || id.length > 64) return
     const reply = (r) => { try { toPage && toPage.postMessage({ t: 'firm-files-result', id, ...r }) } catch { /* page gone */ } }
     const texts = Array.isArray(req.texts) ? req.texts : null
-    if (!texts || texts.length > 100 || !texts.every((t) => t === null || typeof t === 'string')) return reply({ fail: true })
+    if (!texts || texts.length > 200 || !texts.every((t) => t === null || typeof t === 'string')) return reply({ fail: true })
     if (!firmActive()) return reply({ hits: texts.map(() => []) })
     if (!eng || !cfg.consented) return reply({ fail: true })
     try {
-      const hits = texts.map((t) => (t === null ? [] : eng.firmHits(t).map((h) => ({ name: h.name, action: h.action }))))
+      // A null is a part that could not be read in full: the rules' own answer to that is `unchecked`.
+      const hits = texts.map((t) => (t === null ? eng.firmUnchecked() : eng.firmHits(t)).map((h) => ({ name: h.name, action: h.action })))
       return reply({ hits })
     } catch { return reply({ fail: true }) }
   }
@@ -910,7 +911,7 @@
 
   const redactable = (h) => h.tier !== 'flag' && (h.action === 'redact' || h.action === 'warn')
   function judge(text) {
-    const hits = text ? eng.scan(text) : []
+    const hits = text ? eng.scan(text) : eng.registerHits() // the register does not depend on readable text
     const top = hits.reduce((m, h) => Math.max(m, eng.ORDER[h.action]), 0)
     const named = (a) => hits.filter((h) => h.action === a).map((h) => h.name)
     const facts = { chars: text.length, flags: hits.map((h) => `${h.tier}:${h.name}`) }
