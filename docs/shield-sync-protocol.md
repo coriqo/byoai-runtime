@@ -173,3 +173,27 @@ by (device, domain, day), since a host can come again in a later batch. A 2xx ma
 hosts sent; any 4xx (or a 2xx whose `ai_discovered.status` is `rejected`) holds
 spotted sites for a day; offline or 5xx is retried on the next hourly tick. Its
 outcome never affects the counts upload, and theirs never affects it.
+
+## Policy acknowledgement (`stop_ack`)
+
+A device acknowledges the managed-policy version it applied, never text:
+
+```json
+{"device_id": "…", "sent_at": "2026-12-16T12:00:00Z", "level": "events",
+ "batch_id": "<32 hex>", "stop_ack": {"policy_version": 7, "applied_at": "2026-12-16T11:59:40Z"}}
+```
+
+- Sent once per applied version, in its own batch with no events or daily rows,
+  at the level Coriqo assigned. A computer sharing at `seal` sends no batches,
+  so it sends none. The Mac sends it only after the signed policy was verified
+  and written; a refused or rolled-back version sends nothing.
+- `batch_id` and `applied_at` are fixed when the acknowledgement is queued; a
+  resend after a lost reply is the same batch, with the activity backoff
+  (Mac) or the hourly tick (extension). The last acknowledged version is
+  persisted, so a restart does not repeat it. A newer version replaces a waiting
+  older one.
+- Coriqo answers `stop_ack.status`: `accepted`, `stale` (an older version than
+  assigned) or `unknown_version`. All three end the acknowledgement; a 4xx is
+  never resent (a 402 pauses and is queued again from the applied version).
+- `apps: {name: false}` still means "not checked". The browser extension on its
+  own cannot block a site, so its acknowledgement confirms the version only.

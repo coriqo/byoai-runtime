@@ -1558,3 +1558,166 @@ def test_an_answer_without_the_field_resumes_a_paused_computer(sync):
     clock.t += 601
     pub.tick()
     assert pub.status()["monitoring"] == "on"
+
+
+# ------------------------------------------------- stop acknowledgement (ESP-5)
+#
+# The Mac acknowledges the managed-policy VERSION it applied, once per version,
+# as its own batch: `stop_ack: {policy_version, applied_at}`, never text.
+
+def _acks(coriqo):
+    return [b for b in coriqo.events if "stop_ack" in b]
+
+
+@pytest.fixture
+def managed(sync, tmp_path):
+    pub, coriqo, clock, policy, add = sync
+    key = _server_key()
+    pub.state.policy_key_id, pub.state.policy_public_key = "coriqo-v1", _pub_hex(key)
+    pub.managed_policy_path = tmp_path / "managed.json"
+    coriqo.policy_changed = True
+
+    def apply(version, **over):
+        coriqo.policy_envelope = _policy_envelope(key, version=version, **over)
+        pub.poll_policy(force=True)
+    return pub, coriqo, clock, policy, apply
+
+
+def test_a_fetched_but_refused_version_is_never_acknowledged(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    apply(1)                                   # rollback refused: same version again
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(coriqo)] == [1]
+    apply(0)                                   # lower version: refused, nothing queued
+    clock.t += 120
+    pub.tick()
+    assert len(_acks(coriqo)) == 1
+
+
+def test_an_applied_version_is_acknowledged_once_with_two_fields(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    pub.tick()
+    (ack,) = _acks(coriqo)
+    assert set(ack["stop_ack"]) == {"policy_version", "applied_at"}
+    assert ack["stop_ack"]["policy_version"] == 1 and len(ack["stop_ack"]["applied_at"]) <= 40
+    assert ack["level"] == "events" and "events" not in ack and "daily" not in ack
+    clock.t += 7200
+    pub.tick()
+    assert len(_acks(coriqo)) == 1             # not repeated on later ticks
+    apply(2)
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(coriqo)] == [1, 2]
+    assert pub.status()["sync"]["stop_ack"] == {"acked_version": 2, "outcome": "accepted", "pending": None}
+
+
+def test_a_restart_does_not_acknowledge_the_same_version_again(managed, tmp_path):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    pub.tick()
+    assert len(_acks(coriqo)) == 1
+    again = Publisher(pub.seals, pub.key_dir, tmp_path, every_hours=6, now=clock,
+                      client_factory=coriqo.client, policy=lambda: policy, events=lambda: [])
+    again.managed_policy_path = pub.managed_policy_path
+    clock.t += 7200
+    again.tick()
+    assert len(_acks(coriqo)) == 1
+
+
+def test_a_version_applied_before_this_feature_is_acknowledged_once(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(3)
+    pub.state.stop_ack_pending = None          # state written by an older Shield
+    pub.state.stop_acked_version = 0
+    pub.tick()
+    clock.t += 7200
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(coriqo)] == [3]
+
+
+def test_a_lost_reply_resends_the_same_batch_id_with_backoff(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    coriqo.events_status = 500
+    pub.tick()
+    assert pub.state.stop_ack_pending and pub.state.stop_ack_failures == 1
+    first_id = pub.state.stop_ack_pending["batch_id"]
+    pub.tick()                                  # backoff in force: nothing goes out
+    assert pub.state.stop_ack_failures == 1
+    coriqo.events_status = 200
+    clock.t += BACKOFF_CAP_S
+    pub.tick()
+    (ack,) = _acks(coriqo)
+    assert ack["batch_id"] == first_id and pub.state.stop_ack_pending is None
+
+
+def test_a_422_drops_the_acknowledgement_and_never_resends_it(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    coriqo.events_status = 422
+    pub.tick()
+    coriqo.events_status = 200
+    clock.t += BACKOFF_CAP_S
+    pub.tick()
+    assert _acks(coriqo) == [] and pub.state.stop_acked_version == 1
+
+
+def test_seal_level_sends_no_acknowledgement_and_unmanaged_sends_none(managed, sync):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    policy["sync"] = "seal"
+    pub.tick()
+    assert coriqo.events == []
+    policy["sync"] = "events"
+    clock.t += 120
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(coriqo)] == [1]
+
+
+def test_no_managed_policy_means_no_acknowledgement(sync, tmp_path):
+    pub, coriqo, clock, policy, add = sync
+    pub.managed_policy_path = tmp_path / "none.json"
+    pub.tick()
+    assert _acks(coriqo) == []
+
+
+def test_apps_false_is_still_not_checked(managed):
+    # The meaning of `apps: {name: false}` is untouched: it is stored as sent.
+    pub, coriqo, clock, policy, apply = managed
+    apply(1, policy={"mode": "redact", "apps": {"claude": False}, "keep_text": False,
+                     "retention_days": 7, "notice": True})
+    assert load_managed_policy(pub.managed_policy_path)["envelope"]["document"]["policy"]["apps"] == {"claude": False}
+
+
+def test_a_stop_ack_waits_for_the_shared_sync_backoff(managed):
+    # A 429 with Retry-After on the events channel quiets the acknowledgement too.
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    pub.state.sync_next_attempt_at = clock.t + 3600
+    pub.tick()
+    assert coriqo.events == [] and pub.state.stop_ack_pending
+    clock.t += 3601
+    pub.tick()
+    assert len(_acks(coriqo)) == 1
+
+
+def test_a_failed_stop_ack_also_backs_off_the_activity_channel(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    coriqo.events_status = 429
+    pub.tick()
+    assert pub.state.sync_next_attempt_at >= pub.state.stop_ack_next_attempt_at > clock.t
+    sent = len(coriqo.order)
+    pub.tick()
+    assert len(coriqo.order) == sent
+
+
+def test_the_three_backoffs_share_one_helper(managed):
+    from byoai.integrations.shield_publish import BACKOFF_FIRST_S, _backoff_delay
+    from byoai.recorder.shipper import ShipError
+    exc = ShipError("x", status_code=429, retry_after=100000)
+    assert _backoff_delay(1, exc) == 100000
+    plain = ShipError("x", status_code=500)
+    assert 0.8 * BACKOFF_FIRST_S <= _backoff_delay(1, plain) <= 1.2 * BACKOFF_FIRST_S
+    assert _backoff_delay(40, plain) <= 1.2 * BACKOFF_CAP_S

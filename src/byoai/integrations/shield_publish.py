@@ -205,6 +205,19 @@ class PublishState:
     sync_failures: int = 0
     sync_next_attempt_at: float = 0.0
     sync_last_error: str | None = None
+    # -- stop acknowledgement (ESP-5) ------------------------------------------
+    #: Highest managed-policy version already acknowledged to Coriqo (or refused
+    #: as malformed, which a resend can never fix). Persisted, so a restart never
+    #: acknowledges the same version twice.
+    stop_acked_version: int = 0
+    #: The acknowledgement waiting for Coriqo's answer: {"version", "applied_at",
+    #: "batch_id"}. Frozen when first built so every resend is the same batch.
+    stop_ack_pending: dict | None = None
+    stop_ack_failures: int = 0
+    stop_ack_next_attempt_at: float = 0.0
+    #: Coriqo's word on the last acknowledgement ("accepted", "stale",
+    #: "unknown_version"), or None.
+    stop_ack_outcome: str | None = None
     # -- monitoring seat -------------------------------------------------------
     #: Coriqo's word on whether this computer holds a licensed monitoring seat:
     #: "on", "off", or None (an older Coriqo that never says). While "off" the
@@ -218,6 +231,17 @@ class PublishState:
 
 #: Coriqo's refusal of an activity batch from a computer without a monitoring seat.
 NOT_LICENSED = "monitoring_not_licensed"
+
+
+def _backoff_delay(failures: int, exc: ShipError) -> float:
+    """Seconds to wait after the ``failures``-th consecutive failure: exponential from
+    BACKOFF_FIRST_S to BACKOFF_CAP_S, jittered so many Macs do not retry together,
+    and never shorter than Coriqo's ``Retry-After``."""
+    delay = min(BACKOFF_CAP_S, BACKOFF_FIRST_S * 2 ** (failures - 1))
+    delay *= random.uniform(0.8, 1.2)
+    if exc.retry_after:
+        delay = max(delay, float(exc.retry_after))
+    return delay
 
 
 def _not_licensed(exc: ShipError) -> bool:
@@ -445,10 +469,19 @@ class Publisher:
             if self._collect(policy):
                 self._save()
             now = self._now()
-            if not (s.sync_outbox or s.sync_gap) or now < s.sync_next_attempt_at:
+            # The shared gates come first for every POST to the events path, the
+            # acknowledgement included: no request while the backoff is in force
+            # or inside the send interval.
+            if now < s.sync_next_attempt_at:
                 return False
             if s.sync_last_sent_at and now - s.sync_last_sent_at < SYNC_EVERY_S[level]:
                 return False
+            acked = self._send_stop_ack(level, now)
+            s = self.state
+            if self.unmonitored():
+                return acked  # the acknowledgement found out the seat is gone
+            if not (s.sync_outbox or s.sync_gap) or now < s.sync_next_attempt_at:
+                return acked
             # Drain a backlog in one window (a busy `daily` device would
             # otherwise send 200 events an hour and outrun the outbox cap).
             sent = False
@@ -459,7 +492,108 @@ class Publisher:
                 s = self.state
                 if s.sync_failures or not s.sync_outbox:
                     break
-            return sent
+            return sent or acked
+
+    # -- stop acknowledgement (ESP-5) --------------------------------------
+    def _applied_policy_version(self) -> int | None:
+        """The managed-policy version this Mac has APPLIED (the signed document
+        verified and written by ``apply_managed_envelope``), or None when none
+        is applied or it carries no policy (Coriqo refuses an acknowledgement
+        of a version that sets nothing)."""
+        try:
+            from byoai.integrations.shield import load_managed_policy
+            managed = load_managed_policy(self._policy_key_path())
+        except Exception:  # noqa: BLE001
+            return None
+        doc = (managed or {}).get("envelope", {}).get("document") or {}
+        v = doc.get("version")
+        if doc.get("policy") is None or not isinstance(v, int) or isinstance(v, bool):
+            return None
+        return v
+
+    def _note_applied(self, version: int | None) -> None:
+        """Queue the acknowledgement of a version just applied (or found applied
+        and never acknowledged). One per version: an acknowledged version is
+        never queued again, and a newer one replaces a waiting older one."""
+        s = self.state
+        if version is None or version <= s.stop_acked_version:
+            return
+        if s.stop_ack_pending and s.stop_ack_pending.get("version") == version:
+            return
+        now = self._now()
+        applied_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        s.stop_ack_pending = {
+            "version": version, "applied_at": applied_at,
+            "batch_id": hashlib.sha256(
+                f"stop_ack|{self._sync_device_id()}|{version}|{applied_at}".encode()).hexdigest()[:32]}
+        s.stop_ack_failures, s.stop_ack_next_attempt_at = 0, 0.0
+        self._save()
+
+    def _send_stop_ack(self, level: str, now: float) -> bool:
+        """Tell Coriqo which policy version this Mac applied, as its own batch
+        (no events) at the assigned sharing level. Never message text: two
+        fields, the version and our own clock. Retried with the sync backoff on
+        the same frozen batch id, so a lost reply is a duplicate Coriqo drops.
+        Returns whether a request went out."""
+        s = self.state
+        applied = self._applied_policy_version()
+        pending = s.stop_ack_pending
+        if pending and pending.get("version") != applied:
+            s.stop_ack_pending = pending = None  # superseded or no longer applied
+        if pending is None:
+            self._note_applied(applied)  # applied before this feature, or never queued
+            pending = s.stop_ack_pending
+        enrolment = self.enrolment()
+        if pending is None or enrolment is None or now < s.stop_ack_next_attempt_at:
+            return False
+        body = {
+            "device_id": self._sync_device_id(),
+            "sent_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
+            "level": level,
+            "policy_version": applied,
+            "batch_id": pending["batch_id"],
+            "stop_ack": {"policy_version": pending["version"], "applied_at": pending["applied_at"]},
+        }
+        try:
+            with self._client_factory() as client:
+                resp = post_signed_batch(client, enrolment.coriqo_base_url,
+                                         self.seals._key, EVENTS_PATH, body)
+        except ShipError as exc:
+            self._stop_ack_failed(now, exc)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self._stop_ack_failed(now, ShipError(str(exc)))
+            return True
+        answer = resp.get("stop_ack") if isinstance(resp, dict) else None
+        s.stop_ack_outcome = answer.get("status") if isinstance(answer, dict) else "accepted"
+        s.stop_acked_version = max(s.stop_acked_version, pending["version"])
+        s.stop_ack_pending = None
+        s.stop_ack_failures, s.stop_ack_next_attempt_at = 0, 0.0
+        self._save()
+        return True
+
+    def _stop_ack_failed(self, now: float, exc: ShipError) -> None:
+        s = self.state
+        if _not_licensed(exc):
+            self._set_monitoring("off")  # the acknowledgement is queued again from the applied version
+            return
+        if exc.status_code == 422:
+            # Coriqo's closed schema refused it: the same bytes can never work. Never resent.
+            s.stop_acked_version = max(s.stop_acked_version, (s.stop_ack_pending or {}).get("version", 0))
+            s.stop_ack_pending = None
+            s.stop_ack_outcome = "refused"
+            self._save()
+            return
+        if exc.status_code == 409:
+            try:
+                self.poll_policy(force=True)  # the assigned level is not ours: refresh the policy
+            except Exception:  # noqa: BLE001
+                pass
+        s.stop_ack_failures += 1
+        s.stop_ack_next_attempt_at = now + _backoff_delay(s.stop_ack_failures, exc)
+        # Same endpoint as the activity batches: a 429 or 5xx here quiets them too.
+        s.sync_next_attempt_at = max(s.sync_next_attempt_at, s.stop_ack_next_attempt_at)
+        self._save()
 
     def _awaits_reply(self, item: dict, ev: dict) -> bool:
         """A recent desktop message whose provider is known but whose model is
@@ -714,11 +848,7 @@ class Publisher:
         else:
             s.sync_last_error = "Couldn't send activity to Coriqo; Shield will try again on its own."
         s.sync_failures += 1
-        delay = min(BACKOFF_CAP_S, BACKOFF_FIRST_S * 2 ** (s.sync_failures - 1))
-        delay *= random.uniform(0.8, 1.2)
-        if exc.retry_after:
-            delay = max(delay, float(exc.retry_after))
-        s.sync_next_attempt_at = now + delay
+        s.sync_next_attempt_at = now + _backoff_delay(s.sync_failures, exc)
         self._save()
 
     # -- managed policy -----------------------------------------------------
@@ -834,6 +964,8 @@ class Publisher:
                 path=self._policy_key_path(), enrolled_device_id=enrollment.device_id)
             self.state.policy_last_error = result.get("error")
             self._save()
+            if result.get("ok"):
+                self._note_applied(self._applied_policy_version())
 
     def policy_status(self) -> dict:
         return {"error": self.state.policy_last_error, "monitoring": self.state.monitoring}
@@ -981,11 +1113,7 @@ class Publisher:
     def _failed(self, now: float, exc: ShipError) -> None:
         s = self.state
         s.failures += 1
-        delay = min(BACKOFF_CAP_S, BACKOFF_FIRST_S * 2 ** (s.failures - 1))
-        delay *= random.uniform(0.8, 1.2)  # spread retries from many Macs
-        if exc.retry_after:
-            delay = max(delay, float(exc.retry_after))
-        s.next_attempt_at = now + delay
+        s.next_attempt_at = now + _backoff_delay(s.failures, exc)
         # Coriqo refuses a request dated too far from its own clock with a 401
         # that says so. That is this Mac's clock, not a revoked device: keep
         # retrying, and tell the person what to fix.
@@ -1049,7 +1177,10 @@ class Publisher:
         return {"level": level, "every_s": every, "pending": pending,
                 "last_sent_at": s.sync_last_sent_at or None,
                 "next_attempt_at": next_at, "failures": s.sync_failures,
-                "last_error": s.sync_last_error}
+                "last_error": s.sync_last_error,
+                "stop_ack": {"acked_version": s.stop_acked_version or None,
+                             "outcome": s.stop_ack_outcome,
+                             "pending": s.stop_ack_pending["version"] if s.stop_ack_pending else None}}
 
     # -- loop -----------------------------------------------------------------
     def start(self) -> threading.Thread:

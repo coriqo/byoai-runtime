@@ -1520,13 +1520,25 @@ async function browserSyncRound({ force = false, recheck = false } = {}) {
     await save(next)
     if (outcome === 'not_licensed') await noteMonitoring('off')
     else if (next.monitoring === 'on') await noteMonitoring('on')
+    // Then the policy-version acknowledgement (browser-sync.js stopAckOnce): its own upload and its own fields.
+    let after = next
+    try {
+      const a = await S.stopAckOnce({ fetchImpl: fetch, sign: (bytes) => globalThis.BrowserKey.sign(bytes), subtle: crypto.subtle,
+        device, state: next, now: Date.now() })
+      if (a.outcome !== 'nothing' && (await stillCurrent())) {
+        after = { ...next, stop_acked_version: a.state.stop_acked_version, stop_ack_pending: a.state.stop_ack_pending,
+          stop_ack_outcome: a.state.stop_ack_outcome,
+          stop_ack_retry_at: a.state.stop_ack_retry_at, stop_ack_level: a.state.stop_ack_level }
+        await save(after)
+      }
+    } catch { /* tried again on the next round */ }
     // Then, on its own, the spotted sites (browser-sync.js discoveredOnce): its outcome never touches the counts' state.
     if (broad) {
       try {
         const d = await S.discoveredOnce({ fetchImpl: fetch, sign: (bytes) => globalThis.BrowserKey.sign(bytes), subtle: crypto.subtle,
-          device, state: next, discovered: DISC.wireRows(store[DISC.STORE_KEY]), localDay: DISC.localDay, now: Date.now() })
+          device, state: after, discovered: DISC.wireRows(store[DISC.STORE_KEY]), localDay: DISC.localDay, now: Date.now() })
         if (d.outcome !== 'nothing' && (await stillCurrent())) {
-          await save({ ...next, discovered_sent: d.state.discovered_sent, discovered_hold_until: d.state.discovered_hold_until,
+          await save({ ...after, discovered_sent: d.state.discovered_sent, discovered_hold_until: d.state.discovered_hold_until,
             discovered_inflight: d.state.discovered_inflight })
         }
       } catch { /* tried again on the next tick */ }
