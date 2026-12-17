@@ -731,7 +731,7 @@ class _Impostor:
                 self.end_headers()
                 self.wfile.write(out)
 
-            def log_message(self, *_):
+            def log_message(self, format, *args):  # noqa: A002
                 pass
         self.server = HTTPServer(("127.0.0.1", 0), H)
         self.port = self.server.server_address[1]
