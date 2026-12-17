@@ -337,9 +337,24 @@
    * nothing from the unmonitored time is ever sent, and the round ends 'resumed'
    * (the caller folds unsent receipts the same way, then runs a fresh round).
    */
+  /*
+   * Which enrolment a stored policy version was read under. State from before this field existed has a version and
+   * no `policy_device_id`: it is bound to the current device unless the state already carries another device's mark
+   * (`stop_ack_device_id`), so an upgraded install acknowledges once instead of never. A version bound to another
+   * device is not this one's: it is neither offered to Coriqo as `have_version` nor acknowledged.
+   */
+  function bindPolicy(state, device) {
+    if (state.policy_device_id === undefined && state.policy_version != null &&
+        (state.stop_ack_device_id === undefined || state.stop_ack_device_id === device.device_id)) {
+      state.policy_device_id = device.device_id
+    }
+    return state.policy_device_id === device.device_id
+  }
+
   async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {}, receipts, accountStore, validateAccount, anchors, recheck = false }) {
     const state = { ...(was || {}) }
     if (state.stopped) return { state, outcome: 'stopped' }
+    const bound = bindPolicy(state, device)
     const call = (path, body) => postSigned({ fetchImpl, base: device.base, path, deviceId: device.device_id, body, sign })
     const settle = (outcome) => {
       if (STOPS.includes(outcome)) { state.stopped = outcome; state.inflight = null }
@@ -362,7 +377,7 @@
       state.policy_at = null
     }
     if (!state.policy_at) {
-      const r = await call(POLICY_PATH, policyBody({ now, haveVersion: state.policy_version }))
+      const r = await call(POLICY_PATH, policyBody({ now, haveVersion: bound ? state.policy_version : undefined }))
       const c = r.status === 0 ? 'retry' : classify(r.status, r.body)
       if (c === 'not_licensed' || (c === 'ok' && r.body?.monitoring === 'off')) return pause()
       if (c !== 'ok') return settle(c)
@@ -371,8 +386,9 @@
       const v = r.body?.version ?? r.body?.envelope?.document?.version
       const prevVersion = state.policy_version
       state.policy_version = Number.isSafeInteger(v) ? v : null
+      state.policy_device_id = device.device_id // the enrolment this version was read under
       // When this version was first seen, kept for the stop acknowledgement's `applied_at`.
-      if (state.policy_version !== prevVersion || !state.policy_version_at) state.policy_version_at = isoNow(now)
+      if (!bound || state.policy_version !== prevVersion || !state.policy_version_at) state.policy_version_at = isoNow(now)
       if (state.paused === 'not_licensed') {
         // Monitoring is on again: from this moment, never the time before it.
         state.paused = null
@@ -557,8 +573,13 @@
     if (state.stopped || state.paused || !state.policy_at) return { state, outcome: 'nothing' }
     const v = state.policy_version
     if (!Number.isSafeInteger(v) || v < 1) return { state, outcome: 'nothing' }
-    const acked = Number.isSafeInteger(state.stop_acked_version) ? state.stop_acked_version : 0
-    let pending = state.stop_ack_pending
+    // A version read under another enrolment (another workspace) is not this one's to acknowledge.
+    if (!bindPolicy(state, device)) return { state, outcome: 'nothing' }
+    // What was acknowledged under another enrolment says nothing about this one.
+    const mine = state.stop_ack_device_id === device.device_id
+    state.stop_ack_device_id = device.device_id
+    const acked = mine && Number.isSafeInteger(state.stop_acked_version) ? state.stop_acked_version : 0
+    let pending = mine ? state.stop_ack_pending : null
     if (pending && pending.version !== v) pending = null // a newer version replaces a waiting older one
     if (!pending) {
       if (v <= acked) { state.stop_ack_pending = null; return { state, outcome: 'nothing' } }

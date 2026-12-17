@@ -1528,7 +1528,7 @@ async function browserSyncRound({ force = false, recheck = false } = {}) {
       if (a.outcome !== 'nothing' && (await stillCurrent())) {
         after = { ...next, stop_acked_version: a.state.stop_acked_version, stop_ack_pending: a.state.stop_ack_pending,
           stop_ack_outcome: a.state.stop_ack_outcome,
-          stop_ack_retry_at: a.state.stop_ack_retry_at, stop_ack_level: a.state.stop_ack_level }
+          stop_ack_retry_at: a.state.stop_ack_retry_at, stop_ack_level: a.state.stop_ack_level, stop_ack_device_id: a.state.stop_ack_device_id }
         await save(after)
       }
     } catch { /* tried again on the next round */ }

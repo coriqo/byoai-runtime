@@ -51,7 +51,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -214,6 +214,9 @@ class PublishState:
     #: "batch_id"}. Frozen when first built so every resend is the same batch.
     stop_ack_pending: dict | None = None
     stop_ack_failures: int = 0
+    #: A version Coriqo answered `unknown_version` for: {"version", "applied_at", "n"}.
+    #: Not counted as acknowledged; queued again after the backoff.
+    stop_ack_unknown: dict | None = None
     stop_ack_next_attempt_at: float = 0.0
     #: Coriqo's word on the last acknowledgement ("accepted", "stale",
     #: "unknown_version"), or None.
@@ -231,6 +234,9 @@ class PublishState:
 
 #: Coriqo's refusal of an activity batch from a computer without a monitoring seat.
 NOT_LICENSED = "monitoring_not_licensed"
+
+
+_UNLOADED: Any = object()  # `_own_managed()` argument: read the policy file itself
 
 
 def _backoff_delay(failures: int, exc: ShipError) -> float:
@@ -495,17 +501,37 @@ class Publisher:
             return sent or acked
 
     # -- stop acknowledgement (ESP-5) --------------------------------------
-    def _applied_policy_version(self) -> int | None:
-        """The managed-policy version this Mac has APPLIED (the signed document
-        verified and written by ``apply_managed_envelope``), or None when none
-        is applied or it carries no policy (Coriqo refuses an acknowledgement
-        of a version that sets nothing)."""
-        try:
-            from byoai.integrations.shield import load_managed_policy
-            managed = load_managed_policy(self._policy_key_path())
-        except Exception:  # noqa: BLE001
+    def _own_managed(self, managed: Any = _UNLOADED) -> dict | None:
+        """The stored managed policy, only when it was issued to THIS enrolment: its
+        document names the current tenant, and its device is unset or this device.
+        A policy left by an earlier enrolment (another workspace) is nobody's to
+        attest to, to ask Coriqo about or to roll back against. Pass an already
+        loaded policy (or None) to avoid reading the file again."""
+        e = self.enrolment()
+        if e is None:
             return None
+        if managed is _UNLOADED:
+            try:
+                from byoai.integrations.shield import load_managed_policy
+                managed = load_managed_policy(self._policy_key_path())
+            except Exception:  # noqa: BLE001
+                return None
         doc = (managed or {}).get("envelope", {}).get("document") or {}
+        if doc.get("tenant_slug") != e.tenant_slug:
+            return None
+        own = {i for i in (self.seals._key.device_id, e.device_id) if isinstance(i, str) and i}
+        dev = doc.get("device_id")
+        if dev is not None and dev not in own:
+            return None
+        return managed
+
+    def _applied_policy_version(self) -> int | None:
+        """The managed-policy version this Mac has APPLIED under the current
+        enrolment (the signed document verified and written by
+        ``apply_managed_envelope``), or None when none is applied, it belongs to
+        another enrolment, or it carries no policy (Coriqo refuses an
+        acknowledgement of a version that sets nothing)."""
+        doc = (self._own_managed() or {}).get("envelope", {}).get("document") or {}
         v = doc.get("version")
         if doc.get("policy") is None or not isinstance(v, int) or isinstance(v, bool):
             return None
@@ -514,18 +540,25 @@ class Publisher:
     def _note_applied(self, version: int | None) -> None:
         """Queue the acknowledgement of a version just applied (or found applied
         and never acknowledged). One per version: an acknowledged version is
-        never queued again, and a newer one replaces a waiting older one."""
+        never queued again, and a newer one replaces a waiting older one. A
+        version Coriqo did not know yet (``unknown_version``) is queued again
+        after the backoff, with the same ``applied_at`` and a new batch id (a
+        repeated batch id is not judged again)."""
         s = self.state
         if version is None or version <= s.stop_acked_version:
             return
         if s.stop_ack_pending and s.stop_ack_pending.get("version") == version:
             return
         now = self._now()
-        applied_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        unknown = s.stop_ack_unknown if (s.stop_ack_unknown or {}).get("version") == version else None
+        if unknown and now < s.stop_ack_next_attempt_at:
+            return
+        applied_at = (unknown or {}).get("applied_at") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        n = int((unknown or {}).get("n", 0))
         s.stop_ack_pending = {
-            "version": version, "applied_at": applied_at,
+            "version": version, "applied_at": applied_at, "n": n,
             "batch_id": hashlib.sha256(
-                f"stop_ack|{self._sync_device_id()}|{version}|{applied_at}".encode()).hexdigest()[:32]}
+                f"stop_ack|{self._sync_device_id()}|{version}|{applied_at}|{n}".encode()).hexdigest()[:32]}
         s.stop_ack_failures, s.stop_ack_next_attempt_at = 0, 0.0
         self._save()
 
@@ -566,9 +599,18 @@ class Publisher:
             return True
         answer = resp.get("stop_ack") if isinstance(resp, dict) else None
         s.stop_ack_outcome = answer.get("status") if isinstance(answer, dict) else "accepted"
-        s.stop_acked_version = max(s.stop_acked_version, pending["version"])
         s.stop_ack_pending = None
-        s.stop_ack_failures, s.stop_ack_next_attempt_at = 0, 0.0
+        if s.stop_ack_outcome == "unknown_version":
+            # Not a version Coriqo assigned to this computer: it confirms nothing, so it is not counted
+            # as acknowledged. Asked again after the backoff, in case the assignment catches up.
+            s.stop_ack_unknown = {"version": pending["version"], "applied_at": pending["applied_at"],
+                                  "n": int(pending.get("n", 0)) + 1}
+            s.stop_ack_failures = 1
+            s.stop_ack_next_attempt_at = now + BACKOFF_CAP_S
+        else:
+            s.stop_acked_version = max(s.stop_acked_version, pending["version"])
+            s.stop_ack_unknown = None
+            s.stop_ack_failures, s.stop_ack_next_attempt_at = 0, 0.0
         self._save()
         return True
 
@@ -916,9 +958,16 @@ class Publisher:
             self.state.last_policy_poll_at = self._now()
             from byoai.integrations.shield import load_managed_policy
             current = load_managed_policy(self._policy_key_path())
+            own = self._own_managed(current)
+            doc_tenant = ((current or {}).get("envelope", {}).get("document") or {}).get("tenant_slug")
+            if current is not None and own is None and doc_tenant and doc_tenant != enrollment.tenant_slug:
+                # Left by an earlier enrolment in ANOTHER workspace: not this enrolment's policy, so it must
+                # not set have_version or make this workspace's own version 1 look like a rollback. A policy
+                # of this workspace (even for an earlier device id) is kept: it is the rollback floor.
+                self._policy_key_path().unlink(missing_ok=True)
             have_version = None
-            if current:
-                v = (current["envelope"]["document"] or {}).get("version")
+            if own:
+                v = (own["envelope"]["document"] or {}).get("version")
                 if isinstance(v, int) and not isinstance(v, bool):
                     have_version = v
             body = {"sent_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self._now())),
@@ -1099,11 +1148,7 @@ class Publisher:
         return block
 
     def _managed_policy_version(self) -> int | None:
-        try:
-            from byoai.integrations.shield import load_managed_policy
-            managed = load_managed_policy(self._policy_key_path())
-        except Exception:  # noqa: BLE001
-            return None
+        managed = self._own_managed()
         if not managed:
             return None
         doc = managed["envelope"]["document"] or {}

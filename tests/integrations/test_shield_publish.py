@@ -1721,3 +1721,113 @@ def test_the_three_backoffs_share_one_helper(managed):
     plain = ShipError("x", status_code=500)
     assert 0.8 * BACKOFF_FIRST_S <= _backoff_delay(1, plain) <= 1.2 * BACKOFF_FIRST_S
     assert _backoff_delay(40, plain) <= 1.2 * BACKOFF_CAP_S
+
+
+def test_a_policy_from_another_workspace_is_never_acknowledged_after_re_enrolment(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(5)                                     # workspace A (acme_bank), version 5
+    assert pub.state.stop_ack_pending
+    # Re-enrol into workspace B: a new identity, with A's managed file still on disk.
+    other = FakeCoriqo()
+    other_tenant = lambda r: (  # noqa: E731
+        httpx.Response(201, json={"device_id": "dev-b", "coriqo_base_url": "https://coriqo.test",
+                                  "tenant_slug": "beta_bank", "label": "shield"})
+        if r.url.path == "/v1/enroll" else other.handler(r))
+    pub._client_factory = lambda: httpx.Client(transport=httpx.MockTransport(other_tenant))
+    pub.enrol("https://coriqo.test", "cik_live_x")
+    assert pub.enrolment().tenant_slug == "beta_bank"
+    assert pub._applied_policy_version() is None and pub._managed_policy_version() is None
+    clock.t += 7200
+    pub.tick()
+    assert _acks(other) == []
+    assert all("stop_ack" not in b for b in other.events)
+    # A's file is cleared when B's policy is asked for, so B's version 1 is not a "rollback".
+    assert other.policy_requests and other.policy_requests[-1]["have_version"] is None
+    key = _server_key()
+    pub.state.policy_key_id, pub.state.policy_public_key = "coriqo-v1", _pub_hex(key)
+    other.policy_changed = True
+    other.policy_envelope = _policy_envelope(key, version=1, tenant_slug="beta_bank")
+    pub.poll_policy(force=True)
+    clock.t += 7200
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(other)] == [1]
+
+
+def test_unknown_version_is_not_counted_as_acknowledged_and_is_asked_again(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(2)
+    coriqo_answer = {"stop_ack": {"status": "unknown_version", "assigned_version": None}}
+    orig = coriqo.handler
+
+    def handler(request):
+        if request.url.path == "/v1/shield/events":
+            body = json.loads(gzip.decompress(request.content))
+            if "stop_ack" in body:
+                coriqo.events.append(body)
+                return httpx.Response(200, json={"accepted": 0, "duplicates": 0, **coriqo_answer})
+        return orig(request)
+    coriqo.handler = handler
+    pub._client_factory = lambda: httpx.Client(transport=httpx.MockTransport(handler))
+    pub.tick()
+    assert pub.state.stop_acked_version == 0 and pub.state.stop_ack_unknown["version"] == 2
+    first = _acks(coriqo)[0]
+    clock.t += 7200
+    pub.tick()
+    assert len(_acks(coriqo)) == 1               # backing off
+    clock.t += BACKOFF_CAP_S
+    coriqo_answer = {"stop_ack": {"status": "accepted"}}
+    pub.tick()
+    second = _acks(coriqo)[1]
+    assert second["batch_id"] != first["batch_id"]
+    assert second["stop_ack"]["applied_at"] == first["stop_ack"]["applied_at"]
+    assert pub.state.stop_acked_version == 2
+
+
+def _reenrol_as(pub, tenant, device):
+    other = FakeCoriqo()
+    handler = lambda r: (  # noqa: E731
+        httpx.Response(201, json={"device_id": device, "coriqo_base_url": "https://coriqo.test",
+                                  "tenant_slug": tenant, "label": "shield"})
+        if r.url.path == "/v1/enroll" else other.handler(r))
+    pub._client_factory = lambda: httpx.Client(transport=httpx.MockTransport(handler))
+    pub.enrol("https://coriqo.test", "cik_live_x")
+    return other
+
+
+def test_same_workspace_re_enrolment_keeps_the_policy_file_and_its_rollback_floor(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(5, device_id="dev-enrolled-1")         # issued to the first device id of acme_bank
+    before = pub.managed_policy_path.read_text()
+    other = _reenrol_as(pub, "acme_bank", "dev-new")
+    other.policy_fail = True                      # the fetch fails: nothing may be deleted
+    pub.poll_policy(force=True)
+    assert pub.managed_policy_path.read_text() == before
+    # Not this device's policy: never acknowledged or reported as its version, never offered as have_version.
+    assert pub._applied_policy_version() is None and pub._managed_policy_version() is None
+    other.policy_fail = False
+    pub.poll_policy(force=True)
+    assert pub.managed_policy_path.read_text() == before and other.policy_requests[-1]["have_version"] is None
+
+
+def test_no_enrolment_never_deletes_the_policy_file(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(5)
+    before = pub.managed_policy_path.read_text()
+    (pub.key_dir / "enrollment.json").unlink(missing_ok=True)
+    for f in pub.key_dir.glob("*enroll*"):
+        f.unlink()
+    pub.poll_policy(force=True)
+    assert pub.managed_policy_path.read_text() == before
+
+
+def test_another_workspaces_policy_is_deleted_and_the_file_is_read_once(managed, monkeypatch):
+    pub, coriqo, clock, policy, apply = managed
+    apply(5)
+    _reenrol_as(pub, "beta_bank", "dev-b")
+    import byoai.integrations.shield as shield
+    reads = []
+    real = shield.load_managed_policy
+    monkeypatch.setattr(shield, "load_managed_policy", lambda *a, **k: reads.append(1) or real(*a, **k))
+    pub.poll_policy(force=True)
+    assert not pub.managed_policy_path.exists()
+    assert len(reads) <= 2          # one read for the check; apply_managed_envelope reads its own floor

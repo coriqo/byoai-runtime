@@ -30,7 +30,7 @@ const ack = async (answers, state, now = T0) => {
   const r = await S.stopAckOnce({ fetchImpl: c.fetchImpl, sign, subtle, device: DEVICE, state, now })
   return { ...r, calls: c.calls }
 }
-const ready = (o = {}) => ({ policy_at: T0, policy_version: 4, ...o })
+const ready = (o = {}) => ({ policy_at: T0, policy_version: 4, policy_device_id: DEVICE.device_id, ...o })
 
 describe('stopAckOnce', () => {
   it('sends the version with two fields and a frozen batch id, then never again', async () => {
@@ -138,5 +138,43 @@ describe('stopAckOnce', () => {
     const r = await ack([{ status: 200, body: {} }], ready({ policy_version: 5, stop_acked_version: 4 }))
     expect(r.calls[0].body.stop_ack.policy_version).toBe(5)
     expect(r.state.stop_acked_version).toBe(5)
+  })
+
+  it('a version read, or acknowledged, under another enrolment is never sent for this one', async () => {
+    const other = await ack([], ready({ policy_device_id: 'dev-old' }))
+    expect(other.outcome).toBe('nothing')
+    expect(other.calls).toEqual([])
+    // Acknowledged as the old device: the new one still owes its own acknowledgement.
+    const r = await ack([{ status: 200, body: {} }], ready({ stop_acked_version: 9, stop_ack_device_id: 'dev-old',
+      stop_ack_pending: { version: 4, applied_at: '2026-12-01T00:00:00Z', batch_id: 'b'.repeat(32) } }))
+    expect(r.calls).toHaveLength(1)
+    expect(r.calls[0].body.batch_id).not.toBe('b'.repeat(32))
+    expect(r.state).toMatchObject({ stop_acked_version: 4, stop_ack_device_id: DEVICE.device_id })
+  })
+
+  it('state from before policy_device_id existed is bound to this device, so an upgraded install acknowledges once', async () => {
+    const r = await ack([{ status: 200, body: {} }], { policy_at: T0, policy_version: 3 })
+    expect(r.calls).toHaveLength(1)
+    expect(r.calls[0].body.stop_ack.policy_version).toBe(3)
+    expect(r.state).toMatchObject({ policy_device_id: DEVICE.device_id, stop_acked_version: 3 })
+    // ... but not when the state already carries another device's mark.
+    const foreign = await ack([], { policy_at: T0, policy_version: 3, stop_ack_device_id: 'dev-old' })
+    expect(foreign.outcome).toBe('nothing')
+  })
+})
+
+describe('have_version across enrolments', () => {
+  const policyCall = async (state) => {
+    const c = coriqo([{ status: 200, body: { changed: false, version: 3 } }])
+    await S.uploadOnce({ fetchImpl: c.fetchImpl, sign, subtle, device: DEVICE, state, localCounts: { v: 1, days: {} }, tiers: {}, now: T0, save: async () => {} })
+    return c.calls.find((x) => x.url === '/v1/shield/policy').body
+  }
+  it('offers the stored version only when it was read under this device', async () => {
+    expect((await policyCall({ policy_version: 3, policy_device_id: DEVICE.device_id })).have_version).toBe(3)
+    expect((await policyCall({ policy_version: 3, policy_device_id: 'dev-old' })).have_version).toBeUndefined()
+    expect((await policyCall({ policy_version: 3, stop_ack_device_id: 'dev-old' })).have_version).toBeUndefined()
+  })
+  it('an install from before the binding existed still offers its version', async () => {
+    expect((await policyCall({ policy_version: 3 })).have_version).toBe(3)
   })
 })
