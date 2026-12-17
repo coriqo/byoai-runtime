@@ -270,4 +270,39 @@ describe('content.js: default deny for a blocked app (fetch, XHR and sendBeacon 
     expect(fw.WebSocket.prototype.send.call({ close() { closed++ } }, 'x')).toBeUndefined()
     expect(closed).toBe(1)
   })
+
+  it('a blocked row records the path only: no query or fragment text, in fetch, XHR and sendBeacon', async () => {
+    const p = page({ blocked_app: true })
+    const q = '?note=TOPSECRET123&k=sk-live-abc'
+    await p.win.fetch('https://claude.ai/api/telemetry' + q, { method: 'POST', body: 'x' })
+    xhr(p, 'POST', 'https://claude.ai/api/telemetry' + q, 'x')
+    p.win.navigator.sendBeacon('/api/telemetry' + q, 'x')
+    const rows = p.captured.filter((r) => r.verdict === 'blocked')
+    expect(rows).toHaveLength(3)
+    expect(rows.every((r) => r.wire === '/api/telemetry')).toBe(true)
+    expect(JSON.stringify(p.captured)).not.toMatch(/TOPSECRET|sk-live|note=/)
+  })
+
+  it('the address is read once: control characters, a fragment, a backslash, a relative path and dot segments are refused', async () => {
+    const p = page({ blocked_app: true })
+    for (const url of ['https://claude.ai/oauth/to\tken', 'https://claude.ai/oauth/to\nken', 'https://claude.ai/oauth/token\r',
+      'https://claude.ai/oauth/token#frag', 'https://claude.ai/oauth\\token', 'https://claude.ai/oauth/ token',
+      'oauth/token', './oauth/token', '../oauth/token', 'https://claude.ai/x/../oauth/token', 'https://claude.ai/oauth/token/..',
+      'http://[bad', '']) {
+      const res = await p.win.fetch(url, { method: 'POST', body: 'x' }).catch(() => ({ status: 'threw' }))
+      expect(res.status, url).toBe(403)
+    }
+    for (const bad of ['https://claude.ai/oauth/to\tken', 'oauth/token', 'https://claude.ai/oauth/token#f']) xhr(p, 'POST', bad, 'x')
+    expect(p.win.navigator.sendBeacon('/oauth/to\tken', 'x')).toBe(false)
+    expect(p.sent).toEqual([])
+    expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toEqual([])
+  })
+
+  it('the exact routes still pass as an absolute url, a path-absolute one, a protocol-relative one and with a query', async () => {
+    const p = page({ blocked_app: true })
+    for (const url of ['https://claude.ai/oauth/token', '/oauth/token', '//claude.ai/oauth/token', 'https://claude.ai/oauth/token?grant_type=code',
+      'https://CLAUDE.ai:443/oauth/token']) {
+      expect((await p.win.fetch(url, { method: 'POST', body: 'x' })).status, url).toBe(200)
+    }
+  })
 })

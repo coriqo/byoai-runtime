@@ -734,23 +734,40 @@
   const EXEMPT_BODY_MAX = 8 * 1024
   // Chat routes of an app whose sends the page-world governor does not inspect (Gemini's batch RPC), named for the record.
   const BLOCK_CHAT_PATHS = [...CHAT_PATHS, /\/_\/BardChatUi\/data\//]
-  function oddPath(path) {
-    const raw = String(path).split('?')[0].split('#')[0]
+  // The path of a url with its origin, query and fragment removed: all that a record about a blocked write may hold.
+  const recordPath = (url) => String(url).replace(/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^/?#]*/, '').split(/[?#]/)[0].slice(0, 60)
+  /*
+   * The one reading of a request's address. The url is parsed once, against the page's base, and the exemption looks
+   * only at that pathname. It is refused (null) when the raw text holds a control character, a space, a fragment or a
+   * backslash (a URL parser drops or rewrites those silently), when it cannot be parsed, or when the path as written
+   * differs from the path the parser resolved (dot segments, a relative path, a different base).
+   */
+  function normalPath(url) {
+    const raw = String(url)
+    if (/[\x00-\x20\x7f#\\]/.test(raw)) return null
+    let u
+    try { u = new URL(raw, document.baseURI) } catch { return null }
+    let rawPath = raw.split('?')[0]
+    const origin = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]*/.exec(rawPath) || /^\/\/[^/]*/.exec(rawPath)
+    if (origin) rawPath = rawPath.slice(origin[0].length) || '/'
+    return rawPath === u.pathname ? u.pathname : null
+  }
+  function oddPath(raw) {
     const low = raw.toLowerCase()
     if (!raw.startsWith('/') || raw.includes('//') || raw.includes('\\') || ['%2f', '%5c', '%2e', '%00', '%25'].some((x) => low.includes(x))) return true
     const segs = raw.split('/').slice(1)
     return segs.some((x) => x === '.' || x === '..') || (raw !== '/' && segs[segs.length - 1] === '')
   }
-  function blockedWrite(method, path, body) {
+  function blockedWrite(method, url, body) {
     const m = String(method).toUpperCase()
     if (READ_METHODS.includes(m)) return false
     const textBody = body == null || (typeof body === 'string' && body.length <= EXEMPT_BODY_MAX)
-    const raw = String(path).split('?')[0]
-    if (textBody && !oddPath(path) && !BLOCK_CHAT_PATHS.some((re) => re.test(raw)) &&
-        EXEMPT_ROUTES.some((e) => e.method === m && e.re.test(raw))) return false
+    const path = normalPath(url)
+    if (path !== null && textBody && !oddPath(path) && !BLOCK_CHAT_PATHS.some((re) => re.test(path)) &&
+        EXEMPT_ROUTES.some((e) => e.method === m && e.re.test(path))) return false
     return true
   }
-  const blockRowKind = (path, body) => (BLOCK_CHAT_PATHS.some((re) => re.test(String(path))) || body == null || typeof body === 'string'
+  const blockRowKind = (url, body) => (BLOCK_CHAT_PATHS.some((re) => re.test(recordPath(url))) || body == null || typeof body === 'string'
     ? 'browser.chat.request' : 'browser.chat.attachment')
 
   // Files are checked only where the user agreed and Shield governs the app.
@@ -907,8 +924,8 @@
         // stream, so it counts as a body that is not text. The record names the app, never the message or the file.
         const inReq = isRequestObject && !(init && init.body != null)
         const wb = inReq ? (input.body != null ? input.body : null) : body
-        if (blockedWrite(method, path, wb)) {
-          emit({ kind: blockRowKind(path, wb), app, wire: path.slice(0, 60), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+        if (blockedWrite(method, url, wb)) {
+          emit({ kind: blockRowKind(url, wb), app, wire: recordPath(url), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
           return Promise.resolve(refusal(['blocked_app']))
         }
       }
@@ -1064,10 +1081,10 @@
       // fall back to XHR after fetch refused it).
       try {
         const p = m && String(m.url).replace(/^https?:\/\/[^/]+/, '')
-        if (m && !m.held && config.consented && config.blocked_app && blockedWrite(m.method, p, body)) {
+        if (m && !m.held && config.consented && config.blocked_app && blockedWrite(m.method, m.url, body)) {
           // An administrator's order, as for fetch and whatever the body is (text, FormData, Blob, bytes): the page's
           // request fails like a refused one, and nothing is sent. Only the inspection below needs a string body.
-          emit({ kind: blockRowKind(p, body), app, wire: p.slice(0, 60), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+          emit({ kind: blockRowKind(m.url, body), app, wire: recordPath(m.url), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
           if (!m.sync) return failLikeNetwork(this)
           syncRefused = true // refused below, outside the try that keeps the page working
         } else if (m && !m.held && m.method === 'POST' && typeof body === 'string' && isChatPath(p)) {
@@ -1200,10 +1217,8 @@
       nav.sendBeacon = function (url, data) {
         try {
           if (config.consented && config.blocked_app) {
-            let bp = String(url)
-            try { const u = new URL(bp, location.href); bp = u.pathname + u.search } catch { /* keep as given: refused below */ }
-            if (blockedWrite('POST', bp, data)) {
-              emit({ kind: blockRowKind(bp, data), app, wire: bp.slice(0, 60), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+            if (blockedWrite('POST', url, data)) {
+              emit({ kind: blockRowKind(url, data), app, wire: recordPath(url), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
               return false
             }
           }
