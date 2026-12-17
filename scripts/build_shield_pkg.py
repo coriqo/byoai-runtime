@@ -45,7 +45,7 @@ def build(out_dir: Path = REPO / "dist", with_app: bool = True) -> Path:
         dest.mkdir(parents=True)
         # copyfile, not copy2: no extended attributes, so no "._" files in the package.
         shutil.copyfile(wheel, dest / wheel.name)
-        for name in ("install-for-user.sh", "uninstall.sh"):
+        for name in ("install-for-user.sh", "uninstall.sh", "claude-code-hooks.sh"):
             shutil.copyfile(MAC / name, dest / name)
             (dest / name).chmod(0o755)
         if with_app:

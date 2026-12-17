@@ -367,6 +367,22 @@ export function fetchCoriqo() {
   return get('/coriqo', ShieldCoriqo)
 }
 
+/** Programs with a connection open to an AI service, from the operating system's own list. */
+export const ShieldNetwork = z.object({
+  state: z.enum(['starting', 'watching', 'off', 'unsupported', 'error']),
+  checked_at: z.number().nullable(),
+  every_s: z.number().nullable(),
+  current: z.array(z.object({
+    program: z.string(), label: z.string(), host: z.string(),
+    match: z.enum(['program', 'address', 'shared_address']), last_seen: z.number(),
+  })),
+})
+export type ShieldNetwork = z.infer<typeof ShieldNetwork>
+
+export function fetchNetwork() {
+  return get('/network', ShieldNetwork)
+}
+
 /** One-time setup: a Coriqo admin mints an enrolment token; paste it here. */
 export function enrolWithCoriqo(next: { base_url: string; token: string }) {
   return post('/coriqo/enrol', next, ShieldCoriqoStatus)
@@ -443,6 +459,8 @@ export const ShieldApp = z.object({
   messages: z.number().int().nonnegative().optional(),
   approval: z.enum(['approved', 'unapproved', 'unreviewed']).optional(),
   installed: z.boolean().optional(),
+  /** Programs seen connected to this service by the network watch. */
+  programs: z.array(z.string()).optional(),
   coverage: z.object({ covered: z.boolean(), gaps: z.array(z.string()) }).optional(),
   policy: z.object({
     outcome: z.enum(['violation', 'no_violation_observed', 'insufficient_evidence']),

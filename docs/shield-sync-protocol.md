@@ -115,6 +115,13 @@ with `x-coriqo-device` and `x-coriqo-signature`.
   and confidence stay on the device, since the event schema has no field for
   them.
 
+  An `app_seen` event with `source: "desktop"` also comes from the network watch
+  (`shield_netwatch.py`): a program with a connection open to an AI service, at
+  most once per program, host and day. `app` is the program's id when it is a
+  known AI program (`claude_code`, `codex`, `cursor`, …), else the service's
+  catalog id or host. Another program's own file name is never sent, and neither
+  is a match on an address the service shares with other sites.
+
 - `flags` are rule ids from Shield's fixed rule set; the text a rule matched
   is never included.
 - `app` (for MCP clients) and `tool` are names a vendor chose, truncated to 40

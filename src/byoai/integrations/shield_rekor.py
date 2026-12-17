@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import threading
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from byoai._version import USER_AGENT
 from byoai.recorder.keys import DeviceKey
 from byoai.recorder.rekor_anchor import (
     AnchorKey,
@@ -51,7 +53,16 @@ def rekor_url_from_env(env: Mapping[str, str] | None = None) -> str | None:
 
 
 class RekorError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, retry_after: float = 0.0) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after  # seconds the log asked us to wait, 0 when it didn't
+
+
+def _retry_after(resp: Any) -> float:
+    try:
+        return min(max(float(resp.headers.get("retry-after", "")), 0.0), ANCHOR_EVERY_S)
+    except ValueError:  # absent, or a date: our own backoff is enough
+        return 0.0
 
 
 class RekorClient:
@@ -69,12 +80,13 @@ class RekorClient:
         same anchor public key as ``request``."""
         import httpx
 
-        with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
+        with httpx.Client(timeout=self.timeout, transport=self.transport,
+                          headers={"User-Agent": USER_AGENT}) as client:
             resp = client.post(f"{self.url}/api/v1/log/entries", json=request)
             if resp.status_code == 409:
                 return self._existing(client, resp, request)
         if resp.status_code != 201:
-            raise RekorError(f"Rekor answered {resp.status_code}")
+            raise RekorError(f"Rekor answered {resp.status_code}", retry_after=_retry_after(resp))
         return _one_entry(resp)
 
     def _existing(self, client: Any, resp: Any,
@@ -137,7 +149,8 @@ class RekorAnchorer:
 
     def __init__(self, *, device_key: DeviceKey, key_dir: Path, state_path: Path,
                  client: RekorClient, clock: Callable[[], float] = time.time,
-                 background: bool = True) -> None:
+                 background: bool = True, rand: Callable[[], float] = random.random) -> None:
+        self.rand = rand
         self.device_key = device_key
         self.key_dir = Path(key_dir)
         self.state_path = Path(state_path)
@@ -227,6 +240,8 @@ class RekorAnchorer:
             with self._lock:
                 self.state["attempts"] += 1
                 delay = min(BACKOFF_BASE_S * 2 ** (self.state["attempts"] - 1), BACKOFF_MAX_S)
+                # Spread out: when the public log comes back, not every computer asks at once.
+                delay = max(delay, getattr(exc, "retry_after", 0.0)) * (1 + self.rand() / 2)
                 self.state["next_try_at"] = now + delay
                 self.state["last_error"] = f"{type(exc).__name__}: {exc}"[:200]
                 self._save()

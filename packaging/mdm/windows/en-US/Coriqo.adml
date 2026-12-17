@@ -6,12 +6,15 @@
   <resources>
     <stringTable>
       <string id="SUPPORTED_Shield">Coriqo Shield 0.1.0 and later</string>
+      <string id="SUPPORTED_RequireAccount">Coriqo Shield versions that support RequireAccount (older versions ignore it)</string>
       <string id="Coriqo">Coriqo</string>
       <string id="Shield">Shield</string>
       <string id="EnrolToken">Enrolment token</string>
       <string id="EnrolToken_Help">The enrolment token from your Coriqo workspace (Devices, Enrol devices). At each logon Shield enrols the signed-in user with it, once. Treat it like a password: anyone with it can enrol a computer into your workspace until you revoke it.</string>
       <string id="ServerUrl">Coriqo server address</string>
       <string id="ServerUrl_Help">The Coriqo address Shield enrols with. Leave this policy unset for https://app.coriqo.io.</string>
+      <string id="RequireAccount">Require people to connect Shield to Coriqo</string>
+      <string id="RequireAccount_Help">Enabled: Shield asks the signed-in person to connect this computer to Coriqo, with no option to skip, and AI tools that check with Shield first can hold prompts until they do. Other AI tools are not stopped. Once connected, being offline does not block anyone. Works with or without an enrolment token. If you run your own Coriqo server, also set "Coriqo server address". Disabled or not configured: connecting is optional.</string>
     </stringTable>
     <presentationTable>
       <presentation id="EnrolToken"><textBox refId="EnrolToken"><label>Token:</label></textBox></presentation>

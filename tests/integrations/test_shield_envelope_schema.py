@@ -131,7 +131,7 @@ def test_frozen_interface_snapshot():
         "evidence_level": ["observed", "observed_requested", "inferred", "verified",
                            "unobservable_payload", "unattested"],
         "collector": ["browser_extension", "desktop_proxy", "mcp_interposer", "recorder",
-                      "governed_tool", "scanner"],
+                      "governed_tool", "scanner", "agent_hook", "agent_transcript"],
         "outcome": ["not_applicable", "unknown", "sent", "sent_redacted", "blocked", "cancelled",
                     "answered", "failed", "uploaded", "removed", "allowed", "denied"],
         "policy_action": ["none", "observe", "allow", "flag", "warn", "redact", "block",

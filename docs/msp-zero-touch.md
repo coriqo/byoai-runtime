@@ -173,6 +173,51 @@ writable by group or other, at `/etc/coriqo/shield/enrol.json` (Linux),
 The server address must start with `https://`. The full list of locations is in
 `CONFIGURATION.md`, "Shield enrolment by device-management tool".
 
+### Require people to connect (`RequireAccount`)
+
+By default, someone whose computer was not enrolled can choose *Skip for now* on Shield's
+connect page. To require a connection, set `RequireAccount` in the same managed place. It
+works with or without a token:
+
+| Platform | Where | Value |
+|---|---|---|
+| macOS | managed preference `com.coriqo.shield`, key `RequireAccount` | `<true/>` |
+| Windows | `HKLM\SOFTWARE\Policies\Coriqo\Shield`, `RequireAccount` | DWORD `1` |
+| macOS, Linux | `enrol.json`, key `require_account` | `true` |
+
+```powershell
+New-ItemProperty -Path $k -Name RequireAccount -Value 1 -PropertyType DWord -Force | Out-Null
+```
+
+The file must be owned by root and not writable by group or other. On Windows the JSON file
+is ignored for this setting, because Shield can't tell who wrote it; use the registry. Any
+other value counts as off, and `byoai-shield doctor` says why.
+
+**The setting must stay after enrolment.** The Jamf script above deletes `enrol.json` when it
+finishes. To keep the requirement, use the managed preference, or replace the `rm` line with:
+
+```sh
+printf '{"require_account":true,"server_url":"%s"}' "$SERVER" > "$DIR/enrol.json"
+```
+
+On Windows, remove only `EnrolToken`, as the script above does. `New-Item -Force` in that
+script clears the key first, so set `RequireAccount` after it.
+
+When it is on and the computer is not connected:
+
+- The connect page says the organisation requires it and has no Skip. An earlier skip no
+  longer counts. The menu bar or tray app opens the page once each time it starts; with a
+  token in place it first gives `enrol` about 3 minutes.
+- AI tools that check with Shield first can be held until the person connects. **Other AI
+  tools are not stopped.** Shield keeps its record on the computer either way.
+- The sign-in uses the `ServerUrl` set next to it (default `https://app.coriqo.io`), and the
+  person can't change it.
+
+Once connected, the person can't disconnect from Shield's page: an administrator removes the
+setting first, or revokes the device in Coriqo. A connected computer that is offline is never
+held. The setting does not check which workspace the person joined; pin that with
+`BYOAI_CORIQO_LINK_WORKSPACES`.
+
 ### Finding computers that are not enrolled (`discover --send`)
 
 For machines that never enrol, `byoai-shield discover --send` uploads a name-only report of the AI tools found

@@ -21,6 +21,9 @@ if [ $status -ne 0 ]; then
   echo "Coriqo Shield: install failed ($status). See $USER_HOME/.byoai/shield/installer.log"
   exit $status
 fi
+# Claude Code's hooks. Best effort: without them Shield reads Claude Code's session files,
+# which records but can't stop anything.
+/bin/sh "$HERE/claude-code-hooks.sh" || true
 # The menu bar app, when the package carries it: open it once now (it then opens at login),
 # after Shield answers (up to 20 seconds), so its window starts on the console.
 if [ -d "/Applications/Coriqo Shield.app" ]; then

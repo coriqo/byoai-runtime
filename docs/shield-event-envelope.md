@@ -41,7 +41,7 @@ All five core fields are required on an envelope row. The rest appear only when 
 | `envelope_version` | `1` or `2` | Format version. `2` only on a `browser.chat.request` that carries `text_hmac` (see below); every other row is `1`. |
 | `ai_event_type` | `ai.model.requested`, `ai.model.response`, `ai.tool_call.requested`, `ai.tool.result`, `ai.tool.executed`, `ai.data.attachment`, `ai.policy.enforced`, `ai.policy.evaluated`, `ai.app.discovered`, `ai.app.visited`, `ai.collector.health`, `ai.mcp.configured`, `ai.runtime.detected` | What the row records. |
 | `evidence_level` | `observed`, `observed_requested`, `inferred`, `verified`, `unobservable_payload`, `unattested` | How the collector knows it (below). |
-| `collector` | `browser_extension`, `desktop_proxy`, `mcp_interposer`, `recorder`, `governed_tool`, `scanner` | Who produced the observation. Today's ledger rows carry no such column; this is the provenance. |
+| `collector` | `browser_extension`, `desktop_proxy`, `mcp_interposer`, `recorder`, `governed_tool`, `scanner`, `agent_hook`, `agent_transcript` | Who produced the observation. Today's ledger rows carry no such column; this is the provenance. |
 | `policy_action` | `none`, `observe`, `allow`, `flag`, `warn`, `redact`, `block`, `pending_approval` | What policy **decided**. |
 | `outcome` | `not_applicable`, `unknown`, `sent`, `sent_redacted`, `blocked`, `cancelled`, `answered`, `failed`, `uploaded`, `removed`, `allowed`, `denied` | What **happened**. |
 | `app` | `^[a-z0-9_]{1,40}$` | App tag (`claude`, `chatgpt`, ...). Same values as `APP_LABEL`. Omitted when unknown: a real `desktop.meta` `not_covered` row has `app: null`, and the adapter leaves the key out rather than copy the null. |
@@ -165,6 +165,8 @@ Shield restarts).
 | recorder `tool_result` | `ai.tool.result` | `recorder` | `observed` |
 | recorder `tool_result` from `@governed_tool` | `ai.tool.executed` | `governed_tool` | `verified` |
 | recorder `mandate_verdict` | `ai.policy.evaluated` | `recorder` | `observed` |
+
+A `desktop.chat.request`, `desktop.verdict.denied`, `desktop.meta` or `tool.call` row can also come from Claude Code itself, without a proxy. Its `via` then names the collector: `claude_hook` is `agent_hook` (Claude Code's hooks asked Shield before going on) and `claude_transcript` is `agent_transcript` (Shield read it afterwards in Claude Code's session file, so nothing was enforced). `via` is not an envelope field.
 
 Derived events:
 

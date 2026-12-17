@@ -64,6 +64,7 @@ struct WebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView {
         let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
         view.setValue(false, forKey: "drawsBackground")
         view.load(URLRequest(url: url))
         return view
@@ -72,7 +73,7 @@ struct WebView: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {}
 
     /// Keep only Shield's own pages in the window; links elsewhere open in the browser.
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private let url: URL
         private var failures = 0
         init(url: URL) { self.url = url }
@@ -94,6 +95,16 @@ struct WebView: NSViewRepresentable {
                 NSWorkspace.shared.open(url)
             }
             decisionHandler(.cancel)
+        }
+
+        /// A button that opens a new page (Connect to Coriqo, Open Coriqo) opens it in the browser,
+        /// where the person's Coriqo sign-in is. WebKit only asks after a click, never for a script alone.
+        func webView(_ webView: WKWebView, createWebViewWith _: WKWebViewConfiguration,
+                     for action: WKNavigationAction, windowFeatures _: WKWindowFeatures) -> WKWebView? {
+            if let url = action.request.url, ["http", "https"].contains(url.scheme?.lowercased()) {
+                NSWorkspace.shared.open(url)
+            }
+            return nil
         }
 
         func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {

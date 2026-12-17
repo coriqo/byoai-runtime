@@ -44,6 +44,10 @@ def log_output_without_console(data_dir: Path = SHIELD_DIR) -> None:
 
 
 def main() -> None:
+    if sys.argv[1:2] == ["hook"]:
+        # Claude Code runs this on every prompt and tool call: first, and with light imports.
+        from byoai.integrations.shield_claude_hook import main as hook
+        hook(sys.argv[2:])
     if is_native_host_call(sys.argv):
         from byoai.integrations.shield_native import main as host
         host()

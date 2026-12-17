@@ -37,6 +37,10 @@ struct CoriqoStatus: Decodable {
     /// The person chose to carry on without Coriqo, so the menu offers a quiet Sign in
     /// instead of pressing them to connect. Missing from an older Shield: treated as false.
     let skipped: Bool?
+    /// The organisation requires this Mac to be connected. Missing from an older Shield: false.
+    let account_required: Bool?
+    /// IT's own enrolment may still connect this Mac with nobody signing in.
+    let enrol_token_waiting: Bool?
     let has_new: Bool?
     let last_sent_at: Double?
     let next_attempt_at: Double?
@@ -49,7 +53,7 @@ struct CoriqoStatus: Decodable {
 }
 
 enum ShieldState: Equatable {
-    case starting, protecting, attention(String), stopped
+    case starting, protecting, attention(String), accountRequired, stopped
 }
 
 @MainActor
@@ -76,7 +80,7 @@ final class ShieldModel: ObservableObject {
         didSet {
             // A "!" on the Dock icon (seen while the window is open) whenever something is wrong.
             switch state {
-            case .attention, .stopped: NSApp?.dockTile.badgeLabel = "!"
+            case .attention, .accountRequired, .stopped: NSApp?.dockTile.badgeLabel = "!"
             default: NSApp?.dockTile.badgeLabel = nil
             }
         }
@@ -86,6 +90,22 @@ final class ShieldModel: ObservableObject {
     @Published var updated: Date?
 
     private var timer: Timer?
+    private let launched = Date()
+    private var askedToConnect = false
+
+    /// Shield's own Coriqo page, in the browser.
+    static func openConnectPage() {
+        NSWorkspace.shared.open(URL(string: "coriqo/connect", relativeTo: base)!)
+    }
+
+    /// Opens the page at most once per launch when the organisation requires an account. With an
+    /// enrolment token from IT on this Mac, the enrolment at login (which waits up to 2 minutes)
+    /// gets to finish first, so most people never see the page.
+    private func askToConnectOnce(_ c: CoriqoStatus?) {
+        if askedToConnect || (c?.enrol_token_waiting == true && Date().timeIntervalSince(launched) < 180) { return }
+        askedToConnect = true
+        Self.openConnectPage()
+    }
 
     init() {
         Task { await refresh() }
@@ -106,11 +126,14 @@ final class ShieldModel: ObservableObject {
             feed = f; coriqo = c; updated = Date()
             if v?.tamper_evident == false {
                 state = .attention("The record on this Mac was changed outside Shield. Open Shield to see what changed.")
+            } else if c?.account_required == true && c?.connected == false {
+                state = .accountRequired
             } else if c?.needs_attention == true {
                 state = .attention(c?.last_error ?? "Coriqo needs attention.")
             } else {
                 state = .protecting
             }
+            if c?.account_required == true && c?.connected == false { askToConnectOnce(c) }
         } catch {
             _ = try? await vReq; _ = try? await cReq
             feed = nil; coriqo = nil

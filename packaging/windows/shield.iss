@@ -63,6 +63,9 @@ Filename: "{app}\byoai-shield.exe"; Parameters: "install-native-host --system"; 
 ; The computer's capture CA, trusted machine-wide and valid for AI hosts only, so no user
 ; is asked to trust a certificate (shield_machine_ca).
 Filename: "{app}\byoai-shield.exe"; Parameters: "capture --install-machine-ca"; Flags: runhidden waituntilterminated
+; Claude Code's hooks, as a file of our own in C:\Program Files\ClaudeCode\managed-settings.d
+; (shield_claude_hook). A failure is ignored: Shield then reads Claude Code's session files.
+Filename: "{app}\byoai-shield.exe"; Parameters: "hook claude-code --install-managed"; Flags: runhidden waituntilterminated
 ; Start Shield, the capture and the tray again for the person who installed or upgraded, so
 ; they need not sign out. Skipped when installed as SYSTEM (Intune): logon starts them then.
 Filename: "{app}\byoai-shield.exe"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
@@ -79,6 +82,7 @@ Filename: "{app}\byoai-shield.exe"; Parameters: "capture --stop"; Flags: runhidd
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM byoai-shield.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopShield"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM CoriqoShieldTray.exe"; Flags: runhidden waituntilterminated; RunOnceId: "StopTray"
 Filename: "{app}\byoai-shield.exe"; Parameters: "install-native-host --system --uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHost"
+Filename: "{app}\byoai-shield.exe"; Parameters: "hook claude-code --remove-managed"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveClaudeHooks"
 Filename: "{app}\byoai-shield.exe"; Parameters: "capture --remove-machine-ca"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveCA"
 
 [Code]

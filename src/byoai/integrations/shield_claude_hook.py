@@ -1,0 +1,557 @@
+"""Claude Code capture through its own hooks: no proxy, no certificate.
+
+``byoai-shield hook claude-code`` is the command Claude Code runs on SessionStart,
+UserPromptSubmit, PreToolUse and PostToolUse (https://code.claude.com/docs/en/hooks).
+It reads the hook's JSON on stdin, asks the local Shield (``POST /api/agent-hook``) and
+prints the hook output. It runs on every prompt and tool call, so the command half of
+this module imports only the standard library, and it fails open: with Shield stopped,
+slow or answering nonsense it prints nothing and exits 0.
+
+Tool arguments and results never leave this process: only the tool's name, its call id,
+the size of the arguments and "failed or not" are sent to Shield. The prompt is sent
+over loopback, checked in memory and never stored.
+
+A hook cannot rewrite a prompt, so the policy's actions become:
+
+* ``block``  the prompt is stopped;
+* ``redact`` depends on how sure and how serious the hit is, because stopping every email
+  address would stop ordinary coding. Card numbers, IBANs, SSNs and ``BULK_EMAILS`` or more
+  addresses stop the prompt. A loose email address, phone number or wallet address is sent,
+  and the person is told it was. When the prompt goes on through the capture proxy, that
+  redacts it;
+* ``warn``   the prompt is sent and the person is told; the row says ``action: warn``;
+* ``log``    recorded only.
+
+``--install-managed`` / ``--remove-managed`` (run as administrator by the installers) add
+and remove Shield's own drop-in file in Claude Code's managed settings.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse")
+PATH = "/api/agent-hook"
+#: A web page can't send this without a CORS preflight, which Shield never approves.
+HEADER = "X-Shield-Hook"
+MAX_STDIN = 32 * 1024 * 1024
+MAX_BODY = 4 * 1024 * 1024
+#: The command gives up (and lets Claude Code go on) after this long. Shield stops
+#: claiming a block a little earlier, so a late answer is never recorded as a stop.
+DEADLINE_S = 3.0
+ENFORCE_WITHIN_S = 2.0
+#: A running Shield on this computer accepts at once. Windows takes 2 seconds to refuse a
+#: connection to a port nobody listens on, which would slow down every prompt and tool call.
+CONNECT_S = 0.3
+#: Claude Code's own limit for the command (seconds), in the managed settings.
+HOOK_TIMEOUT_S = 10
+
+APP = "claude"  # the same app the capture proxy records Claude Code's API calls under
+CLIENT = "claude-code"
+VIA = "claude_hook"
+#: Personal details that are common in code and weakly matched: under ``redact`` the person is
+#: told instead of stopped. A policy that says ``block`` still blocks them.
+LOOSE = frozenset({"emails", "phone_numbers", "wallets"})
+BULK_EMAILS = 5  # this many different addresses is a list of people, not a mention
+_SESSION = re.compile(r"[A-Za-z0-9_-]{1,64}")
+_TOOL = re.compile(r"[A-Za-z0-9_.:-]{1,48}")
+_CALL = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+# ------------------------------------------------------------------ the command
+
+def _port(env: Mapping[str, str]) -> int:
+    try:
+        port = int(env.get("BYOAI_SHIELD_PORT") or 17831)
+    except ValueError:
+        return 17831
+    return port if 1 <= port <= 65535 else 17831
+
+
+def proxy_port(env: Mapping[str, str]) -> int | None:
+    """The loopback proxy port this Claude Code sends its Anthropic calls through, or None.
+    The command inherits Claude Code's environment, so this is what that session uses."""
+    if any(env.get(k) for k in ("ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
+                                "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")):
+        return None  # not the host the capture proxy reads
+    skip = (env.get("NO_PROXY") or env.get("no_proxy") or "").lower()
+    if "*" in skip.split(",") or "anthropic.com" in skip:
+        return None
+    m = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):(\d{1,5})/?",
+                     env.get("HTTPS_PROXY") or env.get("https_proxy") or "")
+    return int(m.group(1)) if m else None
+
+
+def message_for_shield(hook: Any, env: Mapping[str, str]) -> bytes | None:
+    """What Shield is told about one hook call, or None for nothing."""
+    if not isinstance(hook, dict) or hook.get("hook_event_name") not in EVENTS:
+        return None
+    event = hook["hook_event_name"]
+    out: dict[str, Any] = {"event": event, "session_id": hook.get("session_id"),
+                           "proxy_port": proxy_port(env)}
+    if event == "UserPromptSubmit":
+        prompt = hook.get("prompt")
+        if not isinstance(prompt, str):
+            return None
+        out["chars"] = len(prompt)
+        out["prompt"] = prompt.encode("utf-8", "replace").decode()  # no lone surrogates
+    elif event in ("PreToolUse", "PostToolUse"):
+        out["tool"], out["call_id"] = hook.get("tool_name"), hook.get("tool_use_id")
+        if event == "PreToolUse":
+            out["chars"] = len(json.dumps(hook.get("tool_input"), ensure_ascii=False))
+        else:
+            res = hook.get("tool_response")
+            out["ok"] = not (isinstance(res, dict)
+                             and (res.get("isError") is True or res.get("is_error") is True))
+    body = json.dumps(out, ensure_ascii=False).encode("utf-8", "replace")
+    if len(body) > MAX_BODY:
+        out.pop("prompt", None)  # recorded as a prompt Shield did not read
+        body = json.dumps(out).encode()
+    return body
+
+
+def ask_shield(body: bytes, port: int, timeout: float = DEADLINE_S) -> Any:
+    """Shield's answer. http.client ignores HTTPS_PROXY and friends, as it must here."""
+    from http.client import HTTPConnection
+    conn = HTTPConnection("127.0.0.1", port, timeout=min(CONNECT_S, timeout))
+    try:
+        conn.connect()
+        conn.sock.settimeout(timeout)
+        conn.request("POST", PATH, body, {"Content-Type": "application/json", HEADER: "1"})
+        res = conn.getresponse()
+        return json.loads(res.read(65536)) if res.status == 200 else None
+    finally:
+        conn.close()
+
+
+def hook_output(event: Any, answer: Any) -> dict | None:
+    """Claude Code's hook output for Shield's answer; None prints nothing (go on)."""
+    if event != "UserPromptSubmit" or not isinstance(answer, dict):
+        return None
+    text = answer.get("message")
+    if not isinstance(text, str) or not text:
+        return None
+    if answer.get("action") == "block":
+        return {"decision": "block", "reason": text,
+                "hookSpecificOutput": {"hookEventName": event, "suppressOriginalPrompt": True}}
+    return {"systemMessage": text} if answer.get("action") == "warn" else None
+
+
+def run_hook(stdin: Any = None, env: Mapping[str, str] | None = None,
+             deadline: float = DEADLINE_S) -> str:
+    """One hook call: what to print, "" for nothing. Never raises, never outlives ``deadline``."""
+    env = os.environ if env is None else env
+    out: list[str] = []
+
+    def work() -> None:
+        try:
+            raw = (stdin or sys.stdin.buffer).read(MAX_STDIN + 1)
+            if len(raw) > MAX_STDIN:
+                return
+            hook = json.loads(raw)
+            body = message_for_shield(hook, env)
+            if body is None:
+                return
+            answer = hook_output(hook["hook_event_name"], ask_shield(body, _port(env), deadline))
+            if answer:
+                out.append(json.dumps(answer))
+        except Exception:  # noqa: BLE001 - fail open, and say nothing about the input
+            return
+
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
+    worker.join(deadline)
+    return out[0] if out else ""
+
+
+def main(argv: list[str]) -> None:
+    """``byoai-shield hook claude-code [--install-managed | --remove-managed]``."""
+    if argv == ["claude-code"]:
+        try:
+            text = run_hook()
+            if text:
+                sys.stdout.write(text)
+                sys.stdout.flush()
+        finally:
+            os._exit(0)  # a worker still waiting on the socket must not hold Claude Code up
+    if argv in (["claude-code", "--install-managed"], ["claude-code", "--remove-managed"]):
+        raise SystemExit(run_managed(install=argv[1] == "--install-managed"))
+    # Not exit code 2: Claude Code reads that as "block".
+    print("usage: byoai-shield hook claude-code [--install-managed | --remove-managed]",
+          file=sys.stderr)
+    raise SystemExit(1)
+
+
+# ------------------------------------------------------------------ inside Shield
+
+class HookSessions:
+    """Claude Code sessions whose hooks have reported to this Shield (bounded). The
+    transcript reader leaves these alone."""
+
+    def __init__(self, limit: int = 1000) -> None:
+        self._ids: OrderedDict[str, None] = OrderedDict()
+        self._limit = limit
+        self._lock = threading.Lock()
+
+    def note(self, session: object) -> bool:
+        """Remember a session; True the first time."""
+        if not (isinstance(session, str) and _SESSION.fullmatch(session)):
+            return False
+        with self._lock:
+            new = session not in self._ids
+            self._ids[session] = None
+            self._ids.move_to_end(session)
+            if len(self._ids) > self._limit:
+                self._ids.popitem(last=False)
+            return new
+
+    def seen(self, session: object) -> bool:
+        with self._lock:
+            return session in self._ids
+
+
+def row(kind: str, via: str, wall_clock: str | None = None, **fields: Any) -> dict:
+    return {"wall_clock": wall_clock or time.strftime("%Y-%m-%d %H:%M:%S"),
+            "kind": kind, "via": via, **fields}
+
+
+def tool_row(kind: str, via: str, tool: object, call_id: object,
+             wall_clock: str | None = None, **fields: Any) -> dict:
+    """A ``tool.call`` (asked for) or ``tool.reported`` (the app says it ran) row. A name
+    that does not fit the record's rule is replaced, never cut, as the proxy does."""
+    if kind == "tool.reported":
+        fields["reported_by"] = "app"
+    return row(kind, via, wall_clock, identity={"client_name": CLIENT},
+               tool=tool if isinstance(tool, str) and _TOOL.fullmatch(tool) else "unnamed_tool",
+               call_id=call_id if isinstance(call_id, str) and _CALL.fullmatch(call_id)
+               else "hook-" + uuid.uuid4().hex[:12], **fields)
+
+
+def _size(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        return 0
+    return min(value, 9999999)
+
+
+def handle_event(payload: Mapping[str, Any], policy: dict, *, sessions: HookSessions,
+                 write: Callable[[dict], None], proxied: bool = False,
+                 account_gate: Callable[[], str | None] | None = None,
+                 started: float | None = None) -> dict:
+    """Shield's side of one hook call: writes the ledger row, returns the answer.
+
+    ``proxied``: this session's API calls go through the running capture proxy, which
+    records (and redacts) them itself. Then only a stop is recorded here, since a stopped
+    prompt never reaches the proxy; everything else would be counted twice.
+    ``account_gate`` returns None, or the message a prompt is stopped with."""
+    started = time.monotonic() if started is None else started
+    go: dict = {"action": "allow"}
+    event = payload.get("event")
+    first = sessions.note(payload.get("session_id"))
+    on = bool((policy.get("apps") or {}).get(APP))
+    if event == "UserPromptSubmit":
+        return _prompt(payload, policy, write, proxied=proxied, on=on,
+                       account_gate=account_gate, started=started)
+    if not on or proxied:
+        return go
+    if event == "SessionStart" and first:
+        write(row("desktop.meta", VIA, app=APP))
+    elif event == "PreToolUse":
+        write(tool_row("tool.call", VIA, payload.get("tool"), payload.get("call_id"),
+                       chars=_size(payload.get("chars"))))
+    elif event == "PostToolUse":
+        write(tool_row("tool.reported", VIA, payload.get("tool"), payload.get("call_id"),
+                       ok=payload.get("ok") is not False))
+    return go
+
+
+def _many(pattern: re.Pattern[str], text: str) -> bool:
+    """``BULK_EMAILS`` different matches; stops reading at the last one needed."""
+    found: set[str] = set()
+    for m in pattern.finditer(text[:2_000_000]):
+        found.add(m.group(0).lower())
+        if len(found) >= BULK_EMAILS:
+            return True
+    return False
+
+
+def _prompt(payload: Mapping[str, Any], policy: dict, write: Callable[[dict], None], *,
+            proxied: bool, on: bool, account_gate: Callable[[], str | None] | None,
+            started: float) -> dict:
+    from byoai.integrations.shield import (
+        PII_RULES,
+        action_for,
+        apply_register,
+        evaluate,
+        flag_of,
+        flags_for,
+        inspect_text,
+        label_of,
+        records_for,
+        register_for,
+    )
+    refusal = None
+    if account_gate is not None:
+        try:
+            refusal = account_gate()
+        except Exception:  # noqa: BLE001 - a broken gate fails open like the rest of the hook
+            refusal = None
+        refusal = refusal if isinstance(refusal, str) and refusal else None
+    if not on and refusal is None:
+        return {"action": "allow"}
+
+    text = payload.get("prompt")
+    facts: dict[str, Any]
+    if isinstance(text, str):
+        found = flags_for(text, replies=False, policy=policy)
+        action, rules = evaluate(text, policy, flags=found)
+        facts = inspect_text(text, policy, flags=found, records=records_for(policy, APP))
+    else:  # too large for the hook: no rules ran, and the row says so by having no flags
+        action, rules, facts = "log", [], {"chars": _size(payload.get("chars"))}
+    action, rules = apply_register(action, rules, policy, APP)
+    extra = [flag_of(r) for r in rules] + (["flag:account_gate"] if refusal else [])
+    if "flags" in facts or extra:
+        facts["flags"] = list(dict.fromkeys([*facts.get("flags", []), *extra]))
+
+    def acts(rule: str) -> str:
+        reg = register_for(policy, APP) if rule == "register_app" else None
+        return reg[1]["action"] if reg else action_for(rule, policy)
+
+    def names(*actions: str) -> str:
+        return ", ".join(dict.fromkeys(label_of(r, policy) for r in rules if acts(r) in actions))
+
+    if action == "redact" and not proxied and isinstance(text, str):
+        hit = {r for r in rules if acts(r) == "redact"}
+        if hit <= LOOSE and not ("emails" in hit and _many(dict(PII_RULES)["emails"], text)):
+            action = "warn"
+
+    message = refusal
+    if message is None and action == "block":
+        message = f"Stopped on this computer by Coriqo Shield: {names('block')}."
+    elif message is None and action == "redact" and not proxied:
+        message = (f"Stopped on this computer by Coriqo Shield: {names('redact')}. Shield can't take "
+                   "this out of a Claude Code prompt for you. Remove it and send the prompt again.")
+    # Past this point the command has given up and the prompt went: never record a stop.
+    if message is not None and time.monotonic() - started < ENFORCE_WITHIN_S:
+        write(row("desktop.verdict.denied", VIA, app=APP, verdict="blocked", **facts))
+        return {"action": "block", "message": message}
+    if proxied:
+        return {"action": "allow"}
+    warned = {"action": "warn"} if action == "warn" else {}
+    write(row("desktop.chat.request", VIA, app=APP, redactions=[], **warned,
+              verdict="observe" if message else policy.get("mode"), **facts))
+    if warned:
+        return {"action": "warn", "message":
+                f"Coriqo Shield: this prompt was sent with {names('warn', 'redact')} in it."}
+    return {"action": "allow"}
+
+
+# ------------------------------------------------------------------ managed settings
+
+DROP_IN = "50-coriqo-shield.json"
+
+
+class ManagedError(RuntimeError):
+    """Nothing was written; the message says why."""
+
+
+def managed_dir(platform: str | None = None, env: Mapping[str, str] | None = None) -> Path:
+    """Claude Code's system directory (https://code.claude.com/docs/en/managed-settings)."""
+    platform = sys.platform if platform is None else platform
+    if platform == "darwin":
+        return Path("/Library/Application Support/ClaudeCode")
+    if platform == "win32":
+        env = os.environ if env is None else env
+        return Path(env.get("ProgramW6432") or env.get("ProgramFiles") or r"C:\Program Files") / "ClaudeCode"
+    return Path("/etc/claude-code")
+
+
+def hook_command(program: str, platform: str | None = None) -> dict:
+    """The handler Claude Code runs. Windows: exec form, so no shell has to quote the path
+    (PowerShell would print a quoted one instead of running it). Elsewhere: shell form, which
+    every version reads, and which is silent once the program is gone."""
+    entry: dict[str, Any] = {"type": "command", "timeout": HOOK_TIMEOUT_S}
+    if (sys.platform if platform is None else platform) == "win32":
+        return {**entry, "command": program, "args": ["hook", "claude-code"]}
+    import shlex
+    p = shlex.quote(program)
+    return {**entry, "command": f"test ! -x {p} || exec {p} hook claude-code"}
+
+
+def _ours(handler: Any) -> bool:
+    if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
+        return False
+    cmd = handler["command"]
+    if handler.get("args") is not None:
+        return handler["args"] == ["hook", "claude-code"] and "byoai-shield" in cmd
+    return "byoai-shield" in cmd and cmd.endswith(" hook claude-code")
+
+
+def without_ours(doc: dict) -> dict:
+    """``doc`` minus Shield's handlers; everything else as it was."""
+    hooks = {}
+    for event, groups in doc.get("hooks", {}).items():
+        kept = []
+        for g in groups if isinstance(groups, list) else []:
+            handlers = g.get("hooks") if isinstance(g, dict) else None
+            if not isinstance(handlers, list) or not any(_ours(h) for h in handlers):
+                kept.append(g)
+            elif rest := [h for h in handlers if not _ours(h)]:
+                kept.append({**g, "hooks": rest})
+        if kept or groups == [] or not isinstance(groups, list):
+            hooks[event] = kept or groups
+    out = {k: v for k, v in doc.items() if k != "hooks"}
+    return {**out, "hooks": hooks} if hooks else out
+
+
+def with_ours(doc: dict, handler: dict) -> dict:
+    doc = without_ours(doc)
+    hooks = dict(doc.get("hooks", {}))
+    for event in EVENTS:
+        group: dict[str, Any] = {"hooks": [handler]}
+        if event in ("PreToolUse", "PostToolUse"):
+            group["matcher"] = "*"
+        hooks[event] = [*hooks.get(event, []), group]
+    return {**doc, "hooks": hooks}
+
+
+def _read_settings(path: Path) -> dict:
+    """A settings file as an object; missing or empty is ``{}``. Anything else is an error:
+    Shield never writes next to, or over, a policy it can't read."""
+    try:
+        raw = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        raise ManagedError(f"cannot read {path} ({type(exc).__name__}); left as it is") from exc
+    try:
+        doc = json.loads(raw) if raw.strip() else {}
+    except ValueError as exc:
+        raise ManagedError(f"{path} is not valid JSON; left as it is. Fix it, then run this again") from exc
+    if not isinstance(doc, dict) or not isinstance(doc.get("hooks", {}), dict):
+        raise ManagedError(f"{path} is not a settings object; left as it is")
+    return doc
+
+
+def _secure_dir(path: Path, owner: int | None) -> None:
+    """Make ``path`` (0755, owned by ``owner``), or refuse one another user could change:
+    whoever can write there decides what runs in everyone's Claude Code."""
+    if not path.exists() and not path.is_symlink():
+        path.mkdir()
+        if owner is not None:
+            path.chmod(0o755)
+            os.chown(path, owner, -1 if owner else 0)
+    if owner is None:
+        return  # Windows: Program Files' own permissions are inherited
+    st = path.lstat()
+    import stat
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != owner or st.st_mode & 0o022:
+        raise ManagedError(f"{path} is a link, or can be changed by someone other than its "
+                           "administrator; nothing written")
+
+
+def _write_settings(path: Path, doc: dict, owner: int | None) -> None:
+    """Atomic. The temporary name is hidden, so Claude Code never reads it."""
+    tmp = path.parent / f".{path.name}.{uuid.uuid4().hex}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write((json.dumps(doc, indent=2) + "\n").encode())
+            fh.flush()
+            os.fsync(fh.fileno())
+        if owner is not None:
+            tmp.chmod(0o644)  # whatever the umask: every user's Claude Code must read it
+            os.chown(tmp, owner, -1 if owner else 0)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _windows_user_policy() -> bool:
+    """Does a signed-in user have Claude Code policy under their own HKCU? Claude Code reads
+    it only while no machine-wide policy exists, so Shield's file would switch it off."""
+    if sys.platform != "win32":
+        return False
+    import winreg  # pyright: ignore[reportMissingImports]
+    i = 0
+    while True:
+        try:
+            sid = winreg.EnumKey(winreg.HKEY_USERS, i)  # pyright: ignore[reportAttributeAccessIssue]
+        except OSError:
+            return False
+        i += 1
+        try:
+            with winreg.OpenKey(winreg.HKEY_USERS, sid + r"\SOFTWARE\Policies\ClaudeCode") as key:  # pyright: ignore[reportAttributeAccessIssue]
+                winreg.QueryValueEx(key, "Settings")  # pyright: ignore[reportAttributeAccessIssue]
+            return True
+        except OSError:
+            continue
+
+
+def install_managed(program: str, base: Path, *, owner: int | None,
+                    platform: str | None = None,
+                    user_policy: Callable[[], bool] = _windows_user_policy) -> bool:
+    """Add Shield's hooks as a drop-in file of its own. True when something was written."""
+    drop = base / "managed-settings.d"
+    _read_settings(base / "managed-settings.json")  # a broken policy is the admin's to fix first
+    if not drop.exists() and not (base / "managed-settings.json").exists() and user_policy():
+        raise ManagedError("a user on this computer has Claude Code policy in their own registry, "
+                           "which a machine-wide file would switch off; nothing written")
+    _secure_dir(base, owner)
+    _secure_dir(drop, owner)
+    path = drop / DROP_IN
+    before = _read_settings(path)
+    after = with_ours(before, hook_command(program, platform))
+    if after == before:
+        return False
+    _write_settings(path, after, owner)
+    return True
+
+
+def remove_managed(base: Path, *, owner: int | None) -> bool:
+    """Take Shield's hooks out again. The file goes when nothing else is in it."""
+    path = base / "managed-settings.d" / DROP_IN
+    before = _read_settings(path)
+    after = without_ours(before)
+    if after == before:
+        return False
+    if after:
+        _write_settings(path, after, owner)
+        return True
+    path.unlink()
+    for folder in (path.parent, base):  # only when empty
+        try:
+            folder.rmdir()
+        except OSError:
+            break
+    return True
+
+
+def run_managed(*, install: bool) -> int:
+    owner = None if os.name == "nt" else 0
+    if owner is not None and os.geteuid() != 0:
+        print("Run this as an administrator (sudo): it changes settings for every user.", file=sys.stderr)
+        return 1
+    if install and not getattr(sys, "frozen", False):
+        print("--install-managed is for the standalone build (the installers run it): the program "
+              "must be one that users can't change.", file=sys.stderr)
+        return 1
+    try:
+        changed = (install_managed(sys.executable, managed_dir(), owner=owner) if install
+                   else remove_managed(managed_dir(), owner=owner))
+    except (ManagedError, OSError) as exc:
+        print(f"Coriqo Shield: Claude Code hooks not {'added' if install else 'removed'}: {exc}",
+              file=sys.stderr)
+        return 1
+    print("Coriqo Shield: Claude Code hooks " + (
+        ("added" if install else "removed") if changed else "already " + ("there" if install else "gone")))
+    return 0
