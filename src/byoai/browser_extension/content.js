@@ -67,11 +67,11 @@
    * heard from Shield yet, the privacy-first default applies: redact.
    */
   let config = { consented: false, mode: 'redact', apps: null, paused: [], chat_paths: [], actions: {}, files: {}, firm: false }
-  const { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime } = core
+  const { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, registerHits, redactWithRules, assessFiles, cleanMime } = core
     ? core.engine(RULES, () => config)
     : {
       SCAN_MAX: 2_000_000, ORDER: { log: 0, redact: 1, warn: 2, block: 3 }, cleanActions: () => ({}), cleanFiles: () => ({}),
-      passes: () => true, scan: () => [], redactWithRules: (t) => t,
+      passes: () => true, scan: () => [], registerHits: () => [], redactWithRules: (t) => t,
       // No checker: every file is stopped (level 2), never let through unread.
       assessFiles: async (_a, parts) => ({ facts: parts.map((p) => ({ name: p.name, mime: '', bytes: null, sha256: null,
         scanned: false, hits: [], unreadable: true })), labels: ['core_missing'], top: 2, level: () => 2, flagsOf: () => [] }),
@@ -254,7 +254,9 @@
     if (!config.consented) return { facts, raw }
     const model = isObj ? bodyModel(body) : ''
     if (model) facts.model = model // metadata the page's own request states, like chars
-    const hits = decide ? scan(decide) : []
+    // The register's decision never depends on readable text: a body with none (form-encoded, plain, a JSON array)
+    // to an app the firm restricts is stopped or warned about all the same.
+    const hits = decide ? scan(decide) : registerHits()
     const lastFlags = (text ? scan(text) : [])
     facts.flags = lastFlags.map((h) => `${h.tier}:${h.name}`) // last message, as Python
     if (oversize) facts.flags.push('flag:oversize')
@@ -324,23 +326,30 @@
   // Observe mode asks too: the relay records the firm flags (action 'log') and never changes the send, so a firm
   // rule that matches stays in the record while a firm is watching before it enforces.
   const firmNeeded = () => config.firm === true && governing()
+  // The text of a form-encoded body as the person typed it ("Project%20Falcon" is two words).
+  const plainOf = (str) => { try { return decodeURIComponent(str.replace(/\+/g, ' ')) } catch { return str } }
   function firmStage(sendId, raw) {
     const pass = Promise.resolve({ action: 'go', raw, count: 0 })
     // Observe mode never stops a send: a check that cannot be made lets it go unrecorded.
     const observing = config.mode === 'observe'
     const fail = (reason) => (observing ? { action: 'go', raw, count: 0 } : { action: 'block', reason })
     if (!firmNeeded()) return pass
-    let body
-    try { body = JSON.parse(raw) } catch { return pass }
-    if (!body || typeof body !== 'object' || Array.isArray(body)) return pass
+    // Every string of a JSON object or array; any other body (plain or form-encoded text, a bare JSON value) is
+    // checked whole, with its decoded form beside it.
+    let body = null
+    try { body = JSON.parse(raw) } catch { body = null }
+    const whole = !(body && typeof body === 'object')
     const texts = []
-    mapLeaves(body, (s) => { texts.push(s); return s })
+    if (whole) {
+      body = null
+      if (raw) { texts.push(raw); const plain = plainOf(raw); if (plain !== raw) texts.push(plain) }
+    } else mapLeaves(body, (s) => { texts.push(s); return s })
     if (!texts.length) return pass
     if (!port) return Promise.resolve(fail('no_relay'))
     return new Promise((resolve) => {
       // The relay's own bar times out at WARN_MS; this is the backstop if it never answers.
       const timer = setTimeout(() => { firmWaiting.delete(sendId); resolve(fail('no_relay')) }, WARN_MS + 5000)
-      firmWaiting.set(sendId, { resolve, timer, body, raw, size: texts.length, fail })
+      firmWaiting.set(sendId, { resolve, timer, body, raw, whole, texts, size: texts.length, fail })
       try { port.postMessage({ t: 'firm', id: sendId, texts }) } catch { relayGone() }
     })
   }
@@ -353,6 +362,11 @@
     if (c.action !== 'go') return w.resolve(w.fail())
     if (Array.isArray(c.texts)) {
       if (c.texts.length !== w.size || !c.texts.every((t) => typeof t === 'string')) return w.resolve(w.fail())
+      if (w.whole) {
+        // Only the text as sent can be rewritten; a change that only the decoded form has cannot be put back.
+        if (c.texts.some((t, k) => k > 0 && t !== w.texts[k])) return w.resolve(w.fail('unmappable'))
+        return w.resolve({ action: 'go', raw: c.texts[0], count: Number(c.count) || 0 })
+      }
       let i = 0
       mapLeaves(w.body, () => c.texts[i++])
       return w.resolve({ action: 'go', raw: JSON.stringify(w.body), count: Number(c.count) || 0 })
@@ -377,7 +391,7 @@
       try { port.postMessage({ t: 'firm-files', id, texts }) } catch { relayGone() }
     })
   }
-  const FIRM_HIT = /^(timeout:)?fr_[0-9a-f]{8}$/
+  const FIRM_HIT = /^((timeout:)?fr_[0-9a-f]{8}|unchecked)$/
   function firmFilesAnswered(c) {
     const w = typeof c.id === 'string' && firmFileWaiting.get(c.id)
     if (!w) return
@@ -440,35 +454,60 @@
     config.chat_paths.includes(String(path).split('?')[0])
   const orig = window.fetch
 
-  // A copy of fetch's arguments the page can no longer reach: init copied shallowly, its body an immutable string or a
-  // copy (bytes, FormData, URLSearchParams); a Blob is immutable already; a stream cannot be copied and is read first.
+  // A copy of a body the page can no longer reach: an immutable string or Blob as is, bytes, FormData and
+  // URLSearchParams copied; a stream cannot be copied (it is read first, and the text read is what is sent).
+  function snapshotBody(b) {
+    if (b == null) return b
+    if (isForm(b)) {
+      const fd = new FormData()
+      for (const [k, v] of b.entries()) fd.append(k, v)
+      return fd
+    }
+    if (isBytes(b)) return copyBytes(b)
+    if (tagOf(b) === '[object String]') return String(b)
+    if (tagOf(b) === '[object URLSearchParams]') return new window.URLSearchParams(b.toString())
+    // A Document is live: the page could edit it while the relay answers. Its serialised text is what is checked and sent.
+    if (b && b.nodeType === 9) { try { return new window.XMLSerializer().serializeToString(b) } catch { return b } }
+    return b
+  }
+  // A copy of fetch's arguments, taken synchronously at the top of the wrapper, before anything is read or awaited:
+  // init copied shallowly with its body and headers copied, a Request cloned. The caller's own objects are never sent.
   function snapshotArgs(input, init) {
     let i = input
-    try { if (typeof i !== 'string' && !(typeof Request !== 'undefined' && i instanceof Request)) i = String(i) } catch { /* keep */ }
+    try {
+      if (typeof Request !== 'undefined' && i instanceof Request) i = i.body ? i.clone() : i
+      else if (typeof i !== 'string') i = String(i)
+    } catch { /* keep */ }
     if (!init || typeof init !== 'object') return { input: i, init }
     const s = { ...init }
-    const b = s.body
-    if (b != null) {
-      if (isForm(b)) {
-        const fd = new FormData()
-        for (const [k, v] of b.entries()) fd.append(k, v)
-        s.body = fd
-      } else if (isBytes(b)) s.body = copyBytes(b)
-      else if (tagOf(b) === '[object String]') s.body = String(b)
-      else if (tagOf(b) === '[object URLSearchParams]') s.body = new window.URLSearchParams(b.toString())
-    }
+    if (s.body != null) s.body = snapshotBody(s.body)
     if (s.headers && typeof Headers !== 'undefined' && s.headers instanceof Headers) s.headers = new Headers(s.headers)
     else if (s.headers && typeof s.headers === 'object' && !Array.isArray(s.headers)) s.headers = { ...s.headers }
     else if (Array.isArray(s.headers)) s.headers = s.headers.map((h) => (Array.isArray(h) ? [...h] : h))
     return { input: i, init: s }
   }
 
+  // The body to send for the text `out`: the checked snapshot as it is when nothing changed, else the same kind of
+  // body carrying the rewritten text (FormData fields put back, everything else kept as it was).
+  function bodyFor(body, orig0, out) {
+    if (out === orig0) return body
+    if (isForm(body)) {
+      let red = {}
+      try { red = JSON.parse(out) } catch { /* keep the fields */ }
+      const next = new FormData()
+      for (const [k, v] of body.entries()) {
+        if (typeof v === 'string' && typeof red[k] === 'string') next.append(k, red[k])
+        else next.append(k, v, v && v.name)
+      }
+      return next
+    }
+    return tagOf(body) === '[object URLSearchParams]' ? new window.URLSearchParams(out) : out
+  }
+
   // One send whose body is in hand as a string: inspect, maybe rewrite,
   // ask or stop, record, then send.
-  function send(self, input0, init0, raw0, wire) {
-    // Taken now, before anything waits: the firm check and the warn bar take time, and the page can change its own
-    // init (or the body object in it) meanwhile. What is checked is what is sent.
-    const { input, init } = snapshotArgs(input0, init0)
+  function send(self, input, init, raw0, wire) {
+    // `input` and `init` are the snapshot taken at the top of the wrapper: what is checked is what is sent.
     // Ties this send's reply row to it, however many sends overlap.
     const sendId = newId()
     if (!firmNeeded()) return sendChecked(self, input, init, raw0, raw0, wire, sendId, 0)
@@ -517,20 +556,9 @@
 
   function go(self, input, init, raw, out, facts, sendId) {
     let args = [input, init]
-    if (out !== raw && init && isForm(init.body)) {
-      // A FormData chat body was checked as its text fields: put the
-      // redacted fields back, keep everything else as it was.
-      let red = {}
-      try { red = JSON.parse(out) } catch { /* keep the fields */ }
-      const next = new FormData()
-      for (const [k, v] of init.body.entries()) {
-        if (typeof v === 'string' && typeof red[k] === 'string') next.append(k, red[k])
-        else next.append(k, v, v && v.name)
-      }
-      args = [input, { ...init, body: next }]
-    } else if (out !== raw) {
+    if (out !== raw) {
       args = init && init.body != null
-        ? [input, { ...init, body: out }]
+        ? [input, { ...init, body: bodyFor(init.body, raw, out) }]
         : [new Request(input, { body: out }), init]
     }
     return orig.apply(self, args).then((res) => {
@@ -600,6 +628,8 @@
   const copyBytes = (b) => (ArrayBuffer.isView(b)
     ? new Uint8Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)).buffer
     : b.slice(0))
+  // A FormData that carries a file or Blob is an upload (checked as files, its text fields beside them).
+  const hasFileEntry = (b) => isForm(b) && [...b.values()].some((v) => typeof v !== 'string')
   const nameOf = (v) => (typeof v.name === 'string' && v.name ? v.name : null)
   /*
    * The files a body carries, or null when it is not an upload; `body` is what
@@ -614,11 +644,13 @@
     if (isForm(body)) {
       const snap = new FormData()
       const parts = []
+      const fields = [] // the text fields that travel with the files: the firm's rules read them too
       for (const [k, v] of body.entries()) {
         snap.append(k, v)
         if (typeof v !== 'string' && isBlob(v)) parts.push({ blob: v, name: nameOf(v) })
+        else if (typeof v === 'string') fields.push(v)
       }
-      return parts.length ? { parts, body: snap } : null
+      return parts.length ? { parts, body: snap, fields } : null
     }
     if (!known) return null
     const textPart = (str, mime, sendBody, scanText) => ({
@@ -648,7 +680,7 @@
    * 'cancel' and has already emitted one attachment row per file.
    */
   async function decideUpload(up) {
-    const { facts, labels, top, level, flagsOf } = await assessFiles(app, up.parts, firmFilesNeeded() ? firmFiles : undefined)
+    const { facts, labels, top, level, flagsOf } = await assessFiles(app, up.parts, firmFilesNeeded() ? firmFiles : undefined, up.fields)
     // One row per file; `verdictOf` gives each its own outcome.
     const finish = (verdictOf, out) => {
       // The app still shows a file whose upload was refused as attached;
@@ -794,15 +826,23 @@
            evidence_level: 'observed_requested' })
   }
 
-  // A body that is text however it was wrapped: a string, a String object, an
-  // ArrayBuffer or a typed array. Anything else returns null.
+  // A body that is text however it was wrapped, read at once: a string, a String object, an ArrayBuffer or typed
+  // array, URLSearchParams, a Document, or FormData (its text fields as one JSON object, the message). null when it
+  // cannot be read without waiting (a Blob, a stream) or is not text.
   function bodyText(b) {
     if (typeof b === 'string') return b
-    const tag = Object.prototype.toString.call(b)
+    const tag = tagOf(b)
     if (tag === '[object String]') return String(b)
     if (tag === '[object ArrayBuffer]' || ArrayBuffer.isView(b)) {
       try { return new TextDecoder().decode(b) } catch { return null }
     }
+    if (tag === '[object URLSearchParams]') return b.toString()
+    if (isForm(b)) {
+      const fields = {}
+      for (const [k, v] of b.entries()) if (typeof v === 'string') fields[k] = v
+      return JSON.stringify(fields)
+    }
+    if (b && b.nodeType === 9) { try { return new window.XMLSerializer().serializeToString(b) } catch { return null } }
     return null
   }
 
@@ -812,8 +852,8 @@
     return decideUpload(up).then((out) => {
       if (out === 'block' || out === 'cancel') return refuseFile()
       if (out === 'remove') return failed()
-      const args = up.body !== body ? [input, { ...init, body: up.body }] : [input, init]
-      return orig.apply(self, args)
+      // The snapshot's init, never the caller's: the body sent is the one that was checked.
+      return orig.apply(self, [input, { ...init, body: up.body }])
     })
   }
   // A fetch(Request): the body is read from a clone, and what is checked is
@@ -839,18 +879,28 @@
 
   // A chat body that couldn't be read: refused while Shield governs the app
   // (a page that retries in another form must not get an unchecked send).
-  function unreadableChat(self, input, init, path, consumed) {
-    const strict = governing() && config.mode !== 'observe'
+  // A body the page sent that could not be read or checked in time is refused while Shield governs the app.
+  const strictNow = () => governing() && config.mode !== 'observe'
+  function emitUnchecked(path, why) {
+    const strict = strictNow()
     emit({ kind: 'browser.chat.request', app, chars: null, wire: path.slice(0, 60),
-      ...(strict ? { verdict: 'blocked', flags: ['flag:unreadable'] } : {}) })
-    if (strict) return refusal(['unreadable'])
+      ...(strict ? { verdict: 'blocked', flags: [why || 'flag:unreadable'] } : {}) })
+    return strict
+  }
+  function unreadableChat(self, input, init, path, consumed) {
+    if (emitUnchecked(path)) return refusal(['unreadable'])
     return consumed ? null : orig.call(self, input, init)
   }
 
   // The checker didn't load (or the page put something in its place): say so once; sends are refused above.
   if (!core && covered) emit({ kind: 'browser.health.core_missing', app })
 
-  window.fetch = function (input, init) {
+  window.fetch = function (input0, init0) {
+    // (a) The snapshot comes first, before anything is read or awaited: the firm check and the warn bar take time and
+    // the page can change its init, its body object or its Request meanwhile. Only the snapshot is checked and sent.
+    let snap
+    try { snap = snapshotArgs(input0, init0) } catch { return strictNow() ? Promise.reject(new TypeError('Failed to fetch')) : orig.apply(this, arguments) }
+    const { input, init } = snap
     let url = ''
     try { url = typeof Request !== 'undefined' && input instanceof Request ? input.url : String(input) } catch { /* unreadable */ }
     const path = url.replace(/^https?:\/\/[^/]+/, '')
@@ -862,10 +912,10 @@
       const method = String((init && init.method) || (isRequestObject ? input.method : 'POST')).toUpperCase()
       const isChat = isChatPath(path)
       const body = init && init.body
+      // A Request carries its body itself (init.body absent): its clone is read.
+      const inRequest = isRequestObject && !(init && init.body != null)
       if (filesGoverned() && (method === 'POST' || method === 'PUT')) {
         const known = knownUploadEndpoint(method, url)
-        // A Request object carries its body itself (init.body absent): read a clone.
-        const inRequest = isRequestObject && !(init && init.body != null)
         if (!inRequest) {
           const up = uploadOf(body, known)
           if (up) return uploadFlow(this, input, init, up, body)
@@ -878,47 +928,37 @@
         canary(pathOnly)
       }
       if (method === 'POST' && isChat) {
-        const text = bodyText(body)
-        if (text !== null) return send(this, input, init, text, path)
-        if (typeof Blob !== 'undefined' && body instanceof Blob) {
-          // A Blob on a chat path is the message itself: read it to inspect it.
-          const self = this
-          return body.text().then(
-            (raw) => send(self, input, init, raw, path),
-            () => unreadableChat(self, input, init, path))
-        }
-        // Found live: after a refusal claude.ai resends the same message with a
-        // non-string body. A body that can't be read here must not go out
-        // unchecked while Shield governs the app: it is refused.
         const self = this
+        const text = bodyText(body)
+        if (text !== null) return send(self, input, init, text, path)
+        // Found live: after a refusal claude.ai resends the same message with a non-string body. A body that can't
+        // be read here must not go out unchecked while Shield governs the app: it is refused.
         const unreadable = () => unreadableChat(self, input, init, path, true)
-        if (isRequestObject && !(init && init.body)) {
-          // A Request carries its body as a stream. Read a copy, so the send
-          // can still be inspected and, when Shield says so, rewritten.
+        if (inRequest) {
+          // A Request carries its body as a stream: read a copy, so the send can still be inspected and rewritten.
           return input.clone().text().then(
             (raw) => send(self, input, init, raw, path),
             () => unreadable() || orig.call(self, input, init))
         }
-        if (body != null && !isForm(body)) {
-          // A stream, bytes or URLSearchParams: read it whole (a stream can be
-          // read only once), then send the text that was checked.
+        if (isBlob(body)) {
+          // A Blob is the message itself and is immutable: read it, send it as it was.
+          return body.text().then((raw) => send(self, input, init, raw, path), () => unreadableChat(self, input, init, path))
+        }
+        if (body != null) {
+          // A stream can be read only once: read it whole, then send the text that was checked.
           const next = { ...init, body: undefined }
           delete next.duplex
           return new Response(body).text().then(
             (raw) => send(self, input, { ...next, body: raw }, raw, path),
             () => unreadable() || Promise.reject(new TypeError('Failed to fetch')))
         }
-        if (isForm(body)) {
-          // FormData on a chat path: its text fields are the message. Check
-          // them as one body; rewrite them if redacted; file parts stay.
-          const fields = {}
-          for (const [k, v] of body.entries()) if (typeof v === 'string') fields[k] = v
-          const raw = JSON.stringify(fields)
-          return send(self, input, init, raw, path)
-        }
       }
-    } catch { /* capture must never break the chat */ }
-    return orig.apply(this, arguments)
+    } catch {
+      // Capture must never break the chat, but a check that threw is not a pass while Shield governs the app.
+      if (strictNow()) return Promise.reject(new TypeError('Failed to fetch'))
+    }
+    // Nothing to check, or checking is not required here: the snapshot goes, never the caller's live arguments.
+    return orig.call(this, input, init)
   }
 
   /*
@@ -959,10 +999,11 @@
       try { origAbort.call(xhr) } catch { /* not open */ }
       for (const t of [xhr.upload, xhr]) { if (t) { fire(t, 'error'); fire(t, 'loadend') } }
     }
-    // One chat body, checked by the page's own rules (the firm's came first), then sent or failed.
-    function chatXhr(xhr, body, p, firmCount, sendId) {
+    // One chat body, checked by the page's own rules (the firm's came first), then sent or failed. `body` is the
+    // snapshot, `orig0` its text and `raw` that text after the firm's redaction.
+    function chatXhr(xhr, body, orig0, raw, p, firmCount, sendId) {
       lastInspected = Date.now()
-      const r = inspect(body)
+      const r = inspect(raw)
       if (firmCount && (!r.facts.verdict || r.facts.verdict === config.mode)) r.facts.verdict = `redacted(${firmCount})`
       emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), send_id: sendId, ...r.facts,
         ...(r.warn ? { verdict: 'warned\u2192redacted', reason: 'xhr' } : {}) }, r.blocked ? '' : r.text)
@@ -972,37 +1013,44 @@
         return
       }
       const out = r.warn ? redactJsonBody(r.raw, r.warn.names).raw : r.raw
-      return origSend.call(xhr, out)
+      return origSend.call(xhr, bodyFor(body, orig0, out))
     }
-    XP.send = function (body) {
+    XP.send = function (body0) {
       const m = meta.get(this)
       let syncRefused = false
+      let body = body0
       // A chat send over XHR gets the same decision as over fetch (a page can
-      // fall back to XHR after fetch refused it).
+      // fall back to XHR after fetch refused it), whatever the body is.
       try {
         const p = m && String(m.url).replace(/^https?:\/\/[^/]+/, '')
-        if (m && !m.held && m.method === 'POST' && typeof body === 'string' && isChatPath(p)) {
-          if (!firmNeeded()) return chatXhr(this, body, p, 0, newId())
-          // The firm rules need the relay's answer, which a synchronous send cannot wait for: refused below.
-          if (m.sync) syncRefused = true
-          else {
+        if (m && !m.held && m.method === 'POST' && body0 != null && isChatPath(p) && !hasFileEntry(body0)) {
+          body = snapshotBody(body0) // (a) copied now: what is checked is what is sent
+          const now = bodyText(body)
+          const strict = strictNow()
+          if (now !== null && !firmNeeded()) return chatXhr(this, body, now, now, p, 0, newId())
+          // The firm rules need the relay's answer, and a Blob its read: a synchronous send can wait for neither.
+          if (m.sync) {
+            if (strict && (now === null || firmNeeded())) { emitUnchecked(p, now === null ? 'flag:unreadable' : 'firm:unchecked'); syncRefused = true }
+          } else if (now === null && !isBlob(body)) {
+            if (emitUnchecked(p)) { failLikeNetwork(this); return }
+          } else {
             const xhr = this
             const token = m.token
             const sendId = newId()
             m.held = true
-            firmStage(sendId, body).then((fs) => {
+            Promise.resolve(now !== null ? now : body.text()).then((orig0) => firmStage(sendId, orig0).then((fs) => {
               const cur = meta.get(xhr)
               if (cur !== m || cur.token !== token || xhr.readyState !== 1) return // aborted or reopened while held
               m.held = false
-              if (fs.action === 'go') return chatXhr(xhr, fs.raw, p, fs.count, sendId)
-              emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), send_id: sendId, chars: sentText(body).length || body.length,
+              if (fs.action === 'go') return chatXhr(xhr, body, orig0, fs.raw, p, fs.count, sendId)
+              emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), send_id: sendId, chars: sentText(orig0).length || orig0.length,
                 verdict: fs.action === 'cancel' ? 'warned\u2192cancelled' : 'blocked', ...(fs.reason ? { reason: fs.reason } : {}) })
               failLikeNetwork(xhr)
-            }, () => { if (meta.get(xhr) === m && m.token === token) { m.held = false; failLikeNetwork(xhr) } })
+            })).catch(() => { if (meta.get(xhr) === m && m.token === token) { m.held = false; failLikeNetwork(xhr) } })
             return
           }
         }
-      } catch { /* never break the page */ }
+      } catch { if (strictNow()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError') /* a check that threw is not a pass while governed */ }
       if (syncRefused) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
       if (m && m.held) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError')
       let up = null
@@ -1098,19 +1146,46 @@
     const nav = window.navigator
     const origBeacon = nav && nav.sendBeacon
     if (typeof origBeacon === 'function') {
-      nav.sendBeacon = function (url, data) {
+      // A beacon answers at once: it can't wait for the relay (the firm's rules) or to read a Blob.
+      function beaconChat(target, p, data0) {
+        const strict = strictNow()
+        const body = snapshotBody(data0)
+        const now = bodyText(body)
+        if (strict && (now === null || firmNeeded())) { emitUnchecked(p, now === null ? 'flag:unreadable' : 'firm:unchecked'); return false }
+        if (now === null) return undefined // observe or not governed: left alone
+        lastInspected = Date.now()
+        const r = inspect(now)
+        emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), send_id: newId(), ...r.facts,
+          ...(r.warn ? { verdict: 'warned\u2192redacted', reason: 'beacon' } : {}) }, r.blocked ? '' : r.text)
+        if (r.blocked) {
+          try { port && port.postMessage({ t: 'notice', message: true, labels: r.blocked, verdict: 'blocked' }) } catch { /* relay gone */ }
+          return false
+        }
+        const out = r.warn ? redactJsonBody(r.raw, r.warn.names).raw : r.raw
+        return origBeacon.call(nav, target, bodyFor(body, now, out))
+      }
+      nav.sendBeacon = function (url, data0) {
+        let target = ''
+        let data = data0
         try {
+          target = String(url) // (a) read now: what is checked is where it goes
+          data = snapshotBody(data0) // and what it carries
           if (filesGoverned()) {
-            const up = uploadOf(data, knownUploadEndpoint('POST', String(url)))
+            const up = uploadOf(data, knownUploadEndpoint('POST', target))
             if (up) {
               if (config.mode !== 'observe' && (config.files[app] === 'block' || registerStops())) { policyOnly(up.parts); return false }
-              decideUpload(up).then((out) => { if (out === 'go') origBeacon.call(nav, url, up.body) },
-                () => { if (config.mode === 'observe') origBeacon.call(nav, url, up.body) })
+              decideUpload(up).then((out) => { if (out === 'go') origBeacon.call(nav, target, up.body) },
+                () => { if (config.mode === 'observe') origBeacon.call(nav, target, up.body) })
               return true
             }
           }
-        } catch { /* never break the page */ }
-        return origBeacon.apply(this, arguments)
+          const p = target.replace(/^https?:\/\/[^/]+/, '')
+          if (data != null && !hasFileEntry(data) && isChatPath(p)) {
+            const r = beaconChat(target, p, data)
+            if (r !== undefined) return r
+          }
+        } catch { if (strictNow()) return false /* a check that threw is not a pass while governed */ }
+        return origBeacon.call(nav, target || url, data)
       }
     }
   } catch { /* no navigator */ }

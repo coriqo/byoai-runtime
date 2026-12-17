@@ -131,8 +131,13 @@
      * keyed HMAC-SHA256 digest per token, consecutive digests. A hit is {tier: 'firm', name: <rule id>}, so a
      * record carries `firm:<id>` and never the matched text. Synchronous on purpose: scan() is.
      */
-    const FIRM_MAX_TOKENS = 200_000
-    const FIRM_MAX_REGEX_INPUT = 200_000
+    // Everything is read up to these hard limits; past them the text is reported as not fully checked (a
+    // `firm:unchecked` hit, failing closed), never silently cut. Regex rules read overlapping windows so a match that
+    // straddles a window edge is still found (up to FIRM_REGEX_OVERLAP characters long).
+    const FIRM_MAX_TOKENS = 1_000_000
+    const FIRM_MAX_TEXT = 5_000_000
+    const FIRM_REGEX_WINDOW = 200_000
+    const FIRM_REGEX_OVERLAP = 8_000
     const K256 = new Uint32Array([
       0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
       0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
@@ -215,8 +220,8 @@
       for (const m of folded.matchAll(TOKEN_RX)) {
         const a = from ? from[m.index] : m.index
         const b = to ? to[m.index + m[0].length - 1] : m.index + m[0].length
+        if (out.length >= FIRM_MAX_TOKENS) { out.truncated = true; break }
         out.push([a, b, m[0]])
-        if (out.length >= FIRM_MAX_TOKENS) break
       }
       return out
     }
@@ -254,16 +259,21 @@
     }
     const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
     // [[start, end]] a regex rule matched, or null when it overran its budget. An overrun is reported for this text
-    // only: the rule is tried again on the next one, never switched off for the page.
+    // only: the rule is tried again on the next one, never switched off for the page. A long text is read in
+    // overlapping windows, each with its own time budget.
     function regexSpans(f, r, text) {
       if (r.skipped) return null
-      const t0 = now()
       const out = []
-      for (const m of text.slice(0, FIRM_MAX_REGEX_INPUT).matchAll(r.rx)) {
-        if (m[0].length) out.push([m.index, m.index + m[0].length])
+      const end = Math.min(text.length, FIRM_MAX_TEXT)
+      for (let from = 0; ; from += FIRM_REGEX_WINDOW - FIRM_REGEX_OVERLAP) {
+        const t0 = now()
+        for (const m of text.slice(from, from + FIRM_REGEX_WINDOW).matchAll(r.rx)) {
+          if (m[0].length) out.push([from + m.index, from + m.index + m[0].length])
+          if (now() - t0 > f.timeoutMs) return null
+        }
         if (now() - t0 > f.timeoutMs) return null
+        if (from + FIRM_REGEX_WINDOW >= end) break
       }
-      if (now() - t0 > f.timeoutMs) return null
       return out
     }
     function seqSpans(digs, spans, seqs) {
@@ -286,6 +296,7 @@
       const norm = normText(text)
       let toks = null
       let digs = null
+      let truncated = false
       const memo = new Map()
       const out = []
       for (const r of f.rules) {
@@ -293,28 +304,39 @@
         let spans
         if (r.rx || r.skipped) {
           if (r.skipped) { out.push({ rule: r, timeout: true, spans: [] }); continue }
+          if (norm.length > FIRM_MAX_TEXT) truncated = true
           const s = regexSpans(f, r, norm)
           if (s === null) { out.push({ rule: r, timeout: true, spans: [] }); continue }
           spans = s
         } else {
           if (!toks) {
             toks = tokenSpans(norm)
+            if (toks.truncated) truncated = true
             digs = toks.map((t) => { let d = memo.get(t[2]); if (d === undefined) { d = f.digest(t[2]); memo.set(t[2], d) } return d })
           }
           spans = seqSpans(digs, toks, r.seqs)
         }
         if (spans.length) out.push({ rule: r, timeout: false, spans })
       }
-      return { f, norm, hits: out }
+      return { f, norm, hits: out, truncated }
+    }
+    // What a part the firm's rules could not read in full does: the strictest of the rules' own actions, as for a
+    // regex that overran (a block or redact rule blocks, a warn rule warns, a flag-only rule logs). [] without rules.
+    function firmUnchecked() {
+      const f = firm()
+      if (!f || !f.rules.length) return []
+      const top = f.rules.reduce((m, r) => Math.max(m, ORDER[r.action === 'redact' ? 'block' : r.action]), 0)
+      const action = getConfig().mode === 'observe' ? 'log' : top >= ORDER.block ? 'block' : top === ORDER.warn ? 'warn' : 'log'
+      return [{ tier: 'firm', name: 'unchecked', action }]
     }
     function firmHits(text) {
       const run = firmRun(text, null)
       if (!run.hits) return []
-      return run.hits.map(({ rule, timeout }) => timeout
+      return (run.truncated ? firmUnchecked() : []).concat(run.hits.map(({ rule, timeout }) => timeout
         // Fail closed: a pattern that could not be checked in time acts as its rule would have: a block or redact rule
         // blocks (the text it should have caught is unknown), a warn rule warns, a flag-only rule logs.
         ? { tier: 'firm', name: `timeout:${rule.id}`, action: getConfig().mode === 'observe' || rule.action === 'log' ? 'log' : rule.action === 'warn' ? 'warn' : 'block' }
-        : { tier: 'firm', name: rule.id, action: getConfig().mode === 'observe' ? 'log' : rule.action })
+        : { tier: 'firm', name: rule.id, action: getConfig().mode === 'observe' ? 'log' : rule.action }))
     }
     // `[FIRM_n]` for each firm rule in `names` that matches; the text is the NFKC form only when something matched.
     function firmRedact(text, names, state, hit) {
@@ -332,10 +354,17 @@
       }
       if (!cuts.length) return text
       cuts.sort((x, y) => x[0] - y[0] || x[1] - y[1])
+      // Overlapping matches (the same match seen from two regex windows, or two rules) become one cut that reaches the
+      // furthest end, so no character of any match is left behind.
+      const merged = []
+      for (const c of cuts) {
+        const last = merged[merged.length - 1]
+        if (last && c[0] < last[1]) last[1] = Math.max(last[1], c[1])
+        else merged.push([...c])
+      }
       let out = ''
       let pos = 0
-      for (const [a, b, rep] of cuts) {
-        if (a < pos) continue
+      for (const [a, b, rep] of merged) {
         out += run.norm.slice(pos, a) + rep
         pos = b
       }
@@ -438,10 +467,11 @@
       return new TextDecoder('utf-8', { ignoreBOM: true }).decode(u)
     }
     // Valid UTF-8, or UTF-16 (with a mark, or by the zero-byte pattern): a bare upload that reads as text.
-    function readsAsText(bytes) {
+    // `partial` is for the head of a longer file: a character cut at the end is not a reason to say it is not text.
+    function readsAsText(bytes, partial) {
       const u = new Uint8Array(bytes)
       if (hasBom16(u) || utf16Guess(u)) return true
-      try { new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(u); return true } catch { return false }
+      try { new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(u, { stream: partial === true }); return true } catch { return false }
     }
     const hex = (buf) => Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, '0')).join('')
     const cleanMime = (m) => {
@@ -460,14 +490,22 @@
       return out
     }
 
+    const SNIFF = 65536
     async function fileFacts(part, sink) {
-      if (part.stream) return { name: null, mime: '', bytes: null, sha256: null, scanned: false, hits: registerHits() }
+      // A stream cannot be read without using it up: it is recorded as not checked (`unchecked`), and under the
+      // firm's rules that is a firm:unchecked hit (see assessFiles).
+      if (part.stream) return { name: null, mime: '', bytes: null, sha256: null, scanned: false, hits: registerHits(), unchecked: true }
       const buf = part.bytes ?? await part.blob.arrayBuffer()
       const mime = part.blob ? cleanMime(part.blob.type) : cleanMime(part.mime)
       const name = part.name
       const bytes = buf.byteLength
       const sha256 = hex(await crypto.subtle.digest('SHA-256', buf))
-      const scanned = bytes <= MAX_FILE_SCAN && (textLike(name, mime) || (part.raw === true && !name && readsAsText(buf)))
+      // Text by its name or declared type, or by its content whatever it is called: a renamed or mislabelled file
+      // is read the same.
+      const looksText = textLike(name, mime) || readsAsText(bytes <= SNIFF ? buf : buf.slice(0, SNIFF), bytes > SNIFF)
+      const scanned = bytes <= MAX_FILE_SCAN && looksText
+      // Text the rules could not read in full (too long to scan): the firm's rules treat it as unchecked.
+      const unchecked = looksText && !scanned
       let hits = []
       if (scanned) {
         const text = part.scanText !== undefined ? decodeText(buf) + '\n' + part.scanText : decodeText(buf)
@@ -476,7 +514,7 @@
       }
       // A file to an app on the firm's register is stopped or warned about, read or not (never scanFile's text rules only).
       hits.push(...registerHits())
-      return { name, mime, bytes, sha256, scanned, hits }
+      return { name, mime, bytes, sha256, scanned, hits, unchecked }
     }
 
     /*
@@ -505,7 +543,7 @@
      * decoded text (null for a part that was not read), it resolves to one list of firm hits ({name, action}) per part.
      * If it cannot answer, every part that has text gets a blocking firm hit (observe mode logs only, via fileAction).
      */
-    async function assessFiles(app_, parts, firmCheck) {
+    async function assessFiles(app_, parts, firmCheck, extraTexts) {
       const facts = []
       const texts = []
       for (const p of parts) {
@@ -519,18 +557,32 @@
           // the record, and let the file policy decide (warn asks, block stops).
           facts.push({ name: p.name, mime: p.blob ? cleanMime(p.blob.type) : cleanMime(p.mime),
             bytes: p.blob ? p.blob.size : (p.bytes ? p.bytes.byteLength : null), sha256: null, scanned: false,
-            hits: registerHits(), unreadable: true })
+            hits: registerHits(), unreadable: true, unchecked: true })
         }
       }
-      if (firmCheck && texts.some((t) => t !== null)) {
+      /*
+       * The firm's rules. Each part that could hold text is checked: its text when it was read, or null when it could
+       * not be (too long, a stream, unreadable), which is a firm:unchecked hit. Binary content is not text and is not
+       * asked about. `extraTexts` are text fields that travel with the files (a form's other fields): their hits are
+       * recorded on the first file. A world without the rules asks `firmCheck`; one with them answers here.
+       */
+      const slots = []
+      facts.forEach((f, i) => { if (texts[i] !== null || f.unchecked) slots.push({ f, text: texts[i] }) })
+      const extras = (extraTexts || []).filter((t) => typeof t === 'string' && t)
+      if (extras.length && facts.length) slots.push(...extras.map((t) => ({ f: facts[0], text: t, extra: true })))
+      if (slots.length && firmCheck) {
         let answer = null
-        try { answer = await firmCheck(texts) } catch { answer = null }
-        facts.forEach((f, i) => {
-          if (texts[i] === null) return
+        try { answer = await firmCheck(slots.map((x) => x.text)) } catch { answer = null }
+        slots.forEach((x, i) => {
           const hs = Array.isArray(answer) && Array.isArray(answer[i]) ? answer[i] : null
-          if (!hs) f.hits.push({ tier: 'firm', name: 'unchecked', action: 'block' })
-          else for (const h of hs) f.hits.push({ tier: 'firm', name: h.name, action: h.action })
+          if (!hs) x.f.hits.push({ tier: 'firm', name: 'unchecked', action: 'block' })
+          else for (const h of hs) x.f.hits.push({ tier: 'firm', name: h.name, action: h.action })
         })
+      } else if (slots.length) {
+        for (const x of slots) {
+          if (x.text === null) x.f.hits.push(...firmUnchecked())
+          else if (x.extra) x.f.hits.push(...firmHits(x.text))
+        }
       }
       const level = (f) => FILE_ORDER[fileAction(app_, f.hits)]
       const labels = []
@@ -545,7 +597,7 @@
       return { facts, labels, top, level, flagsOf }
     }
 
-    return { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, redactWithRules, assessFiles, cleanMime, firmHits, firmHmacHex: hmacSha256Hex, firmNormalise: normalise }
+    return { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, registerHits, redactWithRules, assessFiles, cleanMime, firmHits, firmUnchecked, firmHmacHex: hmacSha256Hex, firmNormalise: normalise }
   }
 
   Object.defineProperty(window, '__shieldCore', { value: Object.freeze({ engine }), writable: false, configurable: false })
