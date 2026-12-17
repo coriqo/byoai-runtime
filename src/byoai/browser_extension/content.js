@@ -66,7 +66,7 @@
    * paired Shield). Until it arrives nothing is rewritten; with no policy
    * heard from Shield yet, the privacy-first default applies: redact.
    */
-  let config = { consented: false, mode: 'redact', apps: null, paused: [], chat_paths: [], actions: {}, files: {}, firm: false }
+  let config = { consented: false, mode: 'redact', apps: null, paused: [], chat_paths: [], actions: {}, files: {}, firm: false, blocked_app: false }
   const { SCAN_MAX, ORDER, cleanActions, cleanFiles, passes, scan, registerHits, redactWithRules, assessFiles, cleanMime } = core
     ? core.engine(RULES, () => config)
     : {
@@ -108,6 +108,8 @@
         // Set by the relay when the firm's register lists this app: only the action crosses (see shield-register.js).
         register_app: c.register_app && (c.register_app.action === 'warn' || c.register_app.action === 'block')
           ? { action: c.register_app.action } : null,
+        // Set by the relay when a workspace administrator blocked this app (signed policy `blocked_apps`).
+        blocked_app: c.blocked_app === true,
       }
     } else if (c.t === 'firm-result') {
       firmAnswered(c)
@@ -474,7 +476,7 @@
   // same answer the desktop proxy gives.
   function refusal(rules) {
     return new Response(JSON.stringify({
-      error: { type: 'coriqo_shield_blocked', message: 'Stopped on this computer: ' + rules.map((r) => (r === 'register_app' ? "your firm's AI tool register restricts this app" : r)).join(', ') },
+      error: { type: 'coriqo_shield_blocked', message: 'Stopped on this computer: ' + rules.map((r) => (r === 'register_app' ? "your firm's AI tool register restricts this app" : r === 'blocked_app' ? 'your workspace administrator blocked this app' : r)).join(', ') },
     }), { status: 403, headers: { 'content-type': 'application/json', 'x-coriqo-shield': 'blocked' } })
   }
 
@@ -508,13 +510,17 @@
   // A copy of fetch's arguments, taken synchronously at the top of the wrapper, before anything is read or awaited:
   // init copied shallowly with its body and headers copied, a Request cloned. The caller's own objects are never sent.
   function snapshotArgs(input, init) {
+    // A failure here propagates: the caller refuses while Shield governs the app or an administrator blocks it, and
+    // otherwise sends the page's own arguments as main did. After this, input is a string or a Request, nothing else.
     let i = input
-    // The address is coerced once, here, and only the result is used: a coercion error is the page's, as native fetch
-    // would raise it, never a second read of a changing object.
-    if (!(typeof Request !== 'undefined' && i instanceof Request) && typeof i !== 'string') i = String(i)
-    else if (typeof i !== 'string') { try { i = i.body ? i.clone() : i } catch { /* keep */ } }
-    if (!init || typeof init !== 'object') return { input: i, init }
+    if (typeof Request !== 'undefined' && i instanceof Request) {
+      // A Request's url and method cannot change, so one whose body cannot be cloned is kept as it is: the send path
+      // then finds the body unreadable and refuses it where Shield governs the app.
+      try { i = i.body ? i.clone() : i } catch { /* keep the Request */ }
+    } else if (typeof i !== 'string') i = String(i)
+    if (!init || (typeof init !== 'object' && typeof init !== 'function')) return { input: i, init }
     const s = { ...init }
+    if (s.method !== undefined) s.method = String(s.method) // read once: the method checked is the method sent
     if (s.body != null) s.body = snapshotBody(s.body)
     if (s.headers && typeof Headers !== 'undefined' && s.headers instanceof Headers) s.headers = new Headers(s.headers)
     else if (s.headers && typeof s.headers === 'object' && !Array.isArray(s.headers)) s.headers = { ...s.headers }
@@ -815,6 +821,76 @@
     return act === 'allow' ? 'go' : 'block'
   }
 
+  /*
+   * An administrator's block (signed `blocked_apps`): default deny, as the Mac proxy does. While it is set for this
+   * page's app, every write (anything but GET, HEAD, OPTIONS) is refused except a short list of exact sign-in routes
+   * (the same anchored routes as `EXEMPT_WRITES` in shield_proxy.py; a test pins the two equal) with no body or a
+   * small text body. Any body that is not text (FormData, Blob, bytes, URLSearchParams, a stream, a Document) is
+   * refused even on those routes. A path that could be read two ways is never exempt. One helper for fetch, XHR and
+   * sendBeacon. Best effort: see docs/shield-sync-protocol.md.
+   */
+  const EXEMPT_ROUTES = [
+    ['^/(?:api/)?auth/(?:callback|signin|signout|session|csrf)$', 'POST'],
+    ['^/(?:api/)?(?:login|logout)$', 'POST'],
+    ['^/oauth/(?:authorize|token|callback)$', 'POST'],
+    ['^/api/organizations/[^/]+/usage$', 'POST'],
+  ].map(([src, method]) => ({ re: new RegExp(src), method }))
+  const READ_METHODS = ['GET', 'HEAD', 'OPTIONS']
+  const EXEMPT_BODY_MAX = 8 * 1024
+  // Chat routes of an app whose sends the page-world governor does not inspect (Gemini's batch RPC), named for the record.
+  const BLOCK_CHAT_PATHS = [...CHAT_PATHS, /\/_\/BardChatUi\/data\//]
+  // The path of a url with its origin, query and fragment removed: all that a record about a blocked write may hold.
+  // Derived from the parsed address, never the raw text: a data: URL, leading whitespace with userinfo or a backslash
+  // form cannot put text into a record. http(s) and ws(s) give the path only; any other scheme gives the scheme.
+  const recordPath = (url) => {
+    try {
+      if (url == null) return 'unparseable'
+      const u = new URL(String(url), document.baseURI)
+      return /^(https?|wss?):$/.test(u.protocol) ? u.pathname.slice(0, 60) : u.protocol
+    } catch { return 'unparseable' }
+  }
+  /*
+   * The one reading of a request's address. The url is parsed once, against the page's base, and the exemption looks
+   * only at that pathname. It is refused (null) when the raw text holds a control character, a space, a fragment or a
+   * backslash (a URL parser drops or rewrites those silently), when it cannot be parsed, or when the path as written
+   * differs from the path the parser resolved (dot segments, a relative path, a different base).
+   */
+  function normalPath(url) {
+    const raw = String(url)
+    if (/[\x00-\x20\x7f#\\]/.test(raw)) return null
+    let u
+    try { u = new URL(raw, document.baseURI) } catch { return null }
+    let rawPath = raw.split('?')[0]
+    const origin = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/]*/.exec(rawPath) || /^\/\/[^/]*/.exec(rawPath)
+    if (origin) rawPath = rawPath.slice(origin[0].length) || '/'
+    return rawPath === u.pathname ? u.pathname : null
+  }
+  function oddPath(raw) {
+    const low = raw.toLowerCase()
+    if (!raw.startsWith('/') || raw.includes('//') || raw.includes('\\') || ['%2f', '%5c', '%2e', '%00', '%25'].some((x) => low.includes(x))) return true
+    const segs = raw.split('/').slice(1)
+    return segs.some((x) => x === '.' || x === '..') || (raw !== '/' && segs[segs.length - 1] === '')
+  }
+  function blockedWrite(method, url, body) {
+    const m = String(method).toUpperCase()
+    if (READ_METHODS.includes(m)) return false
+    const textBody = body == null || (typeof body === 'string' && body.length <= EXEMPT_BODY_MAX)
+    const path = normalPath(url)
+    if (path !== null && textBody && !oddPath(path) && !BLOCK_CHAT_PATHS.some((re) => re.test(path)) &&
+        EXEMPT_ROUTES.some((e) => e.method === m && e.re.test(path))) return false
+    return true
+  }
+  const blockRowKind = (url, body) => (BLOCK_CHAT_PATHS.some((re) => re.test(recordPath(url))) || body == null || typeof body === 'string'
+    ? 'browser.chat.request' : 'browser.chat.attachment')
+  // One record for a refused write: the app, the path and the verdict, never the message, the file or the query. It
+  // never throws, so a failing record cannot undo the refusal. `kind` forces the row kind (an upload is an attachment).
+  const blockedOn = () => config.consented === true && config.blocked_app === true
+  function emitBlocked(url, body, kind) {
+    try {
+      emit({ kind: kind || blockRowKind(url, body), app, wire: recordPath(url), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+    } catch { /* the refusal stands */ }
+  }
+
   // Files are checked only where the user agreed and Shield governs the app.
   const filesGoverned = () => config.consented && !config.paused.includes(app) && (config.apps === null || config.apps[app] === true)
 
@@ -982,7 +1058,7 @@
     // (a) The snapshot comes first, before anything is read or awaited: the firm check and the warn bar take time and
     // the page can change its init, its body object or its Request meanwhile. Only the snapshot is checked and sent.
     let snap
-    try { snap = snapshotArgs(input0, init0) } catch (e) { return Promise.reject(e) }
+    try { snap = snapshotArgs(input0, init0) } catch { return strictNow() || blockedOn() ? Promise.reject(new TypeError('Failed to fetch')) : orig.apply(this, arguments) /* an ungoverned app sends as main did */ }
     const { input, init } = snap
     let url = ''
     try { url = typeof Request !== 'undefined' && input instanceof Request ? input.url : String(input) } catch { /* unreadable */ }
@@ -997,6 +1073,16 @@
       const body = init && init.body
       // A Request carries its body itself (init.body absent): its clone is read.
       const inRequest = isRequestObject && !(init && init.body != null)
+      if (config.consented && config.blocked_app) {
+        // An administrator's order (default deny, see blockedWrite): refused before anything else looks at the request,
+        // whatever the mode and whatever `apps` says. A person's pause does not lift it. A Request object's body is a
+        // stream, so it counts as a body that is not text. The record names the app, never the message or the file.
+        const wb = inRequest ? (input.body != null ? input.body : null) : body
+        if (blockedWrite(method, url, wb)) {
+          emitBlocked(url, wb)
+          return Promise.resolve(refusal(['blocked_app']))
+        }
+      }
       if (filesGoverned() && (method === 'POST' || method === 'PUT')) {
         const known = knownUploadEndpoint(method, url)
         if (!inRequest) {
@@ -1039,7 +1125,7 @@
       }
     } catch {
       // Capture must never break the chat, but a check that threw is not a pass while Shield governs the app.
-      if (strictNow()) return Promise.reject(new TypeError('Failed to fetch'))
+      if (strictNow() || blockedOn()) return Promise.reject(new TypeError('Failed to fetch'))
     }
     // Nothing to check, or checking is not required here: the snapshot goes, never the caller's live arguments.
     return orig.call(this, input, init)
@@ -1051,6 +1137,39 @@
    * straight to the original send, untouched. State is per open(): a held body
    * is never sent after the page aborts or opens the request again.
    */
+  /*
+   * WebSocket: a socket carries chat too. While an administrator has blocked this app, a new socket is refused
+   * and a send on one opened earlier (before the policy arrived) is dropped and the socket closed. The record names
+   * the app only. Without the block nothing changes.
+   */
+  function armWebSocket(w) {
+    try {
+      if (!w || typeof w.WebSocket !== 'function' || w.__shieldWsPatched) return
+      Object.defineProperty(w, '__shieldWsPatched', { value: true })
+      const OrigWS = w.WebSocket
+      const origWsSend = OrigWS.prototype.send
+      const wsBlocked = () => config.consented === true && config.blocked_app === true
+      OrigWS.prototype.send = function () {
+        if (wsBlocked()) {
+          emit({ kind: 'browser.chat.request', app, wire: 'websocket', chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+          try { this.close(1000, 'blocked') } catch { /* already closed */ }
+          return undefined
+        }
+        return origWsSend.apply(this, arguments)
+      }
+      w.WebSocket = new Proxy(OrigWS, {
+        construct(target, args, newTarget) {
+          if (wsBlocked()) {
+            emit({ kind: 'browser.chat.request', app, wire: 'websocket', chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+            throw new w.DOMException('Shield: your workspace administrator blocked this app', 'SecurityError')
+          }
+          return Reflect.construct(target, args, newTarget)
+        },
+      })
+    } catch { /* a frame going away, or a socket-less page: nothing to arm */ }
+  }
+  armWebSocket(window)
+
   if (typeof XMLHttpRequest !== 'undefined') {
     const XP = XMLHttpRequest.prototype
     const origOpen = XP.open
@@ -1058,23 +1177,23 @@
     const origAbort = XP.abort
     const meta = new WeakMap()
     XP.open = function (method, url) {
-      // Each argument is coerced once and the same primitives go to the native call and into the record, so an object
+      // Every argument is coerced once and the same primitives go to the native call and into the record, so an object
       // whose toString changes per call cannot make the recorded address differ from the requested one. A coercion
-      // error propagates as native open would raise it, before any record is changed. The record is made before the
-      // native call, which fires readystatechange synchronously (a handler may send() at once), and put back if the
-      // native open throws.
+      // error propagates as native open would raise it, before any record is changed (no record then: a later send
+      // is refused while governed or blocked, see send). The record is made before the native call, which fires
+      // readystatechange synchronously (a handler may send() at once and is checked against this record); a failed
+      // native open puts back what was there, unless a newer open() has recorded since.
       const a = [...arguments]
       if (a.length > 0) a[0] = String(method)
       if (a.length > 1) a[1] = String(url)
       if (a.length < 2) return origOpen.apply(this, a) // native raises its TypeError
       // The credentials are coerced here too (null and undefined stay as they are, as native reads them), so no page
       // code runs between the record and the native call except the readystatechange event.
-      for (const i of [3, 4]) if (a.length > i && a[i] != null) a[i] = String(a[i])
+      for (const i of [3, 4]) if (a.length > i && a[i] !== null && a[i] !== undefined) a[i] = String(a[i])
       const prev = meta.get(this)
       // sync follows the native coercion: false, 0, '' and null all mean synchronous
       const rec = { method: a[0].toUpperCase(), url: a[1], sync: a.length > 2 && !a[2], token: {}, held: false }
       meta.set(this, rec)
-      // A failed open puts back what was there, unless a newer open() has recorded since.
       try { return origOpen.apply(this, a) } catch (e) { if (meta.get(this) === rec) { if (prev) meta.set(this, prev); else meta.delete(this) } throw e }
     }
     XP.abort = function () {
@@ -1150,11 +1269,19 @@
       }
       let syncRefused = false
       let body = body0
+      // No record of the open (it threw or was never made) is not a pass while governed or blocked.
+      if (!m && (strictNow() || blockedOn())) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
       // A chat send over XHR gets the same decision as over fetch (a page can
       // fall back to XHR after fetch refused it), whatever the body is.
       try {
         const p = m && String(m.url).replace(/^https?:\/\/[^/]+/, '')
-        if (m && !m.held && m.method === 'POST' && body0 != null && isChatPath(p) && !hasFileEntry(body0)) {
+        if (m && !m.held && config.consented && config.blocked_app && blockedWrite(m.method, m.url, body0)) {
+          // An administrator's order, as for fetch and whatever the body is (text, FormData, Blob, bytes): the page's
+          // request fails like a refused one, and nothing is sent. Only the inspection below needs a string body.
+          emitBlocked(m.url, body0)
+          if (!m.sync) return failLikeNetwork(this)
+          syncRefused = true // refused below, outside the try that keeps the page working
+        } else if (m && !m.held && m.method === 'POST' && body0 != null && isChatPath(p) && !hasFileEntry(body0)) {
           body = snapshotBody(body0) // (a) copied now: what is checked is what is sent
           const now = bodyText(body)
           const strict = strictNow()
@@ -1181,12 +1308,14 @@
             return
           }
         }
-      } catch { if (strictNow()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError') /* a check that threw is not a pass while governed */ }
+      } catch { if (strictNow() || blockedOn()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError') /* a check that threw is not a pass while governed or blocked */ }
       if (syncRefused) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
       if (m && m.held) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError')
       let up = null
       try {
-        if (m && filesGoverned() && (m.method === 'POST' || m.method === 'PUT')) {
+        const blockedApp = config.consented && config.blocked_app
+        // An administrator's block looks at every upload, whether or not Shield governs the app's files.
+        if (m && (filesGoverned() || blockedApp) && (m.method === 'POST' || m.method === 'PUT')) {
           const known = knownUploadEndpoint(m.method, m.url)
           // The same snapshot fetch checks: a String object, a text-only form or a mutable buffer is read as it is now
           // and that copy is what goes out.
@@ -1209,8 +1338,15 @@
         }
       } catch {
         // A check that threw is not a pass while governed.
-        if (config.mode !== 'observe' && filesGoverned()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
+        // Blocked by an administrator: refused in every mode.
+        if ((config.mode !== 'observe' && filesGoverned()) || blockedOn()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
         up = null
+      }
+      if (up && config.consented && config.blocked_app) {
+        // The same order for a file the page uploads over XHR: nothing leaves, and the page's request fails.
+        emitBlocked(m.url, null, 'browser.chat.attachment')
+        if (m.sync) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
+        return failLikeNetwork(this)
       }
       if (!up) return origSend.apply(this, arguments)
       const xhr = this
@@ -1253,6 +1389,7 @@
       void w.document // throws for a cross-origin frame: not ours to reach, and its sends aren't this page's
       Object.defineProperty(w, '__shieldCapturePatched', { value: true })
       w.fetch = window.fetch
+      armWebSocket(w) // a frame's own constructor and send are gated by the same block
       if (typeof XMLHttpRequest !== 'undefined' && w.XMLHttpRequest) {
         const P = w.XMLHttpRequest.prototype
         const XP = XMLHttpRequest.prototype
@@ -1328,9 +1465,25 @@
       nav.sendBeacon = function (url, data0) {
         let target = ''
         let data = data0
+        let read = false
+        // An administrator's block is decided first, in its own guarded step: while it is set, anything that throws
+        // (reading the url, copying the body, parsing, recording) refuses the beacon, whatever the mode or any pause.
+        // The url and the body are read ONCE, here, and these exact values are what is checked and what is sent: a url
+        // whose toString changes, or a body that changes, between a check and a send cannot slip past it.
+        if (blockedOn()) {
+          try {
+            target = String(url)
+            data = snapshotBody(data0)
+            read = true
+            if (blockedWrite('POST', target, data)) { emitBlocked(target, data); return false }
+          } catch { emitBlocked(null, null); return false }
+        }
         try {
-          target = String(url) // (a) read now: what is checked is where it goes
-          data = snapshotBody(data0) // and what it carries
+          if (!read) {
+            target = String(url) // (a) read now: what is checked is where it goes
+            data = snapshotBody(data0) // and what it carries
+            read = true // decided on this alone: an empty url must not fall through to the live one
+          }
           if (filesGoverned()) {
             const up = uploadOf(data, knownUploadEndpoint('POST', target))
             if (up && !(up.textOnly && isChatPath(target.replace(/^https?:\/\/[^/]+/, '')))) {
@@ -1345,11 +1498,10 @@
             const r = beaconChat(target, p, data)
             if (r !== undefined) return r
           }
-        } catch (e) {
-          if (strictNow()) return false /* a check that threw is not a pass while governed */
-          if (!target) throw e // the destination could not be read: the error native coercion gives, never a second read
-        }
-        return origBeacon.call(nav, target, data)
+        } catch { if (strictNow() || blockedOn()) return false /* a check that threw is not a pass while governed or blocked */ }
+        // Always the checked values. Only when nothing could be read at all (an app that is not blocked) does main's
+        // behaviour stand: the native call is given the page's own arguments and fails as it would have.
+        return read ? origBeacon.call(nav, target, data) : origBeacon.call(nav, url, data)
       }
     }
   } catch { /* no navigator */ }

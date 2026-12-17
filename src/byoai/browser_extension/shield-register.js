@@ -133,7 +133,35 @@
       : { keep_text: false, scope_keep_text: false, retention_days: DEFAULT_DAYS, scope: null, set_by: null }
   }
 
-  var api = { cleanScope: cleanScope, appNames: appNames, scopeFor: scopeFor, RETENTION: RETENTION, MAX_ENTRIES: MAX_ENTRIES, normalise: normalise, hostNames: hostNames, clean: clean, match: match, decide: decide }
+  // ---- Blocked apps (ESP-5): the signed policy's `blocked_apps`, a sorted list of app names (each a key of the same
+  // policy's `apps`) a workspace administrator blocked. Shield (the Mac) has already cleaned it; this is the same rule
+  // again, so a garbage value from anywhere blocks nothing. `apps: {name: false}` still means "not checked"; a blocked
+  // app is refused whatever it says. null when nothing is left (absent and [] are both "no block").
+  var BLOCKED_MAX = 50
+  var BLOCKED_NAME_MAX = 64
+  function cleanBlocked(raw, apps) {
+    if (!Array.isArray(raw) || !apps || typeof apps !== 'object' || Array.isArray(apps)) return null
+    var seen = {}
+    var out = []
+    raw.forEach(function (n) {
+      if (typeof n === 'string' && n.length >= 1 && n.length <= BLOCKED_NAME_MAX && own(apps, n) && !seen[n]) { seen[n] = true; out.push(n) }
+    })
+    out.sort()
+    return out.length ? out.slice(0, BLOCKED_MAX) : null
+  }
+
+  // The card for a blocked app, or null: {title, text}. `app` is the Shield app id (claude, chatgpt, ...).
+  function blockedCard(policy, app) {
+    try {
+      var b = policy && cleanBlocked(policy.blocked_apps, policy.apps)
+      if (!b || typeof app !== 'string' || b.indexOf(app) < 0) return null
+      var name = own(LABEL, app) ? LABEL[app] : app
+      return { name: name, title: name + ' is blocked by your workspace administrator',
+        text: 'Messages to it are stopped in this browser. Ask your administrator if you need access.' }
+    } catch (e) { return null }
+  }
+
+  var api = { cleanBlocked: cleanBlocked, blockedCard: blockedCard, cleanScope: cleanScope, appNames: appNames, scopeFor: scopeFor, RETENTION: RETENTION, MAX_ENTRIES: MAX_ENTRIES, normalise: normalise, hostNames: hostNames, clean: clean, match: match, decide: decide }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.ShieldRegister = api
 })(typeof self !== 'undefined' ? self : globalThis)

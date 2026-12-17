@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from byoai.integrations import shield as _shield
+from byoai.integrations import shield_blocked_apps as _blocked
 from byoai.integrations import shield_scope_records as _scope
 
 __all__ = ["Decision", "RawResult", "check", "check_raw", "decode_body", "blocked_payload", "load_policy_from", "BLOCKED_TYPE"]
@@ -200,6 +201,10 @@ def check(body: dict | list | str, *, policy: dict | None = None,
     # An app on the firm's register (signed register_apps) is warned about or stopped whatever the text holds.
     act, rules = _shield.apply_register(act, rules, policy, app)
     action = {"log": "allow"}.get(act, act)
+    # An administrator's block (signed policy ``blocked_apps``): stopped in any mode, whatever the text holds.
+    blocked = _blocked.is_blocked(policy, app)
+    if blocked:
+        action, rules = "block", rules + [_blocked.RULE]
 
     # Files: never rewritten, so a warn or block on one stops the request.
     facts = []
@@ -231,7 +236,7 @@ def check(body: dict | list | str, *, policy: dict | None = None,
         action = "block"
         rules = rules + secrets
     rules = rules + pii
-    if file_stop:
+    if file_stop or blocked:
         action = "block"
     if action == "block":
         out_body = None
@@ -314,6 +319,9 @@ def _text_secrets(raw: bytes, policy: dict, key: Path | None, app: str | None = 
     registered = _shield.apply_register("log", [], policy, app)[0] != "log"
     every = list(dict.fromkeys(rules + pii + firm + (["register_app"] if registered else [])))
     stop = stop or registered
+    if _blocked.is_blocked(policy, app):  # an administrator's block stops a body of any kind
+        every = list(dict.fromkeys(every + [_blocked.RULE]))
+        stop = True
     return Decision(
         action="block" if stop else "allow", rules=every, labels=_labels(every, policy),
         body=None, chars=len(texts[0]),
@@ -363,6 +371,9 @@ def check_raw(raw: bytes, content_encoding: str | None = None, *,
 def blocked_payload(decision: Decision, shape: str = "openai") -> dict:
     """The JSON error for a blocked request, in the provider's own shape.
     Names rule labels only, never the matched text."""
+    if _blocked.RULE in decision.rules:
+        message = "Shield stopped this request: your workspace administrator blocked this app."
+        return _payload(message, decision, shape)
     held = [lab for lab in decision.labels if lab != _shield.label_of("register_app")]
     what = ", ".join(held) or ("" if "register_app" in decision.rules else "sensitive data")
     if "register_app" in decision.rules:
@@ -370,6 +381,10 @@ def blocked_payload(decision: Decision, shape: str = "openai") -> dict:
             f", and it contains {what}." if what else ".")
     else:
         message = f"Shield stopped this request: it contains {what}."
+    return _payload(message, decision, shape)
+
+
+def _payload(message: str, decision: Decision, shape: str) -> dict:
     if shape == "anthropic":
         return {"type": "error", "error": {
             "type": BLOCKED_TYPE, "message": message,
