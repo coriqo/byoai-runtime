@@ -78,7 +78,13 @@ function world({ host = 'claude.ai', config = {}, relay = false, realRules = fal
   const realOpen = XP.open
   const realSend = XP.send
   const urls = new WeakMap()
-  XP.open = function (_m, u) { urls.set(this, String(u)); return realOpen.apply(this, arguments) }
+  // Like a browser, open() fires readystatechange (readyState 1) before it returns; a handler may send() at once.
+  XP.open = function (_m, u) {
+    urls.set(this, String(u))
+    const r = realOpen.apply(this, arguments)
+    try { this.dispatchEvent(new win.Event('readystatechange')) } catch { /* nothing listens */ }
+    return r
+  }
   // A request to a blob: address is how the extension makes a refused upload fail; let jsdom fail it for real.
   XP.send = function (b) { if (String(urls.get(this)).startsWith('blob:')) return realSend.apply(this, arguments); xhrSent.push(b) }
   win.addEventListener('shield-agent-capture', (ev) => captured.push(ev.detail))
@@ -101,7 +107,7 @@ function world({ host = 'claude.ai', config = {}, relay = false, realRules = fal
   else w.relay = connectPage(win, win.Event, { consented: true, mode: 'redact', apps: null, ...config })
   const post = (body, p = CLAUDE_UPLOAD) => win.fetch(`https://${host}${p}`, { method: 'POST', body })
   const rows = () => captured.filter((r) => r.kind === 'browser.chat.attachment')
-  return { win, w, sent, xhrSent, captured, post, rows, beacons }
+  return { win, w, sent, xhrSent, captured, post, rows, beacons, nativeOpen: realOpen }
 }
 const uploadForm = (content, name = 'hello.txt', type = 'text/plain') => {
   const f = new FormData()
@@ -1530,6 +1536,153 @@ describe('send paths, round 3: review findings on the audit', () => {
       expect(w.win.navigator.sendBeacon(KNOWN_URL, form(`key ${AWS}`))).toBe(true)
       await vi.advanceTimersByTimeAsync(50)
       expect(w.xhrSent.concat(w.beacons)).toEqual([])
+    })
+  })
+
+  describe('text bodies to a known upload endpoint are checked like uploads, and open() is read once', () => {
+    const KNOWN_URL = `https://claude.ai${CLAUDE_UPLOAD}`
+    const textOnly = (v) => { const f = new FormData(); f.append('note', v); return f }
+    const asyncPost = (w, body) => {
+      const x = new w.win.XMLHttpRequest()
+      const events = []
+      x.addEventListener('loadend', () => events.push('loadend'))
+      x.open('POST', KNOWN_URL)
+      x.send(body)
+      return events
+    }
+    const stringObject = (v) => new String(v) // eslint-disable-line no-new-wrappers
+    const shapes = { 'String object': stringObject, 'text-only FormData': textOnly }
+    for (const [label, mk] of Object.entries(shapes)) {
+      it(`async XHR, ${label}: a secret is refused, a clean body goes out, observe mode sends and logs`, async () => {
+        const w = make({})
+        const events = asyncPost(w, mk(`key ${AWS}`))
+        await vi.waitFor(() => expect(events).toEqual(['loadend']), { timeout: 3000 })
+        expect(w.xhrSent).toEqual([])
+        expect(w.rows()[0]).toMatchObject({ verdict: 'blocked', flags: ['secret:aws_access_key'] })
+        const c = make({})
+        asyncPost(c, mk('hello'))
+        await vi.waitFor(() => expect(c.xhrSent).toHaveLength(1))
+        expect(c.rows()[0]).toMatchObject({ verdict: 'allowed' })
+        const o = make({ config: { mode: 'observe' } })
+        asyncPost(o, mk(`key ${AWS}`))
+        await vi.waitFor(() => expect(o.xhrSent).toHaveLength(1))
+        expect(o.rows()[0]).toMatchObject({ flags: ['secret:aws_access_key'] })
+      })
+    }
+    it('a String object body is sent as the string that was checked, even if the page changes it', async () => {
+      const w = make({})
+      const s = stringObject('hello')
+      asyncPost(w, s)
+      s.toString = () => `key ${AWS}`
+      s.valueOf = s.toString
+      await vi.waitFor(() => expect(w.xhrSent).toHaveLength(1))
+      expect(w.xhrSent[0]).toBe('hello')
+    })
+    it('fetch and sendBeacon: a text-only form with a secret is refused too, a clean one goes out', async () => {
+      const w = make({})
+      await expect(w.post(textOnly(`key ${AWS}`))).rejects.toBeTruthy().catch(() => {})
+      expect(w.sent).toEqual([])
+      expect(w.win.navigator.sendBeacon(KNOWN_URL, textOnly(`key ${AWS}`))).toBe(true)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(w.beacons).toEqual([])
+      const c = make({})
+      await c.post(textOnly('hello'))
+      expect(c.sent).toHaveLength(1)
+      c.win.navigator.sendBeacon(KNOWN_URL, textOnly('hello'))
+      await vi.waitFor(() => expect(c.beacons).toHaveLength(1))
+    })
+    it('a chat path is still recognised when the address is written differently from its resolved form', async () => {
+      for (const written of [CHAT_URL.replace('/chat_conversations/', '/x/../chat_conversations/'), CHAT_URL.replace('/chat_conversations/', '/./chat_conversations/'), CHAT_URL.replace('chat_conv', 'chat_\tconv')]) {
+        const w = make({})
+        const x = new w.win.XMLHttpRequest()
+        x.open('POST', written)
+        x.send(JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] }))
+        await vi.advanceTimersByTimeAsync(50)
+        expect(w.xhrSent).toEqual([])
+        expect(w.captured.some((r) => r.kind === 'browser.chat.request')).toBe(true)
+      }
+    })
+    it('open() coerces each argument once: the recorded address is the requested one, so a chat path is recognised', async () => {
+      const w = make({})
+      let n = 0
+      const flip = { toString: () => (n++ === 0 ? CHAT_URL : 'https://claude.ai/api/other/thing') }
+      const x = new w.win.XMLHttpRequest()
+      x.open('POST', flip)
+      expect(n).toBe(1)
+      x.send(JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] }))
+      await vi.advanceTimersByTimeAsync(50)
+      expect(w.xhrSent).toEqual([])
+      expect(w.captured.some((r) => r.kind === 'browser.chat.request')).toBe(true)
+    })
+    it('a handler that sends during open() of a reused XHR is checked against the new request', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      x.open('GET', 'https://claude.ai/api/other/thing')
+      x.send()
+      const secret = JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] })
+      let seen = 0
+      x.onreadystatechange = () => { if (x.readyState === 1 && !seen) { seen++; x.send(secret) } }
+      x.open('POST', CHAT_URL)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(seen).toBe(1)
+      expect(w.xhrSent.filter((b) => b === secret)).toEqual([])
+      expect(w.captured.some((r) => r.kind === 'browser.chat.request')).toBe(true)
+    })
+    it('a native open that throws leaves the previous record, or none', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      x.open('POST', CHAT_URL)
+      expect(() => x.open('POST', 'http://[bad')).toThrow()
+      x.send(JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] }))
+      await vi.advanceTimersByTimeAsync(50)
+      expect(w.xhrSent).toEqual([])
+      const y = new w.win.XMLHttpRequest()
+      expect(() => y.open('POST', 'http://[bad')).toThrow()
+      expect(y.readyState).toBe(0)
+    })
+    it('a username whose toString sends: the request is still in its previous state and is checked as that request', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      x.open('POST', CHAT_URL)
+      const secret = JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] })
+      let sends = 0
+      const user = { toString() { sends++; try { x.send(secret) } catch { /* native may refuse */ } return 'u' } }
+      x.open('POST', CHAT_URL, true, user, null)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(sends).toBe(1)
+      expect(w.xhrSent.filter((b) => b === secret)).toEqual([])
+    })
+    it('a username whose toString opens another request then throws: the nested record survives', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      const user = { toString() { x.open('POST', CHAT_URL); throw new RangeError('nope') } }
+      expect(() => x.open('GET', 'https://claude.ai/api/other/thing', true, user)).toThrow(RangeError)
+      x.send(JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] }))
+      await vi.advanceTimersByTimeAsync(50)
+      expect(w.xhrSent).toEqual([])
+      expect(w.captured.some((r) => r.kind === 'browser.chat.request')).toBe(true)
+    })
+    it('null and undefined credentials are passed on as they were', () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      expect(() => x.open('POST', CHAT_URL, true, undefined, null)).not.toThrow()
+    })
+    it('a coercion error in open() is the one native open would raise', () => {
+      const w = make({})
+      const bad = { toString() { throw new RangeError('nope') } }
+      expect(() => new w.win.XMLHttpRequest().open('POST', bad)).toThrow(RangeError)
+    })
+    it('a send with no record of its open() is refused while governed; observe and an ungoverned app send', () => {
+      const unrecorded = (w) => { const x = new w.win.XMLHttpRequest(); w.nativeOpen.call(x, 'POST', 'https://claude.ai/api/x', true); return x }
+      const w = make({})
+      expect(() => unrecorded(w).send('hello')).toThrow(expect.objectContaining({ name: 'NetworkError' }))
+      expect(w.xhrSent).toEqual([])
+      const o = make({ config: { mode: 'observe' } })
+      unrecorded(o).send('hello')
+      expect(o.xhrSent).toHaveLength(1)
+      const off = make({ config: { apps: { claude: false } } })
+      unrecorded(off).send('hello')
+      expect(off.xhrSent).toHaveLength(1)
     })
   })
 

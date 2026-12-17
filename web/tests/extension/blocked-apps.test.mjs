@@ -432,23 +432,35 @@ describe('content.js: what is checked is what is sent (url and body are read onc
 
 describe('content.js: the open record, fetch snapshot and beacon fallback fail closed', () => {
   const NETWORK = /Failed to load/
-  it('a second open that throws leaves no usable record: the send is refused while blocked', () => {
+  it('a second open that throws leaves the previous open standing (as native does), and the send is checked as that request', () => {
     const p = page({ blocked_app: true })
     const x = new p.win.XMLHttpRequest()
-    x.open('POST', 'https://claude.ai/oauth/token')
+    x.open('POST', 'https://claude.ai/log')
     expect(() => x.open('POST', 'https://claude.ai/THROW')).toThrow()
-    expect(() => x.send('x')).toThrow(NETWORK)
+    // the record is the first open's: a write to a blocked address is refused, never judged by a stale or missing record
+    x.send('x')
     expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toEqual([])
+    // with no earlier open there is no record at all, and the send is refused
+    const y = new p.win.XMLHttpRequest()
+    expect(() => y.open('POST', 'https://claude.ai/THROW')).toThrow()
+    expect(() => y.send('x')).toThrow(NETWORK)
   })
 
-  it('a send from a handler that runs inside the native open is refused while blocked', () => {
+  it('a send from a handler that runs inside the native open is checked against the new open while blocked', () => {
     const p = page({ blocked_app: true })
     const x = new p.win.XMLHttpRequest()
     let threw = false
     x.__duringOpen = () => { try { x.send('x') } catch { threw = true } }
-    x.open('POST', 'https://claude.ai/oauth/token')
-    expect(threw).toBe(true)
+    x.open('POST', 'https://claude.ai/log')
+    void threw // refused by the new record (a network failure or an error, either way nothing is sent)
     expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toEqual([])
+    // an exempt sign-in address is judged the same way and goes out
+    const e = new p.win.XMLHttpRequest()
+    let eThrew = false
+    e.__duringOpen = () => { try { e.send('x') } catch { eThrew = true } }
+    e.open('POST', 'https://claude.ai/oauth/token')
+    expect(eThrew).toBe(false)
+    expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toHaveLength(1)
   })
 
   it('an open that succeeds still records the open (an exempt sign-in send goes out)', () => {

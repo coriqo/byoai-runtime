@@ -487,8 +487,15 @@
     /\/v1\/chat\/completions/,
   ]
   // A built-in send path, or one Shield's policy added: matched whole (no query), never as a prefix.
-  const isChatPath = (path) => CHAT_PATHS.some((re) => re.test(path)) ||
-    config.chat_paths.includes(String(path).split('?')[0])
+  // The path is read as the browser resolves it too (dot segments, a relative path, a tab or newline the URL parser
+  // drops, a backslash), so "/backend-api/./conversation" is the chat path it will reach. Either reading matching counts.
+  const resolvedPath = (raw) => { try { return new URL(String(raw), document.baseURI).pathname } catch { return null } }
+  const isChatPath = (path) => {
+    const as = String(path)
+    const res = resolvedPath(as)
+    return (res === null ? [as] : [as, res]).some((x) => CHAT_PATHS.some((re) => re.test(x)) ||
+      config.chat_paths.includes(x.split('?')[0]))
+  }
   const orig = window.fetch
 
   // A copy of a body the page can no longer reach: an immutable string or Blob as is, bytes, FormData and
@@ -685,7 +692,7 @@
   const GPT_UPLOAD_PATH = /^\/files\/[^/]+\/raw\/?$/
   function knownUploadEndpoint(method, url) {
     let u
-    try { u = new URL(url, location.href) } catch { return false }
+    try { u = new URL(url, document.baseURI) } catch { return false }
     if (u.protocol !== 'https:') return false
     const host = u.hostname.replace(/\.$/, '') // a trailing dot names the same host
     if (method === 'POST' && host === 'claude.ai') return CLAUDE_UPLOAD.test(u.pathname)
@@ -708,6 +715,9 @@
    * using it up, is recorded as not scanned.
    */
   function uploadOf(body, known) {
+    const textPart = (str, mime, sendBody, scanText) => ({
+      parts: [{ bytes: new TextEncoder().encode(str).buffer, name: null, raw: true, mime, scanText }], body: sendBody,
+    })
     if (isForm(body)) {
       const snap = new FormData()
       const parts = []
@@ -717,12 +727,13 @@
         if (typeof v !== 'string' && isBlob(v)) parts.push({ blob: v, name: nameOf(v) })
         else if (typeof v === 'string') fields.push(v)
       }
-      return parts.length ? { parts, body: snap, fields } : null
+      if (parts.length) return { parts, body: snap, fields }
+      // A text-only form to a known upload endpoint is read like any other text body there: its fields are the
+      // text. `textOnly` lets a caller that also sees a chat path leave it to the chat checks.
+      if (known && fields.length) return { ...textPart(fields.join('\n'), 'text/plain', snap), textOnly: true }
+      return null
     }
     if (!known) return null
-    const textPart = (str, mime, sendBody, scanText) => ({
-      parts: [{ bytes: new TextEncoder().encode(str).buffer, name: null, raw: true, mime, scanText }], body: sendBody,
-    })
     if (isBlob(body)) return { parts: [{ blob: body, name: nameOf(body), raw: true }], body }
     if (isBytes(body)) { const snap = copyBytes(body); return { parts: [{ bytes: snap, name: null, raw: true }], body: snap } }
     if (typeof body === 'string') return textPart(body, 'text/plain', body)
@@ -1017,7 +1028,7 @@
     let up = null
     try {
       up = /^multipart\/form-data/i.test(ct)
-        ? uploadOf(await input.clone().formData(), false)
+        ? uploadOf(await input.clone().formData(), known)
         : uploadOf(await input.clone().blob(), known)
     } catch {
       // Could not read it: pass it on, unless files are blocked, which is not bypassed by that.
@@ -1083,7 +1094,8 @@
         const known = knownUploadEndpoint(method, url)
         if (!inRequest) {
           const up = uploadOf(body, known)
-          if (up) return uploadFlow(this, input, init, up, isChat && method === 'POST' ? path : null)
+          // A text-only form on a chat path is the message: the chat checks below read it.
+          if (up && !(up.textOnly && isChat && method === 'POST')) return uploadFlow(this, input, init, up, isChat && method === 'POST' ? path : null)
         } else {
           const ct = String(input.headers.get('content-type') || '')
           if (/^multipart\/form-data/i.test(ct) || known) return requestFlow(this, input, init, known, ct)
@@ -1171,29 +1183,29 @@
     const origSend = XP.send
     const origAbort = XP.abort
     const meta = new WeakMap()
-    XP.open = function (method, url, ...rest) {
-      // The method and the url are read once. The same strings are checked and handed to the native open, so an
-      // object whose toString changes between two reads cannot be checked as one address and sent to another.
-      let args = [method, url, ...rest]
-      let record = null
-      try {
-        const mt = String(method)
-        const u = String(url)
-        // sync follows the native coercion: false, 0, '' and null all mean synchronous
-        record = { method: mt.toUpperCase(), url: u, sync: rest.length > 0 && !rest[0], token: {}, held: false }
-        args = [mt, u, ...rest]
-      } catch {
-        // Unreadable: while governed or blocked the open is not passed on (the native call would read the objects a
-        // second time); otherwise the native call reads them itself and fails as before.
-        if (strictNow() || blockedOn()) throw new window.DOMException("Failed to execute 'open' on 'XMLHttpRequest': Invalid URL", 'SyntaxError')
-      }
-      // The record describes an open only once the native open has happened. Until then the old record is gone, so a
-      // send from a handler that runs inside the native open, or after an open that threw, has no record and is
-      // refused while governed or blocked (see send); nothing stale is ever left standing for it to use.
-      meta.delete(this)
-      const r = origOpen.apply(this, args)
-      if (record) meta.set(this, record)
-      return r
+    XP.open = function (method, url) {
+      // Every argument is coerced once and the same primitives go to the native call and into the record, so an object
+      // whose toString changes per call cannot make the recorded address differ from the requested one. A coercion
+      // error propagates as native open would raise it, before any record is changed (no record then: a later send
+      // is refused while governed or blocked, see send). The record is made before the native call, which fires
+      // readystatechange synchronously (a handler may send() at once and is checked against this record); a failed
+      // native open puts back what was there, unless a newer open() has recorded since.
+      const a = [...arguments]
+      if (a.length > 0) a[0] = String(method)
+      if (a.length > 1) a[1] = String(url)
+      if (a.length < 2) return origOpen.apply(this, a) // native raises its TypeError
+      // The credentials are coerced here too (null and undefined stay as they are, as native reads them), so no page
+      // code runs between the record and the native call except the readystatechange event.
+      for (const i of [3, 4]) if (a.length > i && a[i] !== null && a[i] !== undefined) a[i] = String(a[i])
+      const prev = meta.get(this)
+      // sync follows the native coercion: false, 0, '' and null all mean synchronous
+      // abs: the address as the browser resolves it now, against the page's base (a <base> change later cannot move it).
+      let abs = null
+      try { abs = new URL(a[1], document.baseURI).href } catch { /* native open raises it */ }
+      // an undefined third argument is async, as native reads it
+      const rec = { method: a[0].toUpperCase(), url: a[1], abs, sync: a.length > 2 && a[2] !== undefined && !a[2], token: {}, held: false }
+      meta.set(this, rec)
+      try { return origOpen.apply(this, a) } catch (e) { if (meta.get(this) === rec) { if (prev) meta.set(this, prev); else meta.delete(this) } throw e }
     }
     XP.abort = function () {
       const m = meta.get(this)
@@ -1261,6 +1273,11 @@
     }
     XP.send = function (body0) {
       const m = meta.get(this)
+      // Opened by a path that left no record (a native open kept from before): it cannot be checked, so it is not sent
+      // while Shield governs the app. An unopened request is left to native send, which raises its own error.
+      if (!m && this.readyState === 1 && config.mode !== 'observe' && (strictNow() || filesGoverned())) {
+        throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
+      }
       let syncRefused = false
       let body = body0
       // No record of the open (it threw or was never made) is not a pass while governed or blocked.
@@ -1268,7 +1285,7 @@
       // A chat send over XHR gets the same decision as over fetch (a page can
       // fall back to XHR after fetch refused it), whatever the body is.
       try {
-        const p = m && String(m.url).replace(/^https?:\/\/[^/]+/, '')
+        const p = m && String(m.abs || m.url).replace(/^https?:\/\/[^/]+/, '')
         if (m && !m.held && config.consented && config.blocked_app && blockedWrite(m.method, m.url, body0)) {
           // An administrator's order, as for fetch and whatever the body is (text, FormData, Blob, bytes): the page's
           // request fails like a refused one, and nothing is sent. Only the inspection below needs a string body.
@@ -1310,11 +1327,25 @@
         const blockedApp = config.consented && config.blocked_app
         // An administrator's block looks at every upload, whether or not Shield governs the app's files.
         if (m && (filesGoverned() || blockedApp) && (m.method === 'POST' || m.method === 'PUT')) {
-          const known = knownUploadEndpoint(m.method, m.url)
-          up = uploadOf(body, known)
+          const known = knownUploadEndpoint(m.method, m.abs || m.url)
+          // The same snapshot fetch checks: a String object, a text-only form or a mutable buffer is read as it is now
+          // and that copy is what goes out.
+          const sbody = known || !isBytes(body) ? snapshotBody(body) : body // a buffer to an unknown endpoint is no upload: not copied
+          up = uploadOf(sbody, known)
           // A body that is no attachment (text-only form, String object, Document, anything else) sent synchronously
           // to a known upload endpoint is refused like any other synchronous upload (nothing to record).
-          if (!up && m.sync && known && body != null) up = { parts: [], body }
+          if (!up && m.sync && known && body != null) up = { parts: [], body: sbody }
+          // Asynchronous, still no upload shape (an empty form, an object the snapshot could not read): its text, when
+          // there is any, is checked like any text body; a body that cannot be read is not sent outside observe mode.
+          if (!up && !m.sync && known && sbody != null) {
+            const t = bodyText(sbody)
+            if (t !== null) up = { parts: [{ bytes: new TextEncoder().encode(t).buffer, name: null, raw: true, mime: 'text/plain' }], body: sbody }
+            else if (config.mode !== 'observe') {
+              policyOnly([{ name: null, mime: 'application/octet-stream' }], 'block')
+              failLikeNetwork(this)
+              return
+            }
+          }
         }
       } catch {
         // A check that threw is not a pass while governed.
@@ -1466,7 +1497,7 @@
           }
           if (filesGoverned()) {
             const up = uploadOf(data, knownUploadEndpoint('POST', target))
-            if (up) {
+            if (up && !(up.textOnly && isChatPath(target.replace(/^https?:\/\/[^/]+/, '')))) {
               if (config.mode !== 'observe' && (config.files[app] === 'block' || registerStops())) { policyOnly(up.parts); return false }
               decideUpload(up).then((out) => { if (out === 'go') origBeacon.call(nav, target, up.body) },
                 () => { if (config.mode === 'observe') origBeacon.call(nav, target, up.body) })

@@ -89,7 +89,7 @@ def test_profiles_only_add_and_paths_match_whole():
     assert "...baseCompose, ...prof.compose" in relay and "...baseSend, ...prof.send" in relay
     assert "globalThis.ShieldSiteProfiles" in relay
     page = (EXT / "content.js").read_text()
-    assert "config.chat_paths.includes(String(path).split('?')[0])" in page
+    assert "config.chat_paths.includes(x.split('?')[0])" in page
     assert "startsWith(p)" not in page
     manifest = json.loads((EXT / "manifest.json").read_text())
     iso = next(cs["js"] for cs in manifest["content_scripts"] if "content-relay.js" in cs["js"])
