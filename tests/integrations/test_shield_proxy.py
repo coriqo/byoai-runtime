@@ -224,3 +224,18 @@ def test_a_local_file_cannot_turn_text_keeping_on_for_a_scoped_app(proxy, tmp_pa
     proxy.request(_chat({"prompt": SECRET}))
     (row,) = _rows(proxy)
     assert "preview" not in row and row["records"]["retention_days"] == 7 and row["records"]["keep_text"] is False
+
+
+def test_a_host_header_naming_another_site_does_not_skip_the_check(proxy):
+    flow = _chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"})
+    flow.request.host, flow.request.pretty_host = "claude.ai", "example.org"
+    proxy.request(flow)
+    assert flow.response is not None and _rows(proxy)[0]["verdict"] == "blocked"
+
+
+def test_a_body_nested_too_deep_to_read_is_not_sent(proxy):
+    flow = _Flow("claude.ai", "/api/organizations/o1/chat_conversations/c1/completion",
+                 '{"prompt":' + "[" * 200_000 + '"AKIAQWERTYUIOPASDFGH"' + "]" * 200_000 + "}")
+    proxy.request(flow)
+    assert flow.response is not None
+    assert _rows(proxy)[-1]["flags"] == ["flag:unreadable"]

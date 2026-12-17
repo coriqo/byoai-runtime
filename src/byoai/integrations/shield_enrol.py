@@ -153,6 +153,11 @@ def read_managed(*, platform: str | None = None, env: Mapping[str, str] | None =
                 return ManagedEnrolment(token, _clean(data.get("ServerUrl")), f"managed preference {plist}")
 
     path = file_path or managed_file_path(platform, env)
+    if platform == "win32":
+        # Any user can create folders under ProgramData, so a file there may be another user's.
+        if path.exists():
+            raise EnrolInputError(f"{path} is ignored on Windows; set EnrolToken in HKLM\\{REGISTRY_KEY}")
+        return None
     if path.exists():
         why = _is_trusted(path, uid=uid)
         if why:

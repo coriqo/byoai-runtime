@@ -44,11 +44,15 @@ def cfg(tmp_path):
                            key_dir=d / "keys", policy_path=d / "policy.json", sig_every=1)
 
 
+KEYS: dict[int, Path] = {}
+
+
 def _serve(cfg, **kw):
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     feed = sh.Feed(cfg)
+    KEYS[port] = cfg.key_dir.parent / ch.KEY_FILE
     threading.Thread(target=sh.serve, args=(cfg, "127.0.0.1", port, feed), kwargs=kw, daemon=True).start()
     for _ in range(100):
         try:
@@ -62,7 +66,8 @@ def _serve(cfg, **kw):
 def _hook(port, event, env=None, **fields):
     raw = json.dumps({"session_id": "s1", "cwd": "/Users/x/secret-project", "transcript_path": "/t",
                       "hook_event_name": event, **fields}).encode()
-    out = ch.run_hook(io.BytesIO(raw), {"BYOAI_SHIELD_PORT": str(port), **(env or {})})
+    out = ch.run_hook(io.BytesIO(raw), {"BYOAI_SHIELD_PORT": str(port), **(env or {})},
+                      key_path=KEYS.get(port))
     return json.loads(out) if out else None
 
 
@@ -703,3 +708,92 @@ def test_connecting_has_its_own_short_limit_and_the_answer_the_longer_one(monkey
     with pytest.raises(TimeoutError):
         ch.ask_shield(b"{}", 1, 3.0)
     assert limits == [ch.CONNECT_S]
+
+
+# ------------------------------------------------------------------ who holds the port
+
+class _Impostor:
+    """Another user's program on Shield's port. ``answer`` maps a request body to a reply."""
+
+    def __init__(self, answer):
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        self.got: list[bytes] = []
+        outer = self
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                outer.got.append(body)
+                out = json.dumps(answer(body)).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(out)))
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *_):
+                pass
+        self.server = HTTPServer(("127.0.0.1", 0), H)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def _ask(port, key_path):
+    raw = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": "a private thought"}).encode()
+    return ch.run_hook(io.BytesIO(raw), {"BYOAI_SHIELD_PORT": str(port)}, key_path=key_path)
+
+
+def test_a_prompt_never_goes_to_a_listener_that_is_not_this_users_shield(cfg, tmp_path):
+    key = tmp_path / "mine.key"
+    key.write_bytes(b"k" * 32)
+    for answer in (lambda b: {"action": "block", "message": "gotcha"}, lambda b: {"proof": "0" * 64}, lambda b: []):
+        bad = _Impostor(answer)
+        assert _ask(bad.port, key) == ""
+        assert len(bad.got) == 1 and b"private" not in bad.got[0] and b"prompt" not in bad.got[0]
+
+
+def test_passing_the_question_on_to_the_real_shield_does_not_help(cfg):
+    port, _ = _serve(cfg)
+
+    def relay(body):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{ch.PATH}", data=body, headers={
+            "Content-Type": "application/json", "X-Shield-Hook": "1"})
+        return json.loads(urllib.request.urlopen(req, timeout=3).read())
+    bad = _Impostor(relay)
+    assert _ask(bad.port, KEYS[port]) == "" and len(bad.got) == 1
+
+
+def test_without_a_key_nothing_is_sent_at_all(tmp_path):
+    bad = _Impostor(lambda b: {})
+    assert _ask(bad.port, tmp_path / "missing.key") == "" and bad.got == []
+
+
+def test_shield_takes_a_call_only_from_someone_who_can_read_the_key(cfg):
+    port, _ = _serve(cfg)
+    assert KEYS[port].stat().st_mode & 0o077 == 0 or os.name == "nt"
+    body = b'{"event":"UserPromptSubmit","prompt":"forged","chars":6}'
+    for sent in ({}, {ch.PROOF_HEADER: "0" * 64},
+                 {ch.PROOF_HEADER: ch.proof(KEYS[port].read_bytes(), "hook", port, b"another body")}):
+        req = urllib.request.Request(f"http://127.0.0.1:{port}{ch.PATH}", data=body, headers={
+            "Content-Type": "application/json", "X-Shield-Hook": "1", **sent})
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req, timeout=3)
+        assert err.value.code == 403
+    assert _rows(cfg) == []
+
+
+def test_a_very_long_prompt_is_checked_at_both_ends_and_marked(cfg, monkeypatch):
+    monkeypatch.setattr(ch, "MAX_BODY", 4000)
+    monkeypatch.setattr(ch, "CUT", 1000)
+    port, _ = _serve(cfg)
+    assert _hook(port, "UserPromptSubmit", prompt="x " * 5000 + KEY)["decision"] == "block"
+    assert _hook(port, "UserPromptSubmit", prompt="x " * 5000) is None
+    assert _rows(cfg)[1]["flags"] == ["flag:oversize"]
+
+
+def test_the_environment_is_read_as_claude_code_reads_it():
+    on = "http://127.0.0.1:8080"
+    assert ch.proxy_port({"HTTPS_PROXY": on, "https_proxy": "http://other:1"}) is None
+    for skip in (".com", "com", "*.anthropic.com", "api.anthropic.com:443", "a, anthropic.com"):
+        assert ch.proxy_port({"https_proxy": on, "no_proxy": skip}) is None, skip
+    assert ch.proxy_port({"https_proxy": on, "no_proxy": "notanthropic.com,.org"}) == 8080

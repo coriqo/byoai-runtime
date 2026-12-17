@@ -145,7 +145,7 @@ document.addEventListener('DOMContentLoaded', () => {
   el('turn-off').addEventListener('click', async () => {
     const done = await withTimeout(send({ type: 'agent.setConsent', granted: false }), 5000).catch(() => null)
     const stillOn = await renderCapture() // shows the real state, even if the reply was slow
-    if (stillOn && !(done && !done.error)) flash(el('turn-off'), 'Could not turn off, try again', 2500)
+    if (stillOn && !(done && !done.error)) flash(el('turn-off'), done?.error === 'set by your administrator' ? 'Set by your administrator' : 'Could not turn off, try again', 2500)
   })
   el('turn-on').addEventListener('click', () => { location.href = chrome.runtime.getURL('welcome.html') })
   el('change-addr').addEventListener('click', () => { el('change-box').hidden = false; el('endpoint').focus() })

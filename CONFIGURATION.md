@@ -344,8 +344,8 @@ The key (`cik_disc_<workspace>.<secret>`) and address come from `--key` / `--ser
 managed location (same trust rules as `enrol`: not writable by group or other, owned by root or the user; https
 only): Windows registry `HKLM\SOFTWARE\Policies\Coriqo\Shield` values `DiscoveryKey` and `ServerUrl`; macOS
 `/Library/Managed Preferences/com.coriqo.shield.plist` (same keys); or JSON `{"key": ..., "server_url": ...}` at
-`/etc/coriqo/shield/discover.json`, `/Library/Application Support/Coriqo/Shield/discover.json` or
-`%ProgramData%\Coriqo\Shield\discover.json`. `--no-managed` skips these; `--jitter-seconds N` waits a random
+`/etc/coriqo/shield/discover.json` or `/Library/Application Support/Coriqo/Shield/discover.json` (on Windows only
+the registry is read: any user can create files under `%ProgramData%`). `--no-managed` skips these; `--jitter-seconds N` waits a random
 0..N seconds first (max 900). `--key` shows in the process list: prefer the file or managed route. With `--send`
 the report goes to the server, not stdout (add `--out` to also keep a copy). The key is never printed, logged or
 put in an error, and server text is never echoed. Transient answers (502/503/504, 409, a 429 with a Retry-After
@@ -384,7 +384,6 @@ location the admin's tool writes:
 | macOS | managed preference `/Library/Managed Preferences/com.coriqo.shield.plist` | `EnrolToken`, `ServerUrl` |
 | macOS | file `/Library/Application Support/Coriqo/Shield/enrol.json` | `token`, `server_url` |
 | Linux | file `/etc/coriqo/shield/enrol.json` | `token`, `server_url` |
-| Windows | file `%ProgramData%\Coriqo\Shield\enrol.json` | `token`, `server_url` |
 
 A managed file or preference must not be writable by group or other and must be
 owned by root or the running user, otherwise the command refuses and says why

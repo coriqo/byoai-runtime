@@ -3,7 +3,9 @@
 ``byoai-shield hook claude-code`` is the command Claude Code runs on SessionStart,
 UserPromptSubmit, PreToolUse and PostToolUse (https://code.claude.com/docs/en/hooks).
 It reads the hook's JSON on stdin, asks the local Shield (``POST /api/agent-hook``) and
-prints the hook output. It runs on every prompt and tool call, so the command half of
+prints the hook output. The port can be held by another user of the computer, so the
+prompt goes out only after the listener has proved, on the same connection, that it can read
+this user's ``~/.byoai/shield/hook.key``; the command proves the same to Shield. It runs on every prompt and tool call, so the command half of
 this module imports only the standard library, and it fails open: with Shield stopped,
 slow or answering nonsense it prints nothing and exits 0.
 
@@ -27,9 +29,12 @@ and remove Shield's own drop-in file in Claude Code's managed settings.
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import sys
 import threading
 import time
@@ -43,6 +48,8 @@ EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse")
 PATH = "/api/agent-hook"
 #: A web page can't send this without a CORS preflight, which Shield never approves.
 HEADER = "X-Shield-Hook"
+PROOF_HEADER = "X-Shield-Hook-Proof"
+KEY_FILE = "hook.key"  # 32 random bytes, mode 0600, made by Shield
 MAX_STDIN = 32 * 1024 * 1024
 MAX_BODY = 4 * 1024 * 1024
 #: The command gives up (and lets Claude Code go on) after this long. Shield stops
@@ -57,6 +64,8 @@ HOOK_TIMEOUT_S = 10
 
 APP = "claude"  # the same app the capture proxy records Claude Code's API calls under
 CLIENT = "claude-code"
+API_HOST = "api.anthropic.com"
+CUT = 400_000  # characters kept from each end of a prompt too large to send whole
 VIA = "claude_hook"
 #: Personal details that are common in code and weakly matched: under ``redact`` the person is
 #: told instead of stopped. A policy that says ``block`` still blocks them.
@@ -77,17 +86,32 @@ def _port(env: Mapping[str, str]) -> int:
     return port if 1 <= port <= 65535 else 17831
 
 
+def proof(key: bytes, side: str, port: int, data: bytes) -> str:
+    """One side's proof that it holds the key. The port is part of it, so a listener on one
+    port can't pass the question on to a Shield on another."""
+    return hmac.new(key, f"shield-hook/1 {side} {port} ".encode() + data, hashlib.sha256).hexdigest()
+
+
+def read_key(path: Path) -> bytes | None:
+    try:
+        key = path.read_bytes()
+    except OSError:
+        return None
+    return key if len(key) == 32 else None
+
+
 def proxy_port(env: Mapping[str, str]) -> int | None:
     """The loopback proxy port this Claude Code sends its Anthropic calls through, or None.
     The command inherits Claude Code's environment, so this is what that session uses."""
     if any(env.get(k) for k in ("ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK",
                                 "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")):
         return None  # not the host the capture proxy reads
-    skip = (env.get("NO_PROXY") or env.get("no_proxy") or "").lower()
-    if "*" in skip.split(",") or "anthropic.com" in skip:
-        return None
+    for entry in re.split(r"[,\s]+", (env.get("no_proxy") or env.get("NO_PROXY") or "").lower()):
+        name = entry.split(":")[0].removeprefix("*").removeprefix(".")
+        if entry == "*" or (name and f".{API_HOST}".endswith(f".{name}")):
+            return None
     m = re.fullmatch(r"http://(?:127\.0\.0\.1|localhost):(\d{1,5})/?",
-                     env.get("HTTPS_PROXY") or env.get("https_proxy") or "")
+                     env.get("https_proxy") or env.get("HTTPS_PROXY") or "")
     return int(m.group(1)) if m else None
 
 
@@ -114,21 +138,38 @@ def message_for_shield(hook: Any, env: Mapping[str, str]) -> bytes | None:
                              and (res.get("isError") is True or res.get("is_error") is True))
     body = json.dumps(out, ensure_ascii=False).encode("utf-8", "replace")
     if len(body) > MAX_BODY:
-        out.pop("prompt", None)  # recorded as a prompt Shield did not read
-        body = json.dumps(out).encode()
+        # Too large to send whole: both ends are checked, and the row says it was oversize.
+        out["cut"] = True
+        if "prompt" in out:
+            out["prompt"] = out["prompt"][:CUT] + "\n" + out["prompt"][-CUT:]
+        body = json.dumps(out, ensure_ascii=False).encode("utf-8", "replace")
+        if len(body) > MAX_BODY:
+            out.pop("prompt", None)
+            body = json.dumps(out).encode()
     return body
 
 
-def ask_shield(body: bytes, port: int, timeout: float = DEADLINE_S) -> Any:
-    """Shield's answer. http.client ignores HTTPS_PROXY and friends, as it must here."""
+def ask_shield(body: bytes, port: int, key: bytes, timeout: float = DEADLINE_S) -> Any:
+    """Shield's answer, or None when whoever holds the port isn't this user's Shield: then
+    nothing about the call was sent. http.client ignores HTTPS_PROXY and friends, as it must here."""
     from http.client import HTTPConnection
     conn = HTTPConnection("127.0.0.1", port, timeout=min(CONNECT_S, timeout))
-    try:
-        conn.connect()
-        conn.sock.settimeout(timeout)
-        conn.request("POST", PATH, body, {"Content-Type": "application/json", HEADER: "1"})
+
+    def post(data: bytes, **headers: str) -> Any:
+        conn.request("POST", PATH, data, {"Content-Type": "application/json", HEADER: "1", **headers})
         res = conn.getresponse()
         return json.loads(res.read(65536)) if res.status == 200 else None
+    try:
+        conn.connect()
+        conn.auto_open = 0  # a closed connection is an error, never a new one to someone else
+        conn.sock.settimeout(timeout)
+        nonce = secrets.token_hex(16)
+        hello = post(json.dumps({"hello": nonce}).encode())
+        want = proof(key, "shield", port, nonce.encode())
+        if not (isinstance(hello, dict) and isinstance(hello.get("proof"), str)
+                and hmac.compare_digest(hello["proof"].encode(), want.encode())):
+            return None
+        return post(body, **{PROOF_HEADER: proof(key, "hook", port, hashlib.sha256(body).digest())})
     finally:
         conn.close()
 
@@ -147,7 +188,7 @@ def hook_output(event: Any, answer: Any) -> dict | None:
 
 
 def run_hook(stdin: Any = None, env: Mapping[str, str] | None = None,
-             deadline: float = DEADLINE_S) -> str:
+             deadline: float = DEADLINE_S, key_path: Path | None = None) -> str:
     """One hook call: what to print, "" for nothing. Never raises, never outlives ``deadline``."""
     env = os.environ if env is None else env
     out: list[str] = []
@@ -158,10 +199,11 @@ def run_hook(stdin: Any = None, env: Mapping[str, str] | None = None,
             if len(raw) > MAX_STDIN:
                 return
             hook = json.loads(raw)
-            body = message_for_shield(hook, env)
-            if body is None:
-                return
-            answer = hook_output(hook["hook_event_name"], ask_shield(body, _port(env), deadline))
+            key = read_key(key_path or Path.home() / ".byoai" / "shield" / KEY_FILE)
+            body = message_for_shield(hook, env) if key else None
+            if key is None or body is None:
+                return  # no key: this user has no Shield running, so nobody here may have the prompt
+            answer = hook_output(hook["hook_event_name"], ask_shield(body, _port(env), key, deadline))
             if answer:
                 out.append(json.dumps(answer))
         except Exception:  # noqa: BLE001 - fail open, and say nothing about the input
@@ -255,7 +297,9 @@ def handle_event(payload: Mapping[str, Any], policy: dict, *, sessions: HookSess
     started = time.monotonic() if started is None else started
     go: dict = {"action": "allow"}
     event = payload.get("event")
-    first = sessions.note(payload.get("session_id"))
+    # A session that says it is proxied is left to the transcript reader as well: it drops what the
+    # proxy really recorded, so a false claim (the environment is the person's) still leaves a record.
+    first = not proxied and sessions.note(payload.get("session_id"))
     on = bool((policy.get("apps") or {}).get(APP))
     if event == "UserPromptSubmit":
         return _prompt(payload, policy, write, proxied=proxied, on=on,
@@ -323,10 +367,11 @@ def _prompt(payload: Mapping[str, Any], policy: dict, write: Callable[[dict], No
         found = flags_for(text, replies=False, policy=policy)
         action, rules = evaluate(text, policy, flags=found)
         facts = inspect_text(text, policy, flags=found, records=records_for(policy, APP))
-    else:  # too large for the hook: no rules ran, and the row says so by having no flags
+    else:  # too large for the hook even cut down: no rules ran, and the row says so by having no flags
         action, rules, facts = "log", [], {"chars": _size(payload.get("chars"))}
     action, rules = apply_register(action, rules, policy, APP)
-    extra = [flag_of(r) for r in rules] + (["flag:account_gate"] if refusal else [])
+    extra = ([flag_of(r) for r in rules] + (["flag:account_gate"] if refusal else [])
+             + (["flag:oversize"] if payload.get("cut") is True and isinstance(text, str) else []))
     if "flags" in facts or extra:
         facts["flags"] = list(dict.fromkeys([*facts.get("flags", []), *extra]))
 

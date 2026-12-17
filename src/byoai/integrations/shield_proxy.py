@@ -250,6 +250,15 @@ def multipart_files(content_type: str, body: bytes):
         yield (str(fname) or None, mime or "application/octet-stream", payload)
 
 
+def _host_of(flow) -> str:
+    """The host this request goes to. ``pretty_host`` prefers the client's Host header, so a covered
+    destination is taken first: a program can't name another site there and go unchecked."""
+    real = getattr(flow.request, "host", None)
+    if isinstance(real, str) and (app_for_host(real) or not_covered_reason(real)):
+        return real
+    return flow.request.pretty_host or ""
+
+
 def _path(flow) -> str:
     parts = flow.request.path_components
     return "/" + "/".join(parts) if parts else (flow.request.path or "")
@@ -561,7 +570,7 @@ class ShieldProxy:
     def _governed(self, flow) -> str | None:
         """The app tag when this flow is one Shield should look at, else None
         (not an AI host, or the admin turned that app off)."""
-        host = flow.request.pretty_host or ""
+        host = _host_of(flow)
         app = app_for_host(host)
         if app not in COVERED_APPS or not self.policy()["apps"].get(app, False):
             return None
@@ -752,13 +761,13 @@ class ShieldProxy:
 
     def _blocked_app(self, flow) -> str | None:
         """The app tag when an administrator blocked the app this flow talks to (signed ``blocked_apps``), else None."""
-        app = app_for_host(flow.request.pretty_host or "")
+        app = app_for_host(_host_of(flow))
         if app is None or app not in (self.policy().get("blocked_apps") or ()):
             return None
         return app
 
     def _record_blocked(self, flow, app: str, always: bool) -> None:
-        host = flow.request.pretty_host or ""
+        host = _host_of(flow)
         now = time.time()
         if always or now - self._blocked_logged.get(host, 0.0) >= 60:
             self._blocked_logged[host] = now
@@ -810,7 +819,7 @@ class ShieldProxy:
             return
         app = self._governed(flow)
         if app is None:
-            host = flow.request.pretty_host or ""
+            host = _host_of(flow)
             reason = not_covered_reason(host)
             if reason and _clean_host(host) not in self._noted:
                 self._noted.add(_clean_host(host))
@@ -818,7 +827,7 @@ class ShieldProxy:
             elif not reason and app_for_host(host) is None:
                 self._discover(flow, _clean_host(host))
             return
-        host = flow.request.pretty_host or ""
+        host = _host_of(flow)
         if _match(flow, MEANS):
             self._log("meta", target=host, app=app, path=_path(flow)[:120])
             return
@@ -834,14 +843,21 @@ class ShieldProxy:
         policy = self.policy()
         mode = policy["mode"]
         raw = flow.request.get_text(strict=False) or ""
+        too_deep = False
         try:
             body = json.loads(raw)
+            every = all_message_text(body) if isinstance(body, dict) else ""
         except ValueError:
-            body = {}
+            body, every = {}, ""
+        except RecursionError:  # nested past what can be read: it can't be checked, so it isn't sent
+            body, every, too_deep = {}, "", True
+        if too_deep and mode != "observe":
+            self._log("verdict.denied", target=host, app=app, verdict="blocked", flags=["flag:unreadable"])
+            _refuse(flow, "Shield could not read this message, so it was not sent.")
+            return
         text = message_text(body) if isinstance(body, dict) else ""
-        # The decision looks at every turn the body carries (the same fields
+        # The decision looks at every turn the body carries (``every``, the same fields
         # redaction rewrites), so a secret in earlier history can't ride along.
-        every = all_message_text(body) if isinstance(body, dict) else ""
         found = flags_for(every, replies=False, policy=policy)
         action, rules = evaluate(every, policy, flags=found)
         # An app on the firm's register (signed register_apps) is stopped or warned about whatever the text holds.
@@ -924,7 +940,7 @@ class ShieldProxy:
         if app is None or flow.response is None:
             return
         if MCP_PATH.search(_path(flow)):
-            self._mcp(flow.response, app, flow.request.pretty_host or "", "response")
+            self._mcp(flow.response, app, _host_of(flow), "response")
             return
         try:
             raw = flow.response.get_text(strict=False) or ""
@@ -933,12 +949,12 @@ class ShieldProxy:
         text = reply_text(raw)
         policy = self.policy()
         facts = inspect_text(text, policy, rules="reply",
-                             records=records_for(policy, app, flow.request.pretty_host or ""))
+                             records=records_for(policy, app, _host_of(flow)))
         sig = flow.metadata.get("shield_sig")
         if sig:
             facts.update(sig)
-            facts.update(observe_reply(flow.request.pretty_host or "", _path(flow), raw))
-        self._log("chat.response", target=flow.request.pretty_host or "",
+            facts.update(observe_reply(_host_of(flow), _path(flow), raw))
+        self._log("chat.response", target=_host_of(flow),
                   app=app, status=flow.response.status_code, **facts)
 
 

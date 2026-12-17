@@ -123,6 +123,15 @@ describe('manifest and service worker', () => {
     expect(await w.ask({ type: 'agent.getEndpoint' })).toEqual({
       endpoint: 'http://127.0.0.1:18003/api/browser', managed: true, managedBy: 'Contoso IT' })
   })
+  it('refuses turning capture off, which would lift the blocks, but not declining it at first', async () => {
+    const w = worker({ managed: { managed_by: 'Contoso IT' }, saved: undefined })
+    expect(await w.ask({ type: 'agent.setConsent', granted: false })).toEqual({ ok: true })
+    expect(await w.ask({ type: 'agent.setConsent', granted: true })).toEqual({ ok: true })
+    expect(await w.ask({ type: 'agent.setConsent', granted: false })).toEqual({ error: 'set by your administrator' })
+    const own = worker({ managed: {}, saved: undefined })
+    await own.ask({ type: 'agent.setConsent', granted: true })
+    expect(await own.ask({ type: 'agent.setConsent', granted: false })).toEqual({ ok: true })
+  })
   it('refuses a person changing a managed address', async () => {
     const w = worker({ managed: { shield_port: 18003 }, saved: undefined })
     expect(await w.ask({ type: 'agent.setEndpoint', endpoint: 'http://127.0.0.1:9999/api/browser' }))

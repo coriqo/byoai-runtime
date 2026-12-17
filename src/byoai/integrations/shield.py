@@ -822,9 +822,13 @@ def redact(text: str) -> str:
 
 
 def _fingerprint_key(path: Path = FINGERPRINT_KEY) -> bytes:
-    """Per-device secret for message fingerprints, created on first use
-    (mode 0600). Keyed so a fingerprint of a short message can't be reversed
-    by hashing guesses."""
+    """Per-device secret for message fingerprints. Keyed so a fingerprint of a
+    short message can't be reversed by hashing guesses."""
+    return _local_secret(path)
+
+
+def _local_secret(path: Path) -> bytes:
+    """32 random bytes only this user can read (mode 0600), created on first use."""
     import os
     import secrets
     try:
@@ -3383,12 +3387,43 @@ def coriqo_managed_reason(cfg: ShieldConfig) -> str | None:
     if workspace_pin():
         return "settings your IT team made on this computer"
     try:
+        # On Windows any user can create the ProgramData file, so it says nothing about IT there.
         if shield_enrol.managed_plist_path().exists() or \
-                shield_enrol.managed_file_path(sys.platform, os.environ).exists() or \
+                (sys.platform != "win32" and shield_enrol.managed_file_path(sys.platform, os.environ).exists()) or \
                 shield_enrol._read_registry():  # Windows: HKLM\SOFTWARE\Policies\Coriqo\Shield
             return "your organisation's device management"
     except OSError:
         return "your organisation's device management"
+    return None
+
+
+def _origin_of(url: str) -> tuple[str, str, int | None]:
+    from urllib.parse import urlsplit
+    try:
+        u = urlsplit(url.strip())
+        return u.scheme.lower(), (u.hostname or "").lower(), u.port or {"https": 443, "http": 80}.get(u.scheme.lower())
+    except ValueError:
+        return "", "", None
+
+
+def enrol_move_problem(cfg: ShieldConfig, base_url: str) -> str | None:
+    """Why Shield's page may not enrol this computer at ``base_url``, or None. A connected computer
+    can be enrolled again only where it already reports (a new token after Coriqo stopped accepting
+    it); another server needs a Disconnect first, which is refused when an organisation manages it."""
+    from byoai.integrations.shield_enrol import read_account_requirement
+    from byoai.recorder.enroll import EnrollmentError, load_enrollment_state
+    need = read_account_requirement()
+    if need.required and need.server_url and _origin_of(base_url) != _origin_of(need.server_url):
+        return f"Your organisation requires this computer to connect to {need.server_url}."
+    try:
+        e = load_enrollment_state(cfg.key_dir)
+    except EnrollmentError:
+        e = None
+    if e is not None and _origin_of(base_url) != _origin_of(e.coriqo_base_url):
+        return ("This computer is already connected to Coriqo at another address. Disconnect it first "
+                "(Coriqo connection, in the Shield menu).")
+    if e is None and (cfg.key_dir / "enrollment.json").exists() and coriqo_managed_reason(cfg):
+        return "This computer's Coriqo connection is managed by your organisation and can't be read. Ask your IT team."
     return None
 
 
@@ -3420,14 +3455,13 @@ def disconnect_coriqo(cfg: ShieldConfig, publisher: Any) -> str:
 
 
 def _desktop_base(cfg: ShieldConfig | None = None) -> str:
-    """Coriqo's address for the desktop sign-in: IT's BYOAI_CORIQO_URL, else the ServerUrl
-    of an organisation that requires an account, else the person's saved address, else the
+    """Coriqo's address for the desktop sign-in: the ServerUrl of an organisation that
+    requires an account, else BYOAI_CORIQO_URL, else the person's saved address, else the
     default; held to the Mac's list of allowed hosts when its owner set one (as the enrol
     page is)."""
     from byoai.integrations import shield_link_hosts as LH
     from byoai.integrations.shield_connect import (
         ConnectError,
-        address_source,
         check_address,
         coriqo_base,
     )
@@ -3436,7 +3470,7 @@ def _desktop_base(cfg: ShieldConfig | None = None) -> str:
     # An organisation that requires an account may run its own Coriqo, and the person
     # can't change the address then: use the one set next to the requirement.
     need = read_account_requirement()
-    if need.required and need.server_url and address_source() != "environment":
+    if need.required and need.server_url:  # over BYOAI_CORIQO_URL too: a person can set that one
         base = check_address(need.server_url)
     # IT's list (set or locked) binds this path as it binds the extension's.
     if LH.managed() and link_host_problem(base):
@@ -3768,6 +3802,17 @@ def shared_key_dir_problem(key_dir: Path) -> str | None:
     return None
 
 
+class _Server(ThreadingHTTPServer):
+    """On Windows SO_REUSEADDR lets another program bind the same port beside Shield; hold it alone."""
+    allow_reuse_address = _sys.platform != "win32"
+
+    def server_bind(self) -> None:
+        import socket
+        if _sys.platform == "win32":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)  # pyright: ignore[reportAttributeAccessIssue]
+        super().server_bind()
+
+
 def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
           feed: Feed | None = None, netwatch: NetWatch | None = None, hook_sessions: Any = None,
           account_gate: Callable[[], str | None] | None = None) -> None:
@@ -3778,6 +3823,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
     the message a Claude Code prompt is stopped with (see ``shield_claude_hook``)."""
     from byoai.integrations import shield_claude_hook as claude_hook
     hook_sessions = hook_sessions or claude_hook.HookSessions()
+    hook_key = _local_secret(cfg.key_dir.parent / claude_hook.KEY_FILE)
     problem = shared_key_dir_problem(cfg.key_dir)
     if problem:
         raise SystemExit(f"byoai-shield: {problem}")
@@ -3835,6 +3881,17 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             return False
 
     class Handler(BaseHTTPRequestHandler):
+        _raw_body = b""
+
+        def end_headers(self) -> None:
+            # No page may frame Shield's (a click in a framed page carries Shield's own Origin).
+            sent = b"".join(getattr(self, "_headers_buffer", [])).lower()
+            for name, value in (("X-Frame-Options", "DENY"), ("X-Content-Type-Options", "nosniff"),
+                                ("Content-Security-Policy", "frame-ancestors 'none'")):
+                if f"\r\n{name.lower()}:".encode() not in sent:
+                    self.send_header(name, value)
+            super().end_headers()
+
         def _send(self, code, body, ctype="application/json",
                   cache="no-store"):
             self.send_response(code)
@@ -4117,12 +4174,9 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if self.path.split("?")[0] != "/api/policy":
                 self._send(404, b'{"error":"not found"}')
                 return
-            n = int(self.headers.get("Content-Length", 0))
             policy = load_policy(cfg)
-            try:
-                payload = json.loads(self.rfile.read(n) or b"{}")
-            except Exception:
-                self._send(400, b'{"error":"invalid json"}')
+            payload = self._read_json(1024 * 1024)
+            if payload is None:
                 return
             if not isinstance(payload, dict):
                 self._send(400, b'{"error":"expected a JSON object"}')
@@ -4149,12 +4203,30 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
 
         def _agent_hook(self) -> None:
             """One Claude Code hook call (``byoai-shield hook claude-code``)."""
+            import hmac
             started = time.monotonic()
             payload = self._read_json(claude_hook.MAX_BODY)
             if payload is None:
                 return
             if not isinstance(payload, dict):
                 self._send(400, b'{"error":"expected a JSON object"}')
+                return
+            own_port = int(self.server.server_address[1])  # type: ignore[index]  # an (host, port) pair here
+            nonce = payload.get("hello")
+            if isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{32}", nonce):
+                # First the hook asks who holds this port; the call itself follows on the same connection.
+                body = json.dumps({"proof": claude_hook.proof(hook_key, "shield", own_port, nonce.encode())}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "keep-alive")
+                self.end_headers()
+                self.wfile.write(body)
+                self.close_connection = False
+                return
+            want = claude_hook.proof(hook_key, "hook", own_port, hashlib.sha256(self._raw_body).digest())
+            if not hmac.compare_digest((self.headers.get(claude_hook.PROOF_HEADER) or "").encode(), want.encode()):
+                self._send(403, b'{"error":"Only this user\'s Shield hook command can use this."}')
                 return
             port = payload.get("proxy_port")
             alive = read_proxy_alive(cfg.ledger) if isinstance(port, int) else None
@@ -4175,11 +4247,8 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             told the endpoint at install; an unconfigured one is not an error
             here — it is recorded, subject to the same policy as everything
             else."""
-            n = int(self.headers.get("Content-Length", 0))
-            try:
-                payload = json.loads(self.rfile.read(n) or b"{}")
-            except Exception:
-                self._send(400, b'{"error":"invalid json"}')
+            payload = self._read_json(8 * 1024 * 1024)
+            if payload is None:
                 return
             rows = payload.get("rows") if isinstance(payload, dict) else None
             if not isinstance(rows, list) or not rows:
@@ -4267,11 +4336,14 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if len(data) != n:
                 self._browser_reject(400, b'{"error":"body not received"}')
                 return None
+            self._raw_body = data
             try:
-                return json.loads(data or b"{}")
-            except Exception:
+                out = json.loads(data or b"{}")
+            except Exception:  # nested past what can be read is a RecursionError
+                out = None
+            if out is None:  # a bare null too: no route takes one
                 self._browser_reject(400, b'{"error":"invalid json"}')
-                return None
+            return out
 
         def _browser_reject(self, code: int, body: bytes) -> None:
             if _over_budget(reject_calls, BROWSER_REJECTS_PER_MINUTE):
@@ -4755,11 +4827,8 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             one this Mac was told to trust (see :func:`link_host_problem`)."""
             from byoai.integrations.shield_publish import WorkspacePinError
             from byoai.recorder.enroll import EnrollmentError
-            n = int(self.headers.get("Content-Length", 0))
-            try:
-                payload = json.loads(self.rfile.read(n) or b"{}")
-            except ValueError:
-                self._send(400, b'{"error":"invalid json"}')
+            payload = self._read_json(64 * 1024)
+            if payload is None:
                 return
             if not isinstance(payload, dict):
                 self._send(400, b'{"error":"invalid json"}')
@@ -4777,6 +4846,11 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 problem = link_host_problem(str(payload.get("base_url") or ""))
                 if problem:
                     self._send(403, json.dumps({"error": problem}).encode())
+                    return
+            if not link:
+                refusal = enrol_move_problem(cfg, str(payload.get("base_url") or ""))
+                if refusal:
+                    self._send(403, json.dumps({"error": refusal}).encode())
                     return
             try:
                 pin = workspace_pin()
@@ -4830,7 +4904,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
 
     harden_files(cfg.ledger, cfg.seal_path, cfg.policy_path)
     try:
-        server = ThreadingHTTPServer((host, port), Handler)
+        server = _Server((host, port), Handler)
     except OSError as exc:
         # Never slide to another port: the extension and bookmarks look for
         # Shield at one address, and a silent move would hide it from them.

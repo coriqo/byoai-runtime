@@ -933,8 +933,11 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     return false
   } else if (msg?.type === 'agent.setConsent') {
     if (!isExtensionPage(sender)) { reply?.({ error: 'not allowed' }); return false }
-    // After restore(), so a late restore cannot overwrite the new choice with the old one.
-    restore().then(() => {
+    // After restore(), so a late restore cannot overwrite the new choice with the old one. Turning capture off
+    // would lift an administrator's blocks and rules, so it is refused where an administrator manages the
+    // extension, as a pause is.
+    restore().then(async () => {
+      if (msg.granted !== true && consentOn && !(await pauseAllowed())) return 'managed'
       consentOn = msg.granted === true          // first, before any other await
       accountEpoch++
       rekorEpoch++
@@ -957,7 +960,7 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
           .then(() => syncExtraSites([])) // withdrawn: admin-added sites stop too
           .then(() => syncDiscovery()) // and broad mode's scripts
       return done
-    }).then(() => reply?.({ ok: true }), () => reply?.({ error: 'failed' }))
+    }).then((out) => reply?.(out === 'managed' ? { error: 'set by your administrator' } : { ok: true }), () => reply?.({ error: 'failed' }))
     return true
   } else if (msg?.type === 'agent.getConsent') {
     restore().then(() => reply?.({ granted: consentOn }))

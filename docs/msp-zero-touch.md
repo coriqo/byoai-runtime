@@ -159,12 +159,12 @@ remove `EnrolToken` after the second. With the standalone installer
 Python is needed and the second step is not: it runs `enrol` at each logon. The
 program is `C:\Program Files\Coriqo Shield\byoai-shield.exe`.
 
-### File or preference on Linux and other tools
+### File or preference on Linux and macOS
 
 Any tool that can write a root-owned file works. The file is JSON, not
-writable by group or other, at `/etc/coriqo/shield/enrol.json` (Linux),
-`/Library/Application Support/Coriqo/Shield/enrol.json` (macOS) or
-`%ProgramData%\Coriqo\Shield\enrol.json` (Windows):
+writable by group or other, at `/etc/coriqo/shield/enrol.json` (Linux) or
+`/Library/Application Support/Coriqo/Shield/enrol.json` (macOS). On Windows only the
+registry is read, because any user can create files under `%ProgramData%`:
 
 ```json
 {"token": "<CLIENT_ENROLMENT_KEY>", "server_url": "https://shield.example.com"}
@@ -216,7 +216,8 @@ When it is on and the computer is not connected:
 Once connected, the person can't disconnect from Shield's page: an administrator removes the
 setting first, or revokes the device in Coriqo. A connected computer that is offline is never
 held. The setting does not check which workspace the person joined; pin that with
-`BYOAI_CORIQO_LINK_WORKSPACES`.
+`BYOAI_CORIQO_LINK_WORKSPACES`. It is a requirement people are shown, not a barrier against
+someone set on avoiding it: Shield runs as the person, who can change files in their own home.
 
 ### Finding computers that are not enrolled (`discover --send`)
 
