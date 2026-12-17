@@ -222,6 +222,22 @@ never a block.
   version that adds or removes names is a new version and is acknowledged again; the same version is never
   acknowledged twice, restarts included. Everything above for `stop_ack` still holds.
 
+- **What this build can refuse.** Each surface refuses only what it can see, and the acknowledgement claims only what the
+  Mac itself enforces.
+  - *Mac capture proxy:* `claude`, `chatgpt`, `github_copilot`, `mistral`, `deepseek`, `groq`, `openrouter`,
+    `together`, `gemini_api` and `azure_openai`. It refuses every write and every WebSocket (an upgrade request, and any
+    message on a socket already open, which is dropped and the connection closed). Only a few exact sign-in routes and
+    one usage route pass as writes, and only with a small body, a clean path (no dot segments, encoded slashes, empty
+    segments) and never a chat path.
+  - *Browser extension* (when paired with Shield): `claude`, `chatgpt`, `gemini` and `copilot`. It stops the message box
+    and the send button, picked, dropped and pasted files, chat sends, uploads, any non-text XHR or fetch write and
+    WebSockets. A plain text write that is not a chat send passes. The Mac cannot check that the extension is installed,
+    so it never claims it.
+  - *In-process guard* (`shield_guard.check` and `check_raw`): refuses in any mode when the caller names the app
+    (`app=`). A call with no app name cannot be matched and is not refused.
+  - `stop_ack.blocked_apps` lists only the names in the proxy list above. A blocked name outside it (for example `gemini`
+    or `copilot`) is left out, and Coriqo shows that block as Not acknowledged.
+
 ```json
 "stop_ack": {"policy_version": 12, "applied_at": "2026-12-16T10:00:00Z", "blocked_apps": ["chatgpt", "claude"]}
 ```

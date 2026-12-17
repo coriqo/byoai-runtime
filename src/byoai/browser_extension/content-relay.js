@@ -970,6 +970,17 @@
     } finally { bypass = false }
   }
 
+  // An administrator's block applies to this page's app and the person consented: the gate refuses before governing().
+  const blockedGate = () => !disabled && !!blocked && cfg && cfg.consented === true
+  // Files handed to a blocked app (a picked file, a drop, a paste) never reach the page.
+  function refuseBlockedFiles(ev, kind, target, files) {
+    stop(ev)
+    clear(kind, target)
+    forward({ kind: 'browser.chat.attachment', stage: 'input', app: gateApp, name: null, bytes: null, sha256: null, scanned: false,
+      flags: ['flag:blocked_app'], rules_version: RULES.rules_version, gate_id: newId(), verdict: 'blocked' })
+    onNotice({ names: files.map(nameOfFile).slice(0, 5), labels: ['blocked_app'], verdict: 'blocked' })
+  }
+
   function gateSend(ev, kind, compose) {
     if (!eng) return diag('skip:no-engine')
     if (!compose) return diag(`skip:no-compose:${kind}`, kind)
@@ -977,6 +988,14 @@
     const text = readText(compose)
     const halt = () => { stop(ev); if (kind === 'key') stopKeyUntil = Date.now() + 2000 }
     if (!text.trim()) return diag('skip:empty')
+    if (blockedGate()) {
+      // An administrator blocked this app: nothing is sent from the box, whatever Shield governs and whatever the
+      // mode. The row holds the length and the rule name, never the text.
+      halt()
+      gateRow({ chars: text.length, flags: ['flag:blocked_app'], gate_id: newId(), verdict: 'blocked' })
+      onNotice({ message: true, labels: ['blocked_app'], verdict: 'blocked' })
+      return
+    }
     if (!governing()) return diag(`skip:not-governing:${cfg.consented ? 'c' : 'nc'}:${cfg.apps === null ? 'all' : cfg.apps[gateApp] ? 'on' : 'off'}`)
     diag('judged', kind)
     const now = Date.now()
@@ -1194,7 +1213,14 @@
     const t = tgt(ev)
     if (!eng || !isFileInput(t)) return
     if (bypass) { bypass = false; return }
-    if (!t.files || !t.files.length || !governing()) return
+    if (!t.files || !t.files.length) return
+    if (blockedGate()) {
+      if (pendingInputs.has(t)) { stop(ev); return }
+      pendingInputs.add(t)
+      try { refuseBlockedFiles(ev, 'input', t, Array.from(t.files)) } finally { setTimeout(() => pendingInputs.delete(t), 0) }
+      return
+    }
+    if (!governing()) return
     stop(ev)
     if (pendingInputs.has(t)) return // its `input` and `change` are one pick
     pendingInputs.add(t)
@@ -1205,7 +1231,9 @@
     if (!eng) return
     if (bypass) { bypass = false; return }
     const files = dt && dt.files ? Array.from(dt.files) : []
-    if (!files.length || !governing()) return
+    if (!files.length) return
+    if (blockedGate()) { refuseBlockedFiles(ev, kind, tgt(ev), files); return }
+    if (!governing()) return
     stop(ev)
     processFiles(kind, tgt(ev), files, dt).catch(() => {})
   }

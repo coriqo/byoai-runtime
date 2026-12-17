@@ -347,6 +347,7 @@ RULE_LABEL = {
     "reply_pii_echo": "PII echoed in reply", "reply_leak": "secret echoed in reply",
     "reply_toxic": "harsh language in reply",
     _register.RULE: "app your firm has restricted",
+    _blocked.RULE: "app your workspace administrator has blocked",
 }
 #: Placeholder word per rule: text is rewritten to [EMAIL_1], [SECRET_2], ...
 PLACEHOLDER = {"emails": "EMAIL", "cards": "CARD", "wallets": "WALLET",

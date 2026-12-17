@@ -716,6 +716,14 @@
     return act === 'allow' ? 'go' : 'block'
   }
 
+  // An administrator's block (signed `blocked_apps`): is this a write that could carry a message or a file? A chat
+  // path, an upload, or any non-text body (FormData, Blob, bytes) on a write method.
+  const WRITE_METHODS = ['POST', 'PUT', 'PATCH']
+  function blockedWrite(method, path, url, body) {
+    if (!WRITE_METHODS.includes(String(method).toUpperCase())) return false
+    return isChatPath(path) || isForm(body) || isBlob(body) || isBytes(body) || !!uploadOf(body, knownUploadEndpoint(String(method).toUpperCase(), url))
+  }
+
   // Files are checked only where the user agreed and Shield governs the app.
   const filesGoverned = () => config.consented && !config.paused.includes(app) && (config.apps === null || config.apps[app] === true)
 
@@ -870,8 +878,9 @@
         // it. The record names the app and the verdict, never the message or the file.
         const inReq = isRequestObject && !(init && init.body != null)
         const known0 = knownUploadEndpoint(method, url)
-        const isUpload = inReq ? (known0 || /^multipart\/form-data/i.test(String(input.headers.get('content-type') || '')))
-          : !!uploadOf(body, known0)
+        // A body that is not text (FormData, Blob, bytes), or a Request that carries one, is treated as a file.
+        const isUpload = inReq ? (known0 || input.body != null || /^multipart\/form-data/i.test(String(input.headers.get('content-type') || '')))
+          : (isForm(body) || isBlob(body) || isBytes(body) || !!uploadOf(body, known0))
         if (isChat || isUpload) {
           emit({ kind: isChat ? 'browser.chat.request' : 'browser.chat.attachment', app, wire: path.slice(0, 60), chars: null,
             verdict: 'blocked', flags: ['flag:blocked_app'] })
@@ -943,6 +952,34 @@
    * straight to the original send, untouched. State is per open(): a held body
    * is never sent after the page aborts or opens the request again.
    */
+  /*
+   * WebSocket: a socket carries chat too. While an administrator has blocked this app, a new socket is refused
+   * and a send on one opened earlier (before the policy arrived) is dropped and the socket closed. The record names
+   * the app only. Without the block nothing changes.
+   */
+  if (typeof window.WebSocket === 'function') {
+    const OrigWS = window.WebSocket
+    const origWsSend = OrigWS.prototype.send
+    const wsBlocked = () => config.consented === true && config.blocked_app === true
+    OrigWS.prototype.send = function () {
+      if (wsBlocked()) {
+        emit({ kind: 'browser.chat.request', app, wire: 'websocket', chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+        try { this.close(1000, 'blocked') } catch { /* already closed */ }
+        return undefined
+      }
+      return origWsSend.apply(this, arguments)
+    }
+    window.WebSocket = new Proxy(OrigWS, {
+      construct(target, args, newTarget) {
+        if (wsBlocked()) {
+          emit({ kind: 'browser.chat.request', app, wire: 'websocket', chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+          throw new window.DOMException('Shield: your workspace administrator blocked this app', 'SecurityError')
+        }
+        return Reflect.construct(target, args, newTarget)
+      },
+    })
+  }
+
   if (typeof XMLHttpRequest !== 'undefined') {
     const XP = XMLHttpRequest.prototype
     const origOpen = XP.open
@@ -997,13 +1034,14 @@
       // fall back to XHR after fetch refused it).
       try {
         const p = m && String(m.url).replace(/^https?:\/\/[^/]+/, '')
-        if (m && !m.held && m.method === 'POST' && typeof body === 'string' && isChatPath(p)) {
-          if (config.consented && config.blocked_app) {
-            // An administrator's order, as for fetch: the page's request fails like a refused one, and nothing is sent.
-            emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
-            if (!m.sync) return failLikeNetwork(this)
-            syncRefused = true // refused below, outside the try that keeps the page working
-          } else if (!firmNeeded()) return chatXhr(this, body, p, 0, newId())
+        if (m && !m.held && config.consented && config.blocked_app && blockedWrite(m.method, p, m.url, body)) {
+          // An administrator's order, as for fetch and whatever the body is (text, FormData, Blob, bytes): the page's
+          // request fails like a refused one, and nothing is sent. Only the inspection below needs a string body.
+          emit({ kind: 'browser.chat.request', app, wire: p.slice(0, 60), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+          if (!m.sync) return failLikeNetwork(this)
+          syncRefused = true // refused below, outside the try that keeps the page working
+        } else if (m && !m.held && m.method === 'POST' && typeof body === 'string' && isChatPath(p)) {
+          if (!firmNeeded()) return chatXhr(this, body, p, 0, newId())
           // The firm rules need the relay's answer, which a synchronous send cannot wait for: refused below.
           else if (m.sync) syncRefused = true
           else {

@@ -2011,3 +2011,15 @@ def test_enforcement_that_stops_before_the_send_drops_the_names_and_keeps_the_ba
     pub.tick()
     (ack,) = _acks(coriqo)
     assert ack["batch_id"] == batch and "blocked_apps" not in ack["stop_ack"]
+
+
+def test_the_ack_names_only_apps_this_build_can_really_refuse(managed):
+    pub, coriqo, clock, policy, apply = managed
+    _enforce(pub)
+    apps = {"chatgpt": True, "claude": True, "gemini": True, "copilot": True}
+    apply(1, **_blocking(["gemini", "chatgpt", "copilot"], apps=apps))
+    pub.tick()
+    assert _acks(coriqo)[0]["stop_ack"]["blocked_apps"] == ["chatgpt"]
+    apply(2, **_blocking(["gemini", "copilot"], apps=apps))           # nothing the proxy can refuse
+    pub.tick()
+    assert "blocked_apps" not in _acks(coriqo)[1]["stop_ack"]

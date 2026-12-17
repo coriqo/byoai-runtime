@@ -48,9 +48,11 @@ function page(config, { host = 'claude.ai', policy = null } = {}) {
   const win = dom.window
   const sent = []
   const xhrSent = []
+  const sockets = { made: 0, sent: [], closed: 0 }
   const captured = []
   win.XMLHttpRequest.prototype.open = function (m, u) { this.__u = u }
   win.XMLHttpRequest.prototype.send = function (b) { xhrSent.push({ url: String(this.__u), body: b }) }
+  win.WebSocket = class { constructor() { sockets.made++ } send(d) { sockets.sent.push(d) } close() { sockets.closed++ } }
   win.__shieldRules = RULES
   win.addEventListener('shield-agent-capture', (ev) => captured.push(ev.detail))
   win.fetch = async (_input, init) => { sent.push(init?.body ?? null); return new Response('{}') }
@@ -63,8 +65,10 @@ function page(config, { host = 'claude.ai', policy = null } = {}) {
   win.postMessage = (data, _origin, transfer) => postPort(win, win.Event, transfer[0], data)
   for (const f of ['consent.js', 'shield-register.js', 'shield-sites.js', 'shield-core.js', 'content.js']) vm.runInContext(read(f), ctx)
   if (policy) vm.runInContext(read('content-relay.js'), ctx)   // the relay reads the stored policy and tells the page
-  else connectPage(win, win.Event, { consented: true, mode: 'observe', apps: APPS, ...config }, captured)
-  return { win, sent, xhrSent, captured, post: (raw = '{"prompt":"hello"}') => win.fetch(`https://${host}${PATH}`, { method: 'POST', body: raw }) }
+  let port = null
+  if (!policy) port = connectPage(win, win.Event, { consented: true, mode: 'observe', apps: APPS, ...config }, captured)
+  const update = (c) => port.postMessage({ t: 'config', consented: true, mode: 'observe', apps: APPS, ...c })
+  return { win, sent, xhrSent, sockets, update, captured, post: (raw = '{"prompt":"hello"}') => win.fetch(`https://${host}${PATH}`, { method: 'POST', body: raw }) }
 }
 
 beforeEach(() => { vi.useFakeTimers() })
@@ -147,5 +151,47 @@ describe('content-relay.js: from the stored policy to the page', () => {
       await vi.advanceTimersByTimeAsync(50)
       expect((await p.post()).status).toBe(200)
     }
+  })
+})
+
+describe('content.js: bodies and sockets a blocked app must not receive', () => {
+  const xhr = (p, method, url, body) => { const x = new p.win.XMLHttpRequest(); x.open(method, url); x.send(body); return x }
+
+  it('an XHR write is refused whatever its body: text, FormData, Blob or bytes, on a chat path or not', () => {
+    const p = page({ blocked_app: true })
+    const form = new FormData()
+    form.set('a', 'b')
+    const bodies = [new Blob(['x']), new Uint8Array([1, 2, 3]), new ArrayBuffer(8), form]
+    for (const b of bodies) xhr(p, 'POST', 'https://claude.ai/anything', b)
+    for (const b of [...bodies, '{"prompt":"hello"}']) xhr(p, 'POST', 'https://claude.ai' + PATH, b)
+    xhr(p, 'PUT', 'https://claude.ai/files/x', new Blob(['x']))
+    expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toEqual([])
+    expect(JSON.stringify(p.captured)).not.toContain('hello')
+  })
+
+  it('an XHR to an app that is not blocked is sent as before, and a plain string write off a chat path too', () => {
+    const p = page({})
+    xhr(p, 'POST', 'https://claude.ai/anything', new Blob(['x']))
+    expect(p.xhrSent).toHaveLength(1)
+    const q = page({ blocked_app: true })
+    xhr(q, 'POST', 'https://claude.ai/telemetry', 'ping')          // a string off a chat path is not a message or a file
+    expect(q.xhrSent).toHaveLength(1)
+  })
+
+  it('a WebSocket is refused when constructed while blocked, and a send on an older socket is dropped', () => {
+    const p = page({})
+    const early = new p.win.WebSocket('wss://claude.ai/ws')            // opened before the policy arrived
+    early.send('before')
+    expect(p.sockets.sent).toEqual(['before'])
+    p.update({ blocked_app: true })
+    early.send('after the block')
+    expect(p.sockets.sent).toEqual(['before'])
+    expect(p.sockets.closed).toBe(1)
+    expect(() => new p.win.WebSocket('wss://claude.ai/ws')).toThrow(/administrator blocked/)
+    expect(p.sockets.made).toBe(1)
+    expect(p.captured.filter((r) => r.wire === 'websocket').every((r) => r.verdict === 'blocked' && r.flags[0] === 'flag:blocked_app')).toBe(true)
+    expect(JSON.stringify(p.captured)).not.toContain('after the block')
+    p.update({ blocked_app: false })                                   // lifted: sockets work again
+    expect(() => new p.win.WebSocket('wss://claude.ai/ws')).not.toThrow()
   })
 })

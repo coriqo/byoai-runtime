@@ -15,11 +15,20 @@ from __future__ import annotations
 from typing import Any
 
 KEY = "blocked_apps"
+#: The rule name a record or a refusal carries when an app is blocked (the app, never any text).
+RULE = "blocked_app"
 CAPABILITY = "blocked_apps"
 MAX_NAMES = 50
 NAME_MAX = 64
 #: Reported as a capability only while this build refuses sends to a blocked app.
 ENFORCED = True
+#: The apps whose sends this build can really refuse, per surface. The capture proxy sees the covered apps' traffic on
+#: this Mac (a test pins it to ``shield.COVERED_APPS``); the browser extension sees the pages it runs on, but only
+#: when it is installed and working from Shield's policy, which the Mac cannot check. A name in ``blocked_apps`` outside
+#: the proxy set is therefore never acknowledged by the Mac as enforced: Coriqo shows it as Not acknowledged.
+PROXY_APPS = ("claude", "chatgpt", "github_copilot", "mistral", "deepseek",
+              "groq", "openrouter", "together", "gemini_api", "azure_openai")
+EXTENSION_APPS = ("claude", "chatgpt", "gemini", "copilot")
 #: The only ``shield.protection_state`` reasons that leave a block enforced (record-only mode and no app switched on do
 #: not stop the proxy refusing a blocked app). Any other reason, known or not, means the proxy is not checking.
 BENIGN_REASONS = frozenset({"policy_monitor_only", "no_apps_enabled"})
@@ -33,6 +42,23 @@ def clean_blocked_apps(raw: object, apps: object) -> list[str] | None:
         return None
     names = sorted({n for n in raw if isinstance(n, str) and 1 <= len(n) <= NAME_MAX and n in apps})
     return names[:MAX_NAMES] or None
+
+
+def is_blocked(policy: object, app: object) -> bool:
+    """Does this effective policy (``load_policy``) block this app? The one check every in-process path uses. Reads
+    the list again with the same cleaner, so a value that cannot be read blocks nothing. Raises nothing."""
+    try:
+        if not isinstance(policy, dict) or not isinstance(app, str):
+            return False
+        return app in (clean_blocked_apps(policy.get(KEY), policy.get("apps")) or ())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def enforceable(names: list[str] | None) -> list[str] | None:
+    """The names this Mac can really refuse (the capture proxy's apps): what an acknowledgement may claim."""
+    kept = [n for n in (names or []) if n in PROXY_APPS]
+    return kept or None
 
 
 def enforced_names(document: Any) -> list[str] | None:

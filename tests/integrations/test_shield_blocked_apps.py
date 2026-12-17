@@ -254,3 +254,133 @@ def test_a_large_or_multipart_body_to_a_real_sign_in_path_is_refused(proxy, tmp_
     small.request.headers = {"content-type": "application/json"}
     proxy.request(small)
     assert small.response is None
+
+
+def _get(path, headers=None, host="claude.ai"):
+    flow = _Flow(host, path, "")
+    flow.request.method = "GET"
+    flow.request.headers = headers or {}
+    return flow
+
+
+def test_a_websocket_upgrade_is_refused_before_the_read_exemption(proxy, tmp_path):
+    _block(proxy, tmp_path, ["claude"])
+    for headers in ({"upgrade": "websocket", "connection": "Upgrade"}, {"Upgrade": "websocket"}, {"connection": "keep-alive, Upgrade"}):
+        flow = _get("/ws/chat", headers)
+        proxy.request(flow)
+        assert flow.response is not None and flow.response.status_code == 403, headers
+    plain = _get("/chats", {"accept": "text/html"})
+    proxy.request(plain)
+    assert plain.response is None                                  # an ordinary page load still passes
+    other = _get("/ws/chat", {"upgrade": "websocket"}, host="chatgpt.com")
+    proxy.request(other)
+    assert other.response is None                                  # chatgpt is not blocked here
+    assert not any("ws/chat" in json.dumps(r) for r in _rows(proxy))
+
+
+def test_an_open_websocket_to_a_blocked_app_is_dropped_and_killed(proxy, tmp_path):
+    _block(proxy, tmp_path, ["claude"])
+    dropped, killed = [], []
+
+    class _Msg:
+        def drop(self):
+            dropped.append(1)
+
+    class _WsFlow(_Flow):
+        def __init__(self, host):
+            super().__init__(host, "/ws", "")
+            self.websocket = types.SimpleNamespace(messages=[_Msg()])
+
+        def kill(self):
+            killed.append(1)
+    proxy.websocket_message(_WsFlow("claude.ai"))
+    assert dropped and killed
+    dropped.clear(), killed.clear()
+    proxy.websocket_message(_WsFlow("chatgpt.com"))
+    assert not dropped and not killed
+    assert all("message" not in json.dumps(r) for r in _rows(proxy))
+
+
+def test_the_means_patterns_are_not_an_allowlist(proxy, tmp_path):
+    _block(proxy, tmp_path, ["claude"])
+    for path in ("/api/organizations/o1/system_prompts", "/desktop/features", "/api/organizations/o1/usage/export",
+                 "/api/x/organizations/o1/usage", "/api/organizations/o1/cowork_sysprompt_map"):
+        flow = _write("POST", path)
+        proxy.request(flow)
+        assert flow.response is not None and flow.response.status_code == 403, path
+    ok = _write("POST", "/api/organizations/o1/usage")
+    proxy.request(ok)
+    assert ok.response is None                                      # the one exact usage route
+
+
+def test_an_odd_path_is_never_exempt_whatever_it_resolves_to(proxy, tmp_path):
+    _block(proxy, tmp_path, ["claude"])
+    for path in ("/oauth/./token", "/oauth/../oauth/token", "/oauth%2ftoken", "/oauth%2Ftoken", "/oauth%5ctoken",
+                 "//oauth/token", "/oauth//token", "/oauth/token/", "/oauth/%2e%2e/token", "/oauth/token%00",
+                 "/oauth/%252e/token", "/login/"):
+        flow = _write("POST", path)
+        proxy.request(flow)
+        assert flow.response is not None and flow.response.status_code == 403, path
+    ok = _write("POST", "/oauth/token?grant_type=code")
+    proxy.request(ok)
+    assert ok.response is None                                      # the query is not part of the route
+
+
+def test_a_chat_path_is_never_exempt_even_as_a_read(proxy, tmp_path):
+    _block(proxy, tmp_path, ["claude"])
+    for method in ("GET", "POST"):
+        flow = _write(method, "/api/organizations/o1/chat_conversations/c1/completion")
+        proxy.request(flow)
+        assert flow.response is not None and flow.response.status_code == 403, method
+
+
+# ------------------------------------------------ what this build can really refuse, and the in-process guard
+def test_the_proxy_set_is_the_set_the_capture_proxy_covers():
+    from byoai.integrations.shield import COVERED_APPS
+    assert tuple(blocked.PROXY_APPS) == tuple(COVERED_APPS)
+    assert "gemini" not in blocked.PROXY_APPS and "copilot" not in blocked.PROXY_APPS     # read only by the extension
+    assert blocked.enforceable(["chatgpt", "gemini", "claude"]) == ["chatgpt", "claude"]
+    assert blocked.enforceable(["gemini", "copilot"]) is None
+    assert blocked.enforceable(None) is None
+
+
+def test_is_blocked_reads_the_cleaned_list_and_raises_nothing():
+    pol = {"apps": APPS, "blocked_apps": ["claude"]}
+    assert blocked.is_blocked(pol, "claude") is True
+    assert blocked.is_blocked(pol, "chatgpt") is False
+    assert blocked.is_blocked(pol, None) is False
+    assert blocked.is_blocked({"apps": APPS, "blocked_apps": "claude"}, "claude") is False
+    assert blocked.is_blocked({"blocked_apps": ["claude"]}, "claude") is False           # no apps to check the name against
+    assert blocked.is_blocked("garbage", "claude") is False
+
+
+def _guard_policy(names, mode="observe"):
+    from byoai.integrations.shield import default_policy
+    pol = default_policy()
+    pol["mode"] = mode
+    if names is not None:
+        pol["blocked_apps"] = names
+    return pol
+
+
+def test_the_in_process_guard_blocks_a_blocked_app_in_any_mode_and_names_no_text():
+    from byoai.shield_guard import blocked_payload, check, check_raw
+    pol = _guard_policy(["claude"])                                   # observe mode
+    d = check({"messages": [{"role": "user", "content": "an ordinary question"}]}, policy=pol, app="claude")
+    assert d.action == "block" and d.rules == ["blocked_app"] and d.body is None
+    assert "ordinary" not in json.dumps([d.rules, d.labels])
+    raw = check_raw(b"plain text, not json", policy=pol, app="claude")
+    assert raw.decision.action == "block" and "blocked_app" in raw.decision.rules
+    raw_json = check_raw(b'{"messages":[{"role":"user","content":"hi"}]}', policy=pol, app="claude")
+    assert raw_json.decision.action == "block"
+    msg = blocked_payload(d)["error"]["message"]
+    assert "workspace administrator blocked this app" in msg
+
+
+def test_the_guard_is_unchanged_for_other_apps_no_field_and_no_app_name():
+    from byoai.shield_guard import check
+    body = {"messages": [{"role": "user", "content": "an ordinary question"}]}
+    for pol, app in ((_guard_policy(["claude"]), "chatgpt"), (_guard_policy(None), "claude"), (_guard_policy([]), "claude"),
+                     (_guard_policy(["claude"]), None)):
+        d = check(body, policy=pol, app=app)
+        assert d.action == "allow" and "blocked_app" not in d.rules, (app, pol.get("blocked_apps"))

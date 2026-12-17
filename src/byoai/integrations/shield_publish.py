@@ -552,7 +552,8 @@ class Publisher:
         so what is acknowledged is what is enforced."""
         if not _blocked.ENFORCED:
             return None
-        return _blocked.enforced_names((self._own_managed() or {}).get("envelope", {}).get("document"))
+        return _blocked.enforceable(
+            _blocked.enforced_names((self._own_managed() or {}).get("envelope", {}).get("document")))
 
     def _note_applied(self, version: int | None) -> None:
         """Queue the acknowledgement of a version just applied (or found applied
