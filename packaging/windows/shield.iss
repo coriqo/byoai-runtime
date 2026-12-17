@@ -37,7 +37,10 @@ OutputBaseFilename=CoriqoShield-{#AppVersion}-windows-x64-setup
 Compression=lzma2
 SolidCompression=yes
 UninstallDisplayName=Coriqo Shield
-CloseApplications=force
+; PrepareToInstall ends Shield itself. Setup's own way also asks every other program that has
+; a file of ours open, and gives up when one can't be closed: on Windows for ARM the system's
+; translation service (XtaCache) always has.
+CloseApplications=no
 #ifdef SignTool
 ; build_shield_standalone.py passes /Scoriqo=<sign command> when signing is set up.
 SignTool=coriqo
@@ -96,7 +99,7 @@ begin
 end;
 
 var
-  Upgrading, Relaunched: Boolean;
+  Upgrading, CanRelaunch, Relaunched: Boolean;
 
 procedure NoteRelaunched;
 begin
@@ -114,11 +117,15 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
-  Exe: String;
+  Exe, Old: String;
 begin
   Result := '';
   Exe := ExpandConstant('{autopf}\Coriqo Shield\byoai-shield.exe');
   Upgrading := FileExists(Exe);
+  // What `relaunch` would find if this upgrade fails: 0.1 would take the word for a file name
+  // and run as SYSTEM.
+  CanRelaunch := RegQueryStringValue(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B8E-3C1D-4E7A-9B2F-C0A1D5E3F4B7}_is1',
+    'DisplayVersion', Old) and (Pos('0.1.', Old) <> 1);
   if Upgrading then
   begin
     if IsSystemAccount then
@@ -130,7 +137,13 @@ begin
       Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM byoai-shield.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
     end
     else
+    begin
+      // With the person's own rights: their Shield only, never that of someone else signed in,
+      // whose proxy nothing here could put right.
       ExecAsOriginalUser(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      ExecAsOriginalUser(ExpandConstant('{sys}\taskkill.exe'), '/F /IM CoriqoShieldTray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      ExecAsOriginalUser(ExpandConstant('{sys}\taskkill.exe'), '/F /IM byoai-shield.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    end;
   end;
 end;
 
@@ -141,6 +154,6 @@ var
   Exe: String;
 begin
   Exe := ExpandConstant('{autopf}\Coriqo Shield\byoai-shield.exe');
-  if IsSystemUpgrade and not Relaunched and FileExists(Exe) then
-    Exec(Exe, 'relaunch', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if IsSystemUpgrade and CanRelaunch and not Relaunched and FileExists(Exe) then
+    Exec(Exe, 'relaunch', '', SW_HIDE, ewNoWait, Code);
 end;

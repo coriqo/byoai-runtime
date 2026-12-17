@@ -51,6 +51,7 @@ def test_both_installers_relaunch_after_every_upgrade():
     iss = (REPO / "packaging/windows/shield.iss").read_text()
     assert 'Parameters: "relaunch"; Flags: runhidden waituntilterminated; Check: IsSystemUpgrade' in iss
     assert "procedure DeinitializeSetup" in iss and "GetUserNameString" not in iss
+    assert "CloseApplications=no" in iss and "CanRelaunch and not Relaunched" in iss  # 0.1 has no such command
     wxs = (REPO / "packaging/windows/shield.wxs").read_text()
     [line] = [x for x in wxs.splitlines() if '<Custom Action="CA_Relaunch"' in x]
     assert "WIX_UPGRADE_DETECTED" in line and 'Before="InstallFinalize"' in line
