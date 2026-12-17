@@ -47,9 +47,30 @@ def test_one_session_that_fails_does_not_stop_the_others(monkeypatch, capsys):
     assert r.main(["--other"]) == 1
 
 
-def test_both_installers_relaunch_only_after_an_upgrade_as_system():
+def test_both_installers_relaunch_after_every_upgrade():
     iss = (REPO / "packaging/windows/shield.iss").read_text()
     assert 'Parameters: "relaunch"; Flags: runhidden waituntilterminated; Check: IsSystemUpgrade' in iss
+    assert "procedure DeinitializeSetup" in iss and "GetUserNameString" not in iss
     wxs = (REPO / "packaging/windows/shield.wxs").read_text()
     [line] = [x for x in wxs.splitlines() if '<Custom Action="CA_Relaunch"' in x]
-    assert "WIX_UPGRADE_DETECTED" in line and 'LogonUser=&quot;SYSTEM&quot;' in line and "NOT NOLAUNCH" in line
+    assert "WIX_UPGRADE_DETECTED" in line and 'Before="InstallFinalize"' in line
+    assert "NOLAUNCH" not in line and "UserSID" not in line
+    assert "LogonUser" not in wxs  # the account's name is translated
+
+
+def test_a_second_capture_leaves_the_first_ones_proxy_settings_alone(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("mitmproxy")
+    from byoai.integrations import shield_capture as cap
+    from byoai.integrations import shield_winproxy as wp
+    monkeypatch.setattr(cap, "data_dir", lambda: tmp_path)
+    touched = []
+    monkeypatch.setattr(wp, "apply", lambda **_: touched.append("apply"))
+    monkeypatch.setattr(wp, "restore", lambda **_: touched.append("restore"))
+    first = cap.hold_lock(tmp_path / "capture.lock")
+    assert first is not None
+    assert cap.run_capture([]) == 0 and touched == []
+    assert "already running" in capsys.readouterr().out
+    first.close()
+    again = cap.hold_lock(tmp_path / "capture.lock")
+    assert again is not None
+    again.close()

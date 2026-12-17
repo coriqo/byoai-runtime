@@ -70,7 +70,7 @@ Filename: "{app}\byoai-shield.exe"; Parameters: "hook claude-code --install-mana
 ; they need not sign out. As SYSTEM (Intune) a first install leaves it to the next logon, and
 ; an upgrade starts Shield again in each signed-in person's session: it was ended to replace it,
 ; and their proxy still points at its capture.
-Filename: "{app}\byoai-shield.exe"; Parameters: "relaunch"; Flags: runhidden waituntilterminated; Check: IsSystemUpgrade
+Filename: "{app}\byoai-shield.exe"; Parameters: "relaunch"; Flags: runhidden waituntilterminated; Check: IsSystemUpgrade; AfterInstall: NoteRelaunched
 Filename: "{app}\byoai-shield.exe"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
 Filename: "{app}\byoai-shield.exe"; Parameters: "capture"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
 #ifdef TrayDir
@@ -91,11 +91,17 @@ Filename: "{app}\byoai-shield.exe"; Parameters: "capture --remove-machine-ca"; F
 [Code]
 function IsSystemAccount: Boolean;
 begin
-  Result := CompareText(GetUserNameString, 'SYSTEM') = 0;
+  // By its profile folder: the account's name is translated on some Windows languages.
+  Result := Pos('\config\systemprofile', Lowercase(GetEnv('USERPROFILE'))) > 0;
 end;
 
 var
-  Upgrading: Boolean;
+  Upgrading, Relaunched: Boolean;
+
+procedure NoteRelaunched;
+begin
+  Relaunched := True;
+end;
 
 function IsSystemUpgrade: Boolean;
 begin
@@ -126,4 +132,15 @@ begin
     else
       ExecAsOriginalUser(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;
+end;
+
+// A silent upgrade that failed after ending everyone's Shield: start the one that is there again.
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+  Exe: String;
+begin
+  Exe := ExpandConstant('{autopf}\Coriqo Shield\byoai-shield.exe');
+  if IsSystemUpgrade and not Relaunched and FileExists(Exe) then
+    Exec(Exe, 'relaunch', '', SW_HIDE, ewWaitUntilTerminated, Code);
 end;

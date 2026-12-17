@@ -24,6 +24,7 @@ import functools
 import re
 import sys
 from pathlib import Path
+from typing import IO
 
 DEFAULT_CAPTURE_PORT = 8080
 CA_NAME = "mitmproxy"  # mitmproxy's file prefix: <confdir>/mitmproxy-ca-cert.pem
@@ -158,6 +159,26 @@ def stop_running() -> bool:
     return True
 
 
+def hold_lock(path: Path) -> IO[bytes] | None:
+    """This user's one running capture: an open, locked file, or None when another holds it. The
+    system lets go of it however the process ends. (A taken port says nothing: on a computer with
+    several people signed in it may be someone else's capture.)"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(path, "ab+")  # noqa: SIM115 - held for as long as the capture runs
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        fh.close()
+        return None
+    return fh
+
+
 def run_capture(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(prog="byoai-shield capture")
     ap.add_argument("--port", type=int, default=DEFAULT_CAPTURE_PORT)
@@ -202,6 +223,11 @@ def run_capture(argv: list[str]) -> int:
               file=sys.stderr)
         return 1
 
+    lock = hold_lock(data_dir() / "capture.lock")
+    if lock is None:
+        # Never go on: on its way out this one would put back the proxy settings the first one needs.
+        print("The capture is already running.")
+        return 0
     import asyncio
     if uses_machine_ca() and retire_user_ca():
         print("This user's own capture certificate key was removed; the computer's is used.")
@@ -221,4 +247,5 @@ def run_capture(argv: list[str]) -> int:
     finally:
         if apply:
             wp.restore()
+        lock.close()
     return 0
