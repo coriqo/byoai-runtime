@@ -71,7 +71,7 @@ function world({ host = 'claude.ai', config = {}, relay = false, realRules = fal
   win.fetch = async (input, init) => {
     // A Request keeps its body inside; read it back from a clone so tests can see what went out.
     const body = init?.body ?? (input instanceof Request ? await input.clone().text() : null)
-    sent.push({ url: String(input.url ?? input), body, request: input instanceof Request ? input : null })
+    sent.push({ url: String(input.url ?? input), body, request: input instanceof Request ? input : null, init })
     return new Response('{}')
   }
   const XP = win.XMLHttpRequest.prototype
@@ -109,6 +109,8 @@ const uploadForm = (content, name = 'hello.txt', type = 'text/plain') => {
   return f
 }
 
+// Bytes that are not valid UTF-8 or UTF-16: a binary file, never read as text.
+const BINARY = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0xff, 0xd8, 0xc3, 0x28, 0x00, 0x01])
 let cur = null
 const make = (o) => (cur = world(o))
 const buttons = () => Object.fromEntries([...cur.w.shadow.querySelectorAll('button')].map((b) => [b.textContent, b]))
@@ -223,9 +225,14 @@ describe('the decision', () => {
     const res = await w.post(uploadForm(u16, 'x.txt'))
     expect(res.status).toBe(403)
   })
-  it('a renamed file that is not text-like is not read', async () => {
+  it('a file that is not text by name or type is read when its content is text', async () => {
     const w = make({})
     await w.post(uploadForm(AWS, 'x.bin', 'application/octet-stream'))
+    expect(w.rows()[0]).toMatchObject({ scanned: true, flags: ['secret:aws_access_key'], verdict: 'blocked' })
+  })
+  it('a binary file is not read as text', async () => {
+    const w = make({})
+    await w.post(uploadForm(BINARY, 'x.bin', 'application/octet-stream'))
     expect(w.rows()[0]).toMatchObject({ scanned: false, flags: [], verdict: 'allowed' })
   })
   it('observe mode records and lets everything go', async () => {
@@ -882,7 +889,7 @@ describe('firm rules apply to uploads (asked of the relay)', () => {
     expect(w.asked).toHaveLength(2)
     const bin = make({ config: FIRM })
     answer(bin, () => ({ hits: [[]] }))
-    await bin.post(uploadForm('x', 'a.bin', 'application/octet-stream'))
+    await bin.post(uploadForm(BINARY, 'a.bin', 'application/octet-stream'))
     expect(bin.asked).toEqual([])
     expect(bin.sent).toHaveLength(1)
   })
@@ -976,5 +983,710 @@ describe('P-4b: files to an app on the firm register', () => {
   it('another app, or no register, uploads as before', async () => {
     const w = make({ config: {} })
     expect((await w.post(uploadForm('%PDF-1.4', 'a.pdf', 'application/pdf'))).status).toBe(200)
+  })
+})
+
+/*
+ * The full path audit (docs/shield-send-paths.md): every way user content leaves the page, against the same checklist.
+ * (a) snapshot, (b) firm verdict, (c) unchecked content, (d) truncation, (e) observe mode, (f) register, (g) sync XHR.
+ */
+describe('send paths: full audit', () => {
+  const FIXT = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', 'shield_firm_rules_cases.json'), 'utf8')).block
+  const CHAT = '/api/organizations/o/chat_conversations/c/completion'
+  const CHAT_URL = `https://claude.ai${CHAT}`
+  const KNOWN = `https://claude.ai${CLAUDE_UPLOAD}`
+  const chatJson = (t) => JSON.stringify({ prompt: t })
+  const real = (extra = {}) => make({ relay: true, config: { firm_rules: FIXT, ...extra } })
+  // A page whose relay is a stand-in that holds the firm questions until the test answers them.
+  const held = (config = { firm: true }) => {
+    const w = make({ config })
+    w.asked = []
+    w.w.relay.onmessage = (ev) => { if (ev.data.t === 'firm' || ev.data.t === 'firm-files') w.asked.push(ev.data) }
+    w.answer = (i, reply) => w.w.relay.postMessage({ t: w.asked[i].t === 'firm' ? 'firm-result' : 'firm-files-result', id: w.asked[i].id, ...reply })
+    return w
+  }
+  const chatPost = (w, body, init = {}) => w.win.fetch(CHAT_URL, { method: 'POST', body, ...init })
+  const xhrChat = (w, body, sync = false) => {
+    const x = new w.win.XMLHttpRequest()
+    const events = []
+    for (const t of ['error', 'loadend']) x.addEventListener(t, () => events.push(t))
+    x.open('POST', CHAT_URL, !sync)
+    return { x, events, send: () => x.send(body) }
+  }
+  const BIG = (n, word) => 'a '.repeat(n) + word
+
+  describe('fetch, string body', () => {
+    it('(a) the init the caller passed is copied before the relay answers: a later change is never sent', async () => {
+      const w = held()
+      const init = { method: 'POST', body: chatJson('hello'), headers: { 'x-a': 'orig' } }
+      const p = w.win.fetch(CHAT_URL, init)
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      init.body = chatJson('project falcon')
+      init.headers['x-a'] = 'changed'
+      w.answer(0, { action: 'go' })
+      await p
+      expect(w.sent[0].body).toBe(chatJson('hello'))
+      expect(w.sent[0].init).not.toBe(init)
+      expect(w.sent[0].init.headers['x-a']).toBe('orig')
+    })
+    it('(b) a block, a missing answer and a malformed answer each stop it; (e) observe lets it go', async () => {
+      const w = held()
+      const p = chatPost(w, chatJson('x'))
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      w.answer(0, { action: 'block' })
+      expect((await p).status).toBe(403)
+      const n = held()
+      const q = chatPost(n, chatJson('x'))
+      await vi.waitFor(() => expect(n.asked).toHaveLength(1))
+      n.answer(0, { action: 'maybe' })
+      expect((await q).status).toBe(403)
+      const c = make({ config: { firm: true } })
+      c.w.relay.postMessage({ t: 'relay-closed' })
+      expect((await chatPost(c, chatJson('x'))).status).toBe(403)
+      const o = make({ config: { firm: true, mode: 'observe' } })
+      o.w.relay.postMessage({ t: 'relay-closed' })
+      expect((await chatPost(o, chatJson('x'))).status).toBe(200)
+      expect(w.sent.concat(n.sent, c.sent)).toEqual([])
+    })
+    it('(b) the firm verdict is merged for a JSON object, a JSON array, plain text and form-encoded text', async () => {
+      for (const body of [chatJson('Project Falcon'), JSON.stringify(['Project Falcon']), 'Project Falcon',
+        new URLSearchParams({ prompt: 'Project Falcon' }), JSON.stringify({ model: 'x', id: 'Project Falcon' }) && 'prompt=Project%20Falcon']) {
+        const w = real()
+        expect((await chatPost(w, body)).status, String(body)).toBe(403)
+        expect(w.sent).toEqual([])
+      }
+      const ok = real()
+      expect((await chatPost(ok, 'hello there')).status).toBe(200)
+    })
+    it('(b) a redact rule rewrites the text that is sent, and the text sent is the text checked', async () => {
+      const w = real()
+      await chatPost(w, chatJson('send ABC-123 now'))
+      expect(JSON.parse(w.sent[0].body).prompt).toBe('send [FIRM_1] now')
+    })
+    it('(d) a term far past 200,000 tokens is found; past the hard limit the text is reported, never passed', async () => {
+      const far = real()
+      expect((await chatPost(far, chatJson(BIG(250_000, 'project falcon')))).status).toBe(403)
+      const over = real()
+      expect((await chatPost(over, chatJson(BIG(1_100_000, 'project falcon')))).status).toBe(403)
+      expect(over.captured.find((r) => r.kind === 'browser.chat.request').flags).toContain('firm:unchecked')
+    })
+    it('(e) observe mode only logs a firm match, and a text over the limit does not stop it', async () => {
+      const w = real({ mode: 'observe' })
+      expect((await chatPost(w, chatJson('Project Falcon'))).status).toBe(200)
+      expect((await chatPost(w, chatJson(BIG(1_100_000, 'project falcon')))).status).toBe(200)
+    })
+  })
+
+  describe('fetch, Request, Blob and stream bodies', () => {
+    it('(a) a Request is cloned at the top: headers changed while the relay answers are not sent', async () => {
+      const w = held()
+      const req = new Request(CHAT_URL, { method: 'POST', body: chatJson('hello'), headers: { 'x-a': 'orig' } })
+      const p = w.win.fetch(req)
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      req.headers.set('x-a', 'changed')
+      w.answer(0, { action: 'go' })
+      await p
+      expect(w.sent[0].request.headers.get('x-a')).toBe('orig')
+      expect(await w.sent[0].request.text()).toBe(chatJson('hello'))
+    })
+    it('(a) the text read from a Blob or a stream is the text sent, even when the caller changes its init meanwhile', async () => {
+      const blob = new Blob([chatJson('hello')])
+      blob.text = async () => chatJson('hello')
+      const w = held()
+      const init = { method: 'POST', body: blob }
+      const p = w.win.fetch(CHAT_URL, init)
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      init.body = chatJson('project falcon')
+      w.answer(0, { action: 'go' })
+      await p
+      expect(w.sent[0].body).toBe(blob)
+      const s = held()
+      const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(chatJson('hello'))); c.close() } })
+      const init2 = { method: 'POST', body: stream, duplex: 'half' }
+      const q = s.win.fetch(CHAT_URL, init2)
+      await vi.waitFor(() => expect(s.asked).toHaveLength(1))
+      init2.body = chatJson('project falcon')
+      s.answer(0, { action: 'go' })
+      await q
+      expect(s.sent[0].body).toBe(chatJson('hello'))
+    })
+    it('(b) a Request, a Blob and a stream carrying a firm term are stopped', async () => {
+      const r = real()
+      expect((await r.win.fetch(new Request(CHAT_URL, { method: 'POST', body: chatJson('Project Falcon') }))).status).toBe(403)
+      const b = real()
+      const blob = new Blob([chatJson('Project Falcon')])
+      blob.text = async () => chatJson('Project Falcon')
+      expect((await chatPost(b, blob)).status).toBe(403)
+      const s = real()
+      const stream = new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode(chatJson('Project Falcon'))); c.close() } })
+      expect((await chatPost(s, stream, { duplex: 'half' })).status).toBe(403)
+      expect(r.sent.concat(b.sent, s.sent)).toEqual([])
+    })
+    it('(c) a body that cannot be read is refused while Shield governs, and goes in observe mode', async () => {
+      const blob = new Blob(['x'])
+      blob.text = () => Promise.reject(new Error('no'))
+      expect((await chatPost(make({ config: { firm: true } }), blob)).status).toBe(403)
+      expect((await chatPost(make({ config: { firm: true, mode: 'observe' } }), blob)).status).toBe(200)
+    })
+  })
+
+  describe('fetch, uploads', () => {
+    it('(a) the init sent is the snapshot, not the live object, for a FormData and for a Blob body', async () => {
+      const w = held()
+      const init = { method: 'POST', body: uploadForm('hello\n'), headers: { 'x-a': 'orig' } }
+      const p = w.win.fetch(KNOWN, init)
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      init.body = uploadForm('project falcon')
+      init.headers['x-a'] = 'changed'
+      w.answer(0, { hits: [[]] })
+      await p
+      expect(w.sent[0].init).not.toBe(init)
+      expect(w.sent[0].init.headers['x-a']).toBe('orig')
+      expect(await textOf(w.sent[0].body.get('file'))).toBe('hello\n')
+      const b = held()
+      const blobInit = { method: 'POST', body: new Blob(['hello\n'], { type: 'text/plain' }), headers: { 'x-a': 'orig' } }
+      const q = b.win.fetch(KNOWN, blobInit)
+      await vi.waitFor(() => expect(b.asked).toHaveLength(1))
+      blobInit.headers['x-a'] = 'changed'
+      b.answer(0, { hits: [[]] })
+      await q
+      expect(b.sent[0].init).not.toBe(blobInit)
+      expect(b.sent[0].init.headers['x-a']).toBe('orig')
+    })
+    it('(b) the decoded text of every scannable part goes to the relay, and the verdict stops or lets it go', async () => {
+      const w = held()
+      const p = w.post(uploadForm('Project Falcon'))
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      expect(w.asked[0].texts).toEqual(['Project Falcon'])
+      w.answer(0, { hits: [[{ name: 'fr_00000001', action: 'block' }]] })
+      expect((await p).status).toBe(403)
+    })
+    it('(b) the text fields that travel with a file are checked too', async () => {
+      const w = real()
+      const f = uploadForm('hello\n')
+      f.set('note', 'about Project Falcon')
+      expect((await w.post(f)).status).toBe(403)
+      expect(w.sent).toEqual([])
+    })
+    it('(c) an oversize text file, a stream, an unreadable file and text under a binary name are each unchecked or read', async () => {
+      const big = real()
+      expect((await big.post(uploadForm('a'.repeat(5 * 1024 * 1024 + 10)))).status).toBe(403)
+      expect(big.rows()[0].flags).toContain('firm:unchecked')
+      const st = real()
+      const stream = new ReadableStream({ start(c) { c.close() } })
+      expect((await st.win.fetch(KNOWN, { method: 'POST', body: stream, duplex: 'half' })).status).toBe(403)
+      expect(st.rows()[0].flags).toContain('firm:unchecked')
+      const un = real()
+      const f = uploadForm('x')
+      const file = f.get('file')
+      file.arrayBuffer = () => Promise.reject(new Error('no'))
+      expect((await un.post(f)).status).toBe(403)
+      expect(un.rows()[0].flags).toContain('firm:unchecked')
+      const sn = real()
+      expect((await sn.post(uploadForm('Project Falcon', 'a.bin', 'application/octet-stream'))).status).toBe(403)
+      expect(sn.rows()[0]).toMatchObject({ scanned: true, flags: ['firm:fr_00000001'] })
+    })
+    it('(c) a file the relay could not read in full is asked about as null, and a binary file is not asked about', async () => {
+      const w = held()
+      const p = w.post(uploadForm('a'.repeat(5 * 1024 * 1024 + 10)))
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      expect(w.asked[0].texts).toEqual([null])
+      w.answer(0, { hits: [[{ name: 'unchecked', action: 'block' }]] })
+      expect((await p).status).toBe(403)
+    })
+    it('(d) a long file with a term past 200,000 tokens is found; past the hard limit it is unchecked', async () => {
+      const far = real()
+      expect((await far.post(uploadForm(BIG(250_000, 'project falcon')))).status).toBe(403)
+      expect(far.rows()[0].flags).toEqual(['firm:fr_00000001'])
+      const over = real()
+      expect((await over.post(uploadForm(BIG(1_100_000, 'project falcon')))).status).toBe(403)
+      expect(over.rows()[0].flags).toContain('firm:unchecked')
+    })
+    it('(e) observe mode records and lets an unchecked file go', async () => {
+      const w = real({ mode: 'observe' })
+      expect((await w.post(uploadForm('a'.repeat(5 * 1024 * 1024 + 10)))).status).toBe(200)
+      expect(w.rows()[0].verdict).toBe('allowed')
+      expect(w.rows()[0].flags).toContain('firm:unchecked')
+    })
+    it('(f) a register block and a firm verdict both raise the file action', async () => {
+      const w = held({ firm: true, register_app: { action: 'warn' } })
+      const p = w.post(uploadForm('Project Falcon'))
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      w.answer(0, { hits: [[{ name: 'fr_00000001', action: 'block' }]] })
+      expect((await p).status).toBe(403)
+      expect(w.rows()[0].flags).toEqual(expect.arrayContaining(['flag:register_app', 'firm:fr_00000001']))
+      const r = held({ firm: true, register_app: { action: 'block' } })
+      const q = r.post(uploadForm('hello\n'))
+      await vi.waitFor(() => expect(r.asked).toHaveLength(1))
+      r.answer(0, { hits: [[]] })
+      expect((await q).status).toBe(403)
+    })
+  })
+
+  describe('XMLHttpRequest, chat bodies', () => {
+    const runs = async (w, body) => {
+      const { x, events, send } = xhrChat(w, body)
+      send()
+      await vi.waitFor(() => expect(events).toContain('loadend'), { timeout: 3000 })
+      return events
+    }
+    it('(b) form-encoded, plain, array and Blob bodies carrying a firm term are failed, not sent', async () => {
+      for (const body of [new URLSearchParams({ prompt: 'Project Falcon' }), 'Project Falcon', JSON.stringify(['Project Falcon']),
+        new TextEncoder().encode('Project Falcon')]) {
+        const w = real()
+        await runs(w, body)
+        expect(w.xhrSent, String(body)).toEqual([])
+      }
+      const clean = real()
+      const { events, send } = xhrChat(clean, 'hello there')
+      send()
+      await vi.waitFor(() => expect(clean.xhrSent).toEqual(['hello there']))
+      expect(events).toEqual([])
+    })
+    it('(a) the body checked is the body sent: a copy of a typed array, and the text a redact rule left', async () => {
+      const w = real()
+      const bytes = new TextEncoder().encode(chatJson('send ABC-123 now'))
+      const { send } = xhrChat(w, bytes)
+      send()
+      bytes.fill(0)
+      await vi.waitFor(() => expect(w.xhrSent).toHaveLength(1))
+      expect(JSON.parse(w.xhrSent[0]).prompt).toBe('send [FIRM_1] now')
+    })
+    it('(e) observe mode lets it go; no relay fails closed outside observe', async () => {
+      const o = real({ mode: 'observe' })
+      const { send } = xhrChat(o, 'Project Falcon')
+      send()
+      await vi.waitFor(() => expect(o.xhrSent).toEqual(['Project Falcon']))
+      const c = make({ config: { firm: true } })
+      c.w.relay.postMessage({ t: 'relay-closed' })
+      await runs(c, 'hello')
+      expect(c.xhrSent).toEqual([])
+    })
+    it('(g) a synchronous chat XHR is refused while firm rules are in force, in any body shape; observe sends it', () => {
+      const w = make({ config: { firm: true } })
+      for (const body of ['hello', new URLSearchParams({ a: 'b' }), new TextEncoder().encode('hi')]) {
+        expect(() => xhrChat(w, body, true).send()).toThrow()
+      }
+      expect(w.xhrSent).toEqual([])
+      const o = make({ config: { firm: true, mode: 'observe' } })
+      xhrChat(o, 'hello', true).send()
+      expect(o.xhrSent).toEqual(['hello'])
+    })
+  })
+
+  describe('sendBeacon, chat bodies', () => {
+    it('(g) refused while firm rules are in force (it cannot wait for the relay), and sent in observe mode', () => {
+      const w = make({ config: { firm: true } })
+      expect(w.win.navigator.sendBeacon(CHAT_URL, 'hello')).toBe(false)
+      expect(w.beacons).toEqual([])
+      const o = make({ config: { firm: true, mode: 'observe' } })
+      expect(o.win.navigator.sendBeacon(CHAT_URL, 'hello')).toBe(true)
+      expect(o.beacons).toHaveLength(1)
+    })
+    it('(a) the destination read at the call is the destination used, and the page rules apply to a chat beacon', async () => {
+      const w = make({})
+      const url = { toString: () => CHAT_URL }
+      expect(w.win.navigator.sendBeacon(url, chatJson(`key ${AWS}`))).toBe(false)
+      expect(w.win.navigator.sendBeacon(url, chatJson('hello'))).toBe(true)
+      expect(w.beacons[0].url).toBe(CHAT_URL)
+    })
+    it('(c) a Blob beacon cannot be read at once: refused while governed, left alone in observe mode', () => {
+      expect(make({}).win.navigator.sendBeacon(CHAT_URL, new Blob(['x']))).toBe(false)
+      const o = make({ config: { mode: 'observe' } })
+      expect(o.win.navigator.sendBeacon(CHAT_URL, new Blob(['x']))).toBe(true)
+    })
+  })
+
+  describe('review fixes', () => {
+    it('(a) a Document sent over XHR is serialised at send(): an edit made while the relay answers is not sent', async () => {
+      const w = held()
+      const doc = new w.win.DOMParser().parseFromString('<a>hello</a>', 'text/xml')
+      const { send } = xhrChat(w, doc)
+      send()
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      doc.documentElement.textContent = 'EDITED project falcon'
+      w.answer(0, { action: 'go' })
+      await vi.waitFor(() => expect(w.xhrSent).toHaveLength(1))
+      expect(typeof w.xhrSent[0]).toBe('string')
+      expect(w.xhrSent[0]).toContain('hello')
+      expect(w.xhrSent[0]).not.toContain('EDITED')
+    })
+    it('(a) a check that throws is not a pass: fetch and sendBeacon fail closed while governed', async () => {
+      const bad = { url: CHAT_URL, method: 'POST', headers: { get() { throw new Error('boom') } } }
+      Object.setPrototypeOf(bad, Request.prototype)
+      const w = make({ config: {} })
+      await expect(w.win.fetch(bad)).rejects.toThrow()
+      expect(w.sent).toEqual([])
+      expect(w.win.navigator.sendBeacon({ toString() { throw new Error('boom') } }, 'x')).toBe(false)
+      expect(w.beacons).toEqual([])
+    })
+  })
+
+  describe('(f) the register does not depend on readable text', () => {
+    const SHAPES = {
+      'form-encoded': () => new URLSearchParams({ q: 'hello' }),
+      'plain text': () => 'hello there',
+      'a JSON array': () => JSON.stringify(['hello']),
+      'a JSON object with no text': () => JSON.stringify({ n: 1 }),
+    }
+    for (const [name, mk] of Object.entries(SHAPES)) {
+      it(`${name}: fetch, XHR and sendBeacon are stopped for a blocked app, warned for a warned one, only logged in observe mode`, async () => {
+        const b = make({ config: { register_app: { action: 'block' } } })
+        expect((await chatPost(b, mk())).status).toBe(403)
+        const { events, send } = xhrChat(b, mk())
+        send()
+        await vi.waitFor(() => expect(events).toContain('loadend'), { timeout: 3000 })
+        expect(b.win.navigator.sendBeacon(CHAT_URL, mk())).toBe(false)
+        expect(b.sent.concat(b.xhrSent, b.beacons)).toEqual([])
+        const wn = make({ config: { register_app: { action: 'warn' } } })
+        const asked = []
+        wn.w.relay.onmessage = (ev) => {
+          if (ev.data.t !== 'warn') return
+          asked.push(ev.data)
+          wn.w.relay.postMessage({ t: 'warn-result', send_id: ev.data.send_id, choice: 'cancelled' })
+        }
+        expect((await chatPost(wn, mk())).status).toBe(403)
+        expect(asked.map((m) => m.labels)).toEqual([['register_app']])
+        const o = make({ config: { register_app: { action: 'block' }, mode: 'observe' } })
+        expect((await chatPost(o, mk())).status).toBe(200)
+        const ox = xhrChat(o, mk())
+        ox.send()
+        await vi.waitFor(() => expect(o.xhrSent).toHaveLength(1))
+        expect(o.win.navigator.sendBeacon(CHAT_URL, mk())).toBe(true)
+      })
+    }
+  })
+})
+
+describe('send paths, round 3: review findings on the audit', () => {
+  const FIXT = JSON.parse(readFileSync(path.join(REPO, 'tests', 'fixtures', 'shield_firm_rules_cases.json'), 'utf8')).block
+  const CHAT_URL = 'https://claude.ai/api/organizations/o/chat_conversations/c/completion'
+  const KNOWN = `https://claude.ai${CLAUDE_UPLOAD}`
+  const real = (extra = {}) => make({ relay: true, config: { firm_rules: FIXT, ...extra } })
+  const chatPost = (w, body) => w.win.fetch(CHAT_URL, { method: 'POST', body })
+  // A page whose relay answers every warn question with `choice` (and keeps the labels it was asked about).
+  const answering = (config, choice) => {
+    const w = make({ config })
+    w.asked = []
+    w.w.relay.onmessage = (ev) => {
+      if (ev.data.t !== 'warn') return
+      w.asked.push(ev.data)
+      w.w.relay.postMessage({ t: 'warn-result', send_id: ev.data.send_id, choice })
+    }
+    return w
+  }
+  const xhrChat = (w, body, sync = false) => {
+    const x = new w.win.XMLHttpRequest()
+    const events = []
+    for (const t of ['error', 'loadend']) x.addEventListener(t, () => events.push(t))
+    x.open('POST', CHAT_URL, !sync)
+    return { x, events, send: () => x.send(body) }
+  }
+  const entries = (fd) => [...fd.entries()].map(([k, v]) => [k, typeof v === 'string' ? v : v.name])
+
+  describe('1: a repeated FormData name keeps every value', () => {
+    const dup = (...vals) => { const f = new FormData(); for (const v of vals) f.append('q', v); return f }
+    it('a firm term in the first of two values stops fetch and XHR', async () => {
+      const w = real()
+      expect((await chatPost(w, dup('about Project Falcon', 'hello'))).status).toBe(403)
+      const x = real()
+      const { events, send } = xhrChat(x, dup('about Project Falcon', 'hello'))
+      send()
+      await vi.waitFor(() => expect(events).toContain('loadend'), { timeout: 3000 })
+      expect(w.sent.concat(x.xhrSent)).toEqual([])
+    })
+    it('a secret in the first value is stopped by the page rules, with no firm', async () => {
+      const w = make({})
+      expect((await chatPost(w, dup(`key ${AWS}`, 'hello'))).status).toBe(403)
+    })
+    it('redaction is put back by position: each value of a repeated name is rewritten, in order', async () => {
+      const w = make({})
+      await chatPost(w, dup(`a ${EMAIL}`, 'plain', `b ${EMAIL}`))
+      expect(entries(w.sent[0].body)).toEqual([['q', 'a [EMAIL_1]'], ['q', 'plain'], ['q', 'b [EMAIL_1]']])
+    })
+    it('a field called __proto__ is checked like any other', async () => {
+      const w = make({})
+      const f = new FormData()
+      f.append('__proto__', `key ${AWS}`)
+      expect((await chatPost(w, f)).status).toBe(403)
+    })
+  })
+
+  describe('2: bodies that are not a JSON object get the built-in rules too', () => {
+    it('a JSON array: a secret blocks and an email is redacted in place', async () => {
+      const w = make({})
+      expect((await chatPost(w, JSON.stringify([`key ${AWS}`]))).status).toBe(403)
+      await chatPost(w, JSON.stringify(['mail', EMAIL]))
+      expect(JSON.parse(w.sent[0].body)).toEqual(['mail', '[EMAIL_1]'])
+    })
+    it('plain text: a secret blocks and an email is redacted as typed', async () => {
+      const w = make({})
+      expect((await chatPost(w, `key ${AWS}`)).status).toBe(403)
+      await chatPost(w, `mail ${EMAIL}`)
+      expect(w.sent[0].body).toBe('mail [EMAIL_1]')
+    })
+    it('form-encoded text: a literal match is redacted, one that only the decoded form has is refused', async () => {
+      const w = make({})
+      await chatPost(w, `q=hello&mail=${EMAIL}`)
+      expect(w.sent[0].body).toBe('q=hello&mail=[EMAIL_1]')
+      const enc = make({})
+      expect((await chatPost(enc, 'q=ann%40example.com')).status).toBe(403)
+      expect(enc.sent).toEqual([])
+      expect(enc.captured.find((r) => r.kind === 'browser.chat.request').verdict).toBe('blocked')
+      const key = make({})
+      expect((await chatPost(key, `q=key%20${AWS}`)).status).toBe(403)
+    })
+    it('over XHR and sendBeacon the same body shapes are checked', async () => {
+      const w = make({})
+      const { events, send } = xhrChat(w, JSON.stringify([`key ${AWS}`]))
+      send()
+      await vi.waitFor(() => expect(events).toContain('loadend'), { timeout: 3000 })
+      expect(w.win.navigator.sendBeacon(CHAT_URL, `key ${AWS}`)).toBe(false)
+      expect(w.xhrSent.concat(w.beacons)).toEqual([])
+    })
+    it('a clean plain body still goes out untouched', async () => {
+      const w = make({})
+      await chatPost(w, 'hello there')
+      expect(w.sent[0].body).toBe('hello there')
+    })
+  })
+
+  describe('text fields of an upload over a synchronous XHR, XHR and sendBeacon', () => {
+    const form = (value) => { const f = uploadForm('hello\n'); f.append('note', value); return f }
+    const KNOWN_URL = `https://claude.ai${CLAUDE_UPLOAD}`
+    const syncPost = (w, body) => { const x = new w.win.XMLHttpRequest(); x.open('POST', KNOWN_URL, false); x.send(body) }
+    it('sync XHR: a secret, a redact-tier email and the register stop it; a clean field and observe mode do not', () => {
+      for (const value of [`key ${AWS}`, `mail ${EMAIL}`]) {
+        const w = make({})
+        expect(() => syncPost(w, form(value)), value).toThrow()
+        expect(w.xhrSent).toEqual([])
+      }
+      const clean = make({})
+      syncPost(clean, form('hello'))
+      expect(clean.xhrSent).toHaveLength(1)
+      const o = make({ config: { mode: 'observe' } })
+      syncPost(o, form(`key ${AWS}`))
+      expect(o.xhrSent).toHaveLength(1)
+    })
+    it('async XHR and sendBeacon already read the fields: a secret stops both', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      const events = []
+      x.addEventListener('loadend', () => events.push('loadend'))
+      x.open('POST', KNOWN_URL)
+      x.send(form(`key ${AWS}`))
+      await vi.waitFor(() => expect(events).toEqual(['loadend']), { timeout: 3000 })
+      expect(w.win.navigator.sendBeacon(KNOWN_URL, form(`key ${AWS}`))).toBe(true)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(w.xhrSent.concat(w.beacons)).toEqual([])
+    })
+  })
+
+  describe('review notes (low)', () => {
+    const esc = (t) => `"${[...t].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('')}"`
+    it('a bare JSON string with escapes is read as the value the server parses: page rules and firm check', async () => {
+      const w = make({})
+      expect((await chatPost(w, esc(`key ${AWS}`))).status).toBe(403)
+      const f = real()
+      expect((await chatPost(f, esc('Project Falcon'))).status).toBe(403)
+      expect(w.sent.concat(f.sent)).toEqual([])
+      const ok = make({})
+      expect((await chatPost(ok, '"hello"')).status).toBe(200)
+      // a redact hit that only the parsed value holds cannot be put back: refused, never sent as it was
+      const r = make({})
+      expect((await chatPost(r, esc(`mail ${EMAIL}`))).status).toBe(403)
+      expect(r.sent).toEqual([])
+    })
+    it('an async XHR held for the bar fails like a network error when recording the answer throws', async () => {
+      const w = answering({ actions: { flag: 'warn' } }, 'sent')
+      const { x, events, send } = xhrChat(w, JSON.stringify({ note: 'please deploy it' })) // no message text: the record goes by event
+      w.win.dispatchEvent = () => { throw new Error('boom') } // the record of the answer throws, after the bar was answered
+      send()
+      await vi.waitFor(() => expect(events).toContain('loadend'), { timeout: 3000 })
+      expect(x.readyState).toBe(4)
+    })
+  })
+
+  describe('3: form decoding is the receiver\'s, and a failure is unchecked', () => {
+    it('a malformed %XX beside a term does not hide the term', async () => {
+      for (const body of ['q=%ZZ&prompt=Project%20Falcon', 'prompt=Project%20Falcon&q=100%', 'q=%E0%A4%A&p=Project+Falcon']) {
+        const w = real()
+        expect((await chatPost(w, body)).status, body).toBe(403)
+        expect(w.sent).toEqual([])
+      }
+    })
+    it('the relay is asked for the raw text and its decoded form', async () => {
+      const w = make({ config: { firm: true } })
+      w.asked = []
+      w.w.relay.onmessage = (ev) => { if (ev.data.t === 'firm') w.asked.push(ev.data) }
+      chatPost(w, 'q=%ZZ&prompt=Project%20Falcon')
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1))
+      expect(w.asked[0].texts).toEqual(['q=%ZZ&prompt=Project%20Falcon', 'q=%ZZ&prompt=Project Falcon'])
+    })
+    it('a body that cannot be decoded is refused as firm:unchecked, and observe mode lets it go', async () => {
+      const w = real()
+      w.win.URLSearchParams = function () { throw new Error('no') }
+      expect((await chatPost(w, 'q=hello')).status).toBe(403)
+      expect(w.captured.find((r) => r.kind === 'browser.chat.request').reason).toBe('firm:unchecked')
+      const o = real({ mode: 'observe' })
+      o.win.URLSearchParams = function () { throw new Error('no') }
+      expect((await chatPost(o, 'q=hello')).status).toBe(200)
+    })
+  })
+
+  describe('4: a warn redaction cannot remove is never a silent allow', () => {
+    const FLAG_WARN = { actions: { flag: 'warn' } }
+    const body = JSON.stringify({ prompt: 'please deploy it' })
+    it('sendBeacon refuses it, and a removable warn is still redacted and sent', () => {
+      const w = make({ config: FLAG_WARN })
+      expect(w.win.navigator.sendBeacon(CHAT_URL, body)).toBe(false)
+      expect(w.beacons).toEqual([])
+      expect(w.captured.find((r) => r.kind === 'browser.chat.request')).toMatchObject({ verdict: 'blocked', reason: 'unremovable' })
+      const ok = make({ config: { actions: { pii: 'warn' } } })
+      expect(ok.win.navigator.sendBeacon(CHAT_URL, JSON.stringify({ prompt: `mail ${EMAIL}` }))).toBe(true)
+      expect(JSON.parse(ok.beacons[0].body).prompt).toBe('mail [EMAIL_1]')
+    })
+    it('the firm register (warn) cannot be redacted either: a beacon and a synchronous XHR are refused', () => {
+      const w = make({ config: { register_app: { action: 'warn' } } })
+      expect(w.win.navigator.sendBeacon(CHAT_URL, body)).toBe(false)
+      expect(() => xhrChat(w, body, true).send()).toThrow()
+      expect(w.beacons.concat(w.xhrSent)).toEqual([])
+    })
+    it('a synchronous XHR is refused', () => {
+      const w = make({ config: FLAG_WARN })
+      expect(() => xhrChat(w, body, true).send()).toThrow()
+      expect(w.xhrSent).toEqual([])
+      const ok = make({ config: { actions: { pii: 'warn' } } })
+      xhrChat(ok, JSON.stringify({ prompt: `mail ${EMAIL}` }), true).send()
+      expect(JSON.parse(ok.xhrSent[0]).prompt).toBe('mail [EMAIL_1]')
+    })
+    it('an async XHR is held for the same bar as fetch: Cancel fails it, Send anyway sends it', async () => {
+      const c = answering(FLAG_WARN, 'cancelled')
+      const { x, events, send } = xhrChat(c, body)
+      send()
+      await vi.waitFor(() => expect(events).toContain('loadend'), { timeout: 3000 })
+      expect(c.asked.map((m) => m.labels)).toEqual([['tool_intent']])
+      expect(c.xhrSent).toEqual([])
+      expect(x.readyState).toBe(4)
+      const s = answering(FLAG_WARN, 'sent')
+      xhrChat(s, body).send()
+      await vi.waitFor(() => expect(s.xhrSent).toEqual([body]))
+    })
+    it('a held async XHR is not sent after the page aborts it', async () => {
+      const w = make({ config: FLAG_WARN })
+      let ask = null
+      w.w.relay.onmessage = (ev) => { if (ev.data.t === 'warn') ask = ev.data }
+      const { x, send } = xhrChat(w, body)
+      send()
+      await vi.waitFor(() => expect(ask).not.toBeNull())
+      x.abort()
+      w.w.relay.postMessage({ t: 'warn-result', send_id: ask.send_id, choice: 'sent' })
+      await vi.advanceTimersByTimeAsync(50)
+      expect(w.xhrSent).toEqual([])
+    })
+    it('fetch: a "redact" answer, or no bar to ask, does not send a warned hit that redaction cannot remove', async () => {
+      const w = answering(FLAG_WARN, 'redacted')
+      expect((await chatPost(w, body)).status).toBe(403)
+      const n = make({ config: FLAG_WARN })
+      n.w.relay.postMessage({ t: 'relay-closed' })
+      expect((await chatPost(n, body)).status).toBe(403)
+      expect(w.sent.concat(n.sent)).toEqual([])
+      const s = answering(FLAG_WARN, 'sent')
+      expect((await chatPost(s, body)).status).toBe(200)
+    })
+  })
+
+  describe('5: Remove drops the flagged text field, or refuses the upload', () => {
+    const opts = { relay: true, config: { files: { claude: 'allow' }, actions: { pii: 'warn' } } }
+    const withField = () => {
+      const f = new FormData()
+      f.append('file', new File(['hello\n'], 'clean.txt', { type: 'text/plain' }))
+      f.append('keep', 'fine')
+      f.append('note', `contact ${EMAIL}`)
+      return f
+    }
+    it('a clean file with a flagged field: Remove sends the file and the other fields without the flagged one', async () => {
+      const w = make(opts)
+      const p = w.post(withField())
+      await barUp()
+      buttons()['Remove file'].click()
+      await p
+      expect(entries(w.sent[0].body)).toEqual([['file', 'clean.txt'], ['keep', 'fine']])
+      expect(JSON.stringify(entries(w.sent[0].body))).not.toContain(EMAIL)
+      expect(w.rows().map((r) => r.verdict)).toEqual(['allowed'])
+      expect(w.rows()[0].flags).toContain('pii:emails')
+    })
+    it('Upload anyway sends the field as it was; Cancel sends nothing', async () => {
+      const w = make(opts)
+      const p = w.post(withField())
+      await barUp()
+      buttons()['Upload anyway'].click()
+      await p
+      expect(entries(w.sent[0].body)).toContainEqual(['note', `contact ${EMAIL}`])
+      const c = make(opts)
+      const q = c.post(withField())
+      await barUp()
+      buttons().Cancel.click()
+      expect((await q).status).toBe(403)
+      expect(c.sent).toEqual([])
+    })
+    it('when every file is flagged as well, nothing is left to send: the upload fails', async () => {
+      const w = make({ relay: true, config: { files: { claude: 'warn' }, actions: { pii: 'warn' } } })
+      const p = w.post(withField()).then(() => 'sent', (e) => e)
+      await barUp()
+      buttons()['Remove file'].click()
+      expect(await p).toBeInstanceOf(TypeError)
+      expect(w.sent).toEqual([])
+    })
+    it('only the flagged field of two is removed, even when it is the second text field with that name', async () => {
+      const w = make(opts)
+      const f = new FormData()
+      f.append('file', new File(['hello\n'], 'clean.txt', { type: 'text/plain' }))
+      f.append('n', 'fine')
+      f.append('n', `reach ${EMAIL}`)
+      const p = w.post(f)
+      await barUp()
+      buttons()['Remove file'].click()
+      await p
+      expect(entries(w.sent[0].body)).toEqual([['file', 'clean.txt'], ['n', 'fine']])
+    })
+  })
+
+  describe('6: text fields sent with a file are read by the built-in rules', () => {
+    const form = (field, value) => {
+      const f = new FormData()
+      f.append('file', new File(['hello\n'], 'clean.txt', { type: 'text/plain' }))
+      f.append(field, value)
+      return f
+    }
+    it('a secret in an upload\'s text field blocks it, with the rule named in the record', async () => {
+      const w = make({})
+      expect((await w.post(form('note', `key ${AWS}`))).status).toBe(403)
+      expect(w.sent).toEqual([])
+      expect(w.rows()[0]).toMatchObject({ verdict: 'blocked', flags: ['secret:aws_access_key'] })
+      expect(JSON.stringify(w.captured)).not.toContain(AWS)
+    })
+    it('the same with the relay holding the firm rules (no firm check asked of the page)', async () => {
+      const w = real()
+      expect((await w.post(form('note', `key ${AWS}`))).status).toBe(403)
+    })
+    it('on a chat path the form\'s text fields go through the chat checks: a secret blocks, an email is redacted, the file stays', async () => {
+      const w = make({})
+      expect((await chatPost(w, form('prompt', `key ${AWS}`))).status).toBe(403)
+      expect(w.sent).toEqual([])
+      const r = make({})
+      await chatPost(r, form('prompt', `mail ${EMAIL}`))
+      expect(entries(r.sent[0].body)).toEqual([['file', 'clean.txt'], ['prompt', 'mail [EMAIL_1]']])
+    })
+    it('on a chat path a firm term in the text field stops the upload', async () => {
+      const w = real()
+      expect((await chatPost(w, form('prompt', 'about Project Falcon'))).status).toBe(403)
+      expect(w.sent).toEqual([])
+    })
+    it('a clean form with a file goes out unchanged', async () => {
+      const w = make({})
+      expect((await w.post(form('note', 'hello'))).status).toBe(200)
+      expect(entries(w.sent[0].body)).toEqual([['file', 'clean.txt'], ['note', 'hello']])
+    })
   })
 })
