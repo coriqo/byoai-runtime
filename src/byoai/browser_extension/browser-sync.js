@@ -306,7 +306,8 @@
     } catch { return { status: 0, body: null } }
     let parsed = null
     try { parsed = await res.json() } catch { /* not JSON */ }
-    return { status: res.status, body: parsed }
+    const ra = Number(res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : NaN)
+    return { status: res.status, body: parsed, retryAfterMs: Number.isFinite(ra) && ra > 0 ? ra * 1000 : 0 }
   }
 
   const POLICY_PATH = '/v1/shield/policy'
@@ -336,9 +337,24 @@
    * nothing from the unmonitored time is ever sent, and the round ends 'resumed'
    * (the caller folds unsent receipts the same way, then runs a fresh round).
    */
+  /*
+   * Which enrolment a stored policy version was read under. State from before this field existed has a version and
+   * no `policy_device_id`: it is bound to the current device unless the state already carries another device's mark
+   * (`stop_ack_device_id`), so an upgraded install acknowledges once instead of never. A version bound to another
+   * device is not this one's: it is neither offered to Coriqo as `have_version` nor acknowledged.
+   */
+  function bindPolicy(state, device) {
+    if (state.policy_device_id === undefined && state.policy_version != null &&
+        (state.stop_ack_device_id === undefined || state.stop_ack_device_id === device.device_id)) {
+      state.policy_device_id = device.device_id
+    }
+    return state.policy_device_id === device.device_id
+  }
+
   async function uploadOnce({ fetchImpl, sign, subtle, device, state: was, localCounts, tiers, now, save = async () => {}, receipts, accountStore, validateAccount, anchors, recheck = false }) {
     const state = { ...(was || {}) }
     if (state.stopped) return { state, outcome: 'stopped' }
+    const bound = bindPolicy(state, device)
     const call = (path, body) => postSigned({ fetchImpl, base: device.base, path, deviceId: device.device_id, body, sign })
     const settle = (outcome) => {
       if (STOPS.includes(outcome)) { state.stopped = outcome; state.inflight = null }
@@ -361,14 +377,18 @@
       state.policy_at = null
     }
     if (!state.policy_at) {
-      const r = await call(POLICY_PATH, policyBody({ now, haveVersion: state.policy_version }))
+      const r = await call(POLICY_PATH, policyBody({ now, haveVersion: bound ? state.policy_version : undefined }))
       const c = r.status === 0 ? 'retry' : classify(r.status, r.body)
       if (c === 'not_licensed' || (c === 'ok' && r.body?.monitoring === 'off')) return pause()
       if (c !== 'ok') return settle(c)
       state.policy_at = now
       state.policy_checked_at = now
       const v = r.body?.version ?? r.body?.envelope?.document?.version
+      const prevVersion = state.policy_version
       state.policy_version = Number.isSafeInteger(v) ? v : null
+      state.policy_device_id = device.device_id // the enrolment this version was read under
+      // When this version was first seen, kept for the stop acknowledgement's `applied_at`.
+      if (!bound || state.policy_version !== prevVersion || !state.policy_version_at) state.policy_version_at = isoNow(now)
       if (state.paused === 'not_licensed') {
         // Monitoring is on again: from this moment, never the time before it.
         state.paused = null
@@ -531,6 +551,75 @@
     return { state, outcome: 'retry' }
   }
 
+  const STOP_ACK_RETRY_CAP_MS = 6 * 60 * 60 * 1000
+
+  /*
+   * Stop acknowledgement (ESP-5): once per policy version, the browser tells Coriqo which version it now works under,
+   * as its own signed upload to the events route: `stop_ack: {policy_version, applied_at}`, never text. A version
+   * is queued (`stop_ack_pending`, frozen with its batch_id and the time the version was first seen, so a resend is
+   * the same batch) when the policy answer names one this browser has not acknowledged; `stop_acked_version` is kept
+   * in the saved state, so a restart or a later round never sends it twice. Outcomes touch only their own fields:
+   *   2xx            acknowledged: `stop_acked_version` moves, whatever Coriqo says about the version
+   *   422            Coriqo refused the shape; the same bytes get the same answer, so it is dropped, never resent
+   *   409            level_mismatch: Coriqo names the level it assigned; the same acknowledgement is sent once more at
+   *                  it. `seal` means sharing is off: kept, tried again in 6 hours
+   *   anything else  (offline, 5xx, 429, 408, 401/403, other 4xx) kept and resent with the same batch_id, no sooner
+   *                  than Retry-After (at most 6 hours) and never faster than the round's own hourly tick
+   * The standalone extension cannot block a site, so this confirms nothing about enforcement; Coriqo shows it
+   * observe-only. Nothing is sent while stopped, paused (no monitoring seat) or before the first policy answer.
+   */
+  async function stopAckOnce({ fetchImpl, sign, subtle, device, state: was, now }) {
+    const state = { ...(was || {}) }
+    if (state.stopped || state.paused || !state.policy_at) return { state, outcome: 'nothing' }
+    const v = state.policy_version
+    if (!Number.isSafeInteger(v) || v < 1) return { state, outcome: 'nothing' }
+    // A version read under another enrolment (another workspace) is not this one's to acknowledge.
+    if (!bindPolicy(state, device)) return { state, outcome: 'nothing' }
+    // What was acknowledged under another enrolment says nothing about this one.
+    const mine = state.stop_ack_device_id === device.device_id
+    state.stop_ack_device_id = device.device_id
+    const acked = mine && Number.isSafeInteger(state.stop_acked_version) ? state.stop_acked_version : 0
+    let pending = mine ? state.stop_ack_pending : null
+    if (pending && pending.version !== v) pending = null // a newer version replaces a waiting older one
+    if (!pending) {
+      if (v <= acked) { state.stop_ack_pending = null; return { state, outcome: 'nothing' } }
+      const applied = typeof state.policy_version_at === 'string' ? state.policy_version_at : isoNow(now)
+      const basis = `${device.device_id}|stop_ack|${v}|${applied}`
+      pending = { version: v, applied_at: applied, batch_id: toHex(await subtle.digest('SHA-256', new TextEncoder().encode(basis))).slice(0, 32) }
+    }
+    state.stop_ack_pending = pending
+    if (Number.isFinite(state.stop_ack_retry_at) && state.stop_ack_retry_at > now) return { state, outcome: 'later' }
+    const send = (level) => postSigned({ fetchImpl, base: device.base, path: EVENTS_PATH, deviceId: device.device_id, sign,
+      body: { device_id: device.device_id, sent_at: isoNow(now), level, batch_id: pending.batch_id, daily: [],
+        stop_ack: { policy_version: pending.version, applied_at: pending.applied_at } } })
+    let r = await send(state.stop_ack_level === 'events' ? 'events' : 'daily')
+    if (r.status === 409 && r.body && r.body.error === 'level_mismatch') {
+      if (r.body.assigned === 'daily' || r.body.assigned === 'events') {
+        state.stop_ack_level = r.body.assigned
+        r = await send(r.body.assigned)
+      } else {
+        state.stop_ack_retry_at = now + STOP_ACK_RETRY_CAP_MS // sharing is off for now
+        return { state, outcome: 'retry' }
+      }
+    }
+    if (r.status >= 200 && r.status < 300) {
+      state.stop_acked_version = Math.max(acked, pending.version)
+      state.stop_ack_pending = null
+      state.stop_ack_retry_at = null
+      state.stop_ack_outcome = r.body && r.body.stop_ack && typeof r.body.stop_ack.status === 'string' ? r.body.stop_ack.status : 'accepted'
+      return { state, outcome: 'ok' }
+    }
+    if (r.status === 422) {
+      state.stop_acked_version = Math.max(acked, pending.version)
+      state.stop_ack_pending = null
+      state.stop_ack_retry_at = null
+      state.stop_ack_outcome = 'refused'
+      return { state, outcome: 'refused' }
+    }
+    if (r.retryAfterMs) state.stop_ack_retry_at = now + Math.min(r.retryAfterMs, STOP_ACK_RETRY_CAP_MS)
+    return { state, outcome: 'retry' }
+  }
+
   /* Redeem the one-time token for this browser's key on Coriqo's unchanged POST /v1/enroll. */
   async function redeem({ fetchImpl, base, token, publicKeyHex }) {
     if (typeof token !== 'string' || !token || token.length > 512) throw new Error('bad_token')
@@ -549,7 +638,7 @@
   }
 
   const api = { redeem, TIER_TO_CONTRACT, canonicalJson, proofMessage, releaseMessage, tierMap, sharePolicy, totalsOf, deltaRows, applySent,
-    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, receiptBatch, anchorBatch, accountRows,
+    snapshot, batchId, batchBody, policyBody, classify, toHex, isoNow, postSigned, uploadOnce, stopAckOnce, receiptBatch, anchorBatch, accountRows,
     discoveredBatch, markDiscoveredSent, discoveredBody, discoveredOnce, POLICY_PATH, EVENTS_PATH, STOPS, RECHECK_MS, RECHECK_MIN_MS }
   root.BrowserSync = api
   if (typeof module !== 'undefined' && module.exports) module.exports = api

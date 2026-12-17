@@ -1558,3 +1558,276 @@ def test_an_answer_without_the_field_resumes_a_paused_computer(sync):
     clock.t += 601
     pub.tick()
     assert pub.status()["monitoring"] == "on"
+
+
+# ------------------------------------------------- stop acknowledgement (ESP-5)
+#
+# The Mac acknowledges the managed-policy VERSION it applied, once per version,
+# as its own batch: `stop_ack: {policy_version, applied_at}`, never text.
+
+def _acks(coriqo):
+    return [b for b in coriqo.events if "stop_ack" in b]
+
+
+@pytest.fixture
+def managed(sync, tmp_path):
+    pub, coriqo, clock, policy, add = sync
+    key = _server_key()
+    pub.state.policy_key_id, pub.state.policy_public_key = "coriqo-v1", _pub_hex(key)
+    pub.managed_policy_path = tmp_path / "managed.json"
+    coriqo.policy_changed = True
+
+    def apply(version, **over):
+        coriqo.policy_envelope = _policy_envelope(key, version=version, **over)
+        pub.poll_policy(force=True)
+    return pub, coriqo, clock, policy, apply
+
+
+def test_a_fetched_but_refused_version_is_never_acknowledged(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    apply(1)                                   # rollback refused: same version again
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(coriqo)] == [1]
+    apply(0)                                   # lower version: refused, nothing queued
+    clock.t += 120
+    pub.tick()
+    assert len(_acks(coriqo)) == 1
+
+
+def test_an_applied_version_is_acknowledged_once_with_two_fields(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    pub.tick()
+    (ack,) = _acks(coriqo)
+    assert set(ack["stop_ack"]) == {"policy_version", "applied_at"}
+    assert ack["stop_ack"]["policy_version"] == 1 and len(ack["stop_ack"]["applied_at"]) <= 40
+    assert ack["level"] == "events" and "events" not in ack and "daily" not in ack
+    clock.t += 7200
+    pub.tick()
+    assert len(_acks(coriqo)) == 1             # not repeated on later ticks
+    apply(2)
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(coriqo)] == [1, 2]
+    assert pub.status()["sync"]["stop_ack"] == {"acked_version": 2, "outcome": "accepted", "pending": None}
+
+
+def test_a_restart_does_not_acknowledge_the_same_version_again(managed, tmp_path):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    pub.tick()
+    assert len(_acks(coriqo)) == 1
+    again = Publisher(pub.seals, pub.key_dir, tmp_path, every_hours=6, now=clock,
+                      client_factory=coriqo.client, policy=lambda: policy, events=lambda: [])
+    again.managed_policy_path = pub.managed_policy_path
+    clock.t += 7200
+    again.tick()
+    assert len(_acks(coriqo)) == 1
+
+
+def test_a_version_applied_before_this_feature_is_acknowledged_once(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(3)
+    pub.state.stop_ack_pending = None          # state written by an older Shield
+    pub.state.stop_acked_version = 0
+    pub.tick()
+    clock.t += 7200
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(coriqo)] == [3]
+
+
+def test_a_lost_reply_resends_the_same_batch_id_with_backoff(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    coriqo.events_status = 500
+    pub.tick()
+    assert pub.state.stop_ack_pending and pub.state.stop_ack_failures == 1
+    first_id = pub.state.stop_ack_pending["batch_id"]
+    pub.tick()                                  # backoff in force: nothing goes out
+    assert pub.state.stop_ack_failures == 1
+    coriqo.events_status = 200
+    clock.t += BACKOFF_CAP_S
+    pub.tick()
+    (ack,) = _acks(coriqo)
+    assert ack["batch_id"] == first_id and pub.state.stop_ack_pending is None
+
+
+def test_a_422_drops_the_acknowledgement_and_never_resends_it(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    coriqo.events_status = 422
+    pub.tick()
+    coriqo.events_status = 200
+    clock.t += BACKOFF_CAP_S
+    pub.tick()
+    assert _acks(coriqo) == [] and pub.state.stop_acked_version == 1
+
+
+def test_seal_level_sends_no_acknowledgement_and_unmanaged_sends_none(managed, sync):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    policy["sync"] = "seal"
+    pub.tick()
+    assert coriqo.events == []
+    policy["sync"] = "events"
+    clock.t += 120
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(coriqo)] == [1]
+
+
+def test_no_managed_policy_means_no_acknowledgement(sync, tmp_path):
+    pub, coriqo, clock, policy, add = sync
+    pub.managed_policy_path = tmp_path / "none.json"
+    pub.tick()
+    assert _acks(coriqo) == []
+
+
+def test_apps_false_is_still_not_checked(managed):
+    # The meaning of `apps: {name: false}` is untouched: it is stored as sent.
+    pub, coriqo, clock, policy, apply = managed
+    apply(1, policy={"mode": "redact", "apps": {"claude": False}, "keep_text": False,
+                     "retention_days": 7, "notice": True})
+    assert load_managed_policy(pub.managed_policy_path)["envelope"]["document"]["policy"]["apps"] == {"claude": False}
+
+
+def test_a_stop_ack_waits_for_the_shared_sync_backoff(managed):
+    # A 429 with Retry-After on the events channel quiets the acknowledgement too.
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    pub.state.sync_next_attempt_at = clock.t + 3600
+    pub.tick()
+    assert coriqo.events == [] and pub.state.stop_ack_pending
+    clock.t += 3601
+    pub.tick()
+    assert len(_acks(coriqo)) == 1
+
+
+def test_a_failed_stop_ack_also_backs_off_the_activity_channel(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(1)
+    coriqo.events_status = 429
+    pub.tick()
+    assert pub.state.sync_next_attempt_at >= pub.state.stop_ack_next_attempt_at > clock.t
+    sent = len(coriqo.order)
+    pub.tick()
+    assert len(coriqo.order) == sent
+
+
+def test_the_three_backoffs_share_one_helper(managed):
+    from byoai.integrations.shield_publish import BACKOFF_FIRST_S, _backoff_delay
+    from byoai.recorder.shipper import ShipError
+    exc = ShipError("x", status_code=429, retry_after=100000)
+    assert _backoff_delay(1, exc) == 100000
+    plain = ShipError("x", status_code=500)
+    assert 0.8 * BACKOFF_FIRST_S <= _backoff_delay(1, plain) <= 1.2 * BACKOFF_FIRST_S
+    assert _backoff_delay(40, plain) <= 1.2 * BACKOFF_CAP_S
+
+
+def test_a_policy_from_another_workspace_is_never_acknowledged_after_re_enrolment(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(5)                                     # workspace A (acme_bank), version 5
+    assert pub.state.stop_ack_pending
+    # Re-enrol into workspace B: a new identity, with A's managed file still on disk.
+    other = FakeCoriqo()
+    other_tenant = lambda r: (  # noqa: E731
+        httpx.Response(201, json={"device_id": "dev-b", "coriqo_base_url": "https://coriqo.test",
+                                  "tenant_slug": "beta_bank", "label": "shield"})
+        if r.url.path == "/v1/enroll" else other.handler(r))
+    pub._client_factory = lambda: httpx.Client(transport=httpx.MockTransport(other_tenant))
+    pub.enrol("https://coriqo.test", "cik_live_x")
+    assert pub.enrolment().tenant_slug == "beta_bank"
+    assert pub._applied_policy_version() is None and pub._managed_policy_version() is None
+    clock.t += 7200
+    pub.tick()
+    assert _acks(other) == []
+    assert all("stop_ack" not in b for b in other.events)
+    # A's file is cleared when B's policy is asked for, so B's version 1 is not a "rollback".
+    assert other.policy_requests and other.policy_requests[-1]["have_version"] is None
+    key = _server_key()
+    pub.state.policy_key_id, pub.state.policy_public_key = "coriqo-v1", _pub_hex(key)
+    other.policy_changed = True
+    other.policy_envelope = _policy_envelope(key, version=1, tenant_slug="beta_bank")
+    pub.poll_policy(force=True)
+    clock.t += 7200
+    pub.tick()
+    assert [b["stop_ack"]["policy_version"] for b in _acks(other)] == [1]
+
+
+def test_unknown_version_is_not_counted_as_acknowledged_and_is_asked_again(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(2)
+    coriqo_answer = {"stop_ack": {"status": "unknown_version", "assigned_version": None}}
+    orig = coriqo.handler
+
+    def handler(request):
+        if request.url.path == "/v1/shield/events":
+            body = json.loads(gzip.decompress(request.content))
+            if "stop_ack" in body:
+                coriqo.events.append(body)
+                return httpx.Response(200, json={"accepted": 0, "duplicates": 0, **coriqo_answer})
+        return orig(request)
+    coriqo.handler = handler
+    pub._client_factory = lambda: httpx.Client(transport=httpx.MockTransport(handler))
+    pub.tick()
+    assert pub.state.stop_acked_version == 0 and pub.state.stop_ack_unknown["version"] == 2
+    first = _acks(coriqo)[0]
+    clock.t += 7200
+    pub.tick()
+    assert len(_acks(coriqo)) == 1               # backing off
+    clock.t += BACKOFF_CAP_S
+    coriqo_answer = {"stop_ack": {"status": "accepted"}}
+    pub.tick()
+    second = _acks(coriqo)[1]
+    assert second["batch_id"] != first["batch_id"]
+    assert second["stop_ack"]["applied_at"] == first["stop_ack"]["applied_at"]
+    assert pub.state.stop_acked_version == 2
+
+
+def _reenrol_as(pub, tenant, device):
+    other = FakeCoriqo()
+    handler = lambda r: (  # noqa: E731
+        httpx.Response(201, json={"device_id": device, "coriqo_base_url": "https://coriqo.test",
+                                  "tenant_slug": tenant, "label": "shield"})
+        if r.url.path == "/v1/enroll" else other.handler(r))
+    pub._client_factory = lambda: httpx.Client(transport=httpx.MockTransport(handler))
+    pub.enrol("https://coriqo.test", "cik_live_x")
+    return other
+
+
+def test_same_workspace_re_enrolment_keeps_the_policy_file_and_its_rollback_floor(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(5, device_id="dev-enrolled-1")         # issued to the first device id of acme_bank
+    before = pub.managed_policy_path.read_text()
+    other = _reenrol_as(pub, "acme_bank", "dev-new")
+    other.policy_fail = True                      # the fetch fails: nothing may be deleted
+    pub.poll_policy(force=True)
+    assert pub.managed_policy_path.read_text() == before
+    # Not this device's policy: never acknowledged or reported as its version, never offered as have_version.
+    assert pub._applied_policy_version() is None and pub._managed_policy_version() is None
+    other.policy_fail = False
+    pub.poll_policy(force=True)
+    assert pub.managed_policy_path.read_text() == before and other.policy_requests[-1]["have_version"] is None
+
+
+def test_no_enrolment_never_deletes_the_policy_file(managed):
+    pub, coriqo, clock, policy, apply = managed
+    apply(5)
+    before = pub.managed_policy_path.read_text()
+    (pub.key_dir / "enrollment.json").unlink(missing_ok=True)
+    for f in pub.key_dir.glob("*enroll*"):
+        f.unlink()
+    pub.poll_policy(force=True)
+    assert pub.managed_policy_path.read_text() == before
+
+
+def test_another_workspaces_policy_is_deleted_and_the_file_is_read_once(managed, monkeypatch):
+    pub, coriqo, clock, policy, apply = managed
+    apply(5)
+    _reenrol_as(pub, "beta_bank", "dev-b")
+    import byoai.integrations.shield as shield
+    reads = []
+    real = shield.load_managed_policy
+    monkeypatch.setattr(shield, "load_managed_policy", lambda *a, **k: reads.append(1) or real(*a, **k))
+    pub.poll_policy(force=True)
+    assert not pub.managed_policy_path.exists()
+    assert len(reads) <= 2          # one read for the check; apply_managed_envelope reads its own floor
