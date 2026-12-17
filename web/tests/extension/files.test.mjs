@@ -1466,6 +1466,40 @@ describe('send paths, round 3: review findings on the audit', () => {
         if (label !== 'FormData with only text') expect(o.rows().length).toBeGreaterThan(0)
       })
     }
+    it('other body shapes to a known endpoint: String object, Document, Blob, ArrayBuffer are refused; observe sends', () => {
+      const w0 = make({})
+      const shapes = {
+        'String object': () => new String('hello'), // eslint-disable-line no-new-wrappers
+        Document: () => { return new w0.win.DOMParser().parseFromString('<a/>', 'text/xml') },
+        Blob: () => new Blob(['hello']),
+        ArrayBuffer: () => new TextEncoder().encode('hello').buffer,
+      }
+      for (const [label, mk] of Object.entries(shapes)) {
+        const w = make({})
+        expect(() => syncPost(w, mk()), label).toThrow(expect.objectContaining({ name: 'NetworkError' }))
+        expect(w.xhrSent, label).toEqual([])
+        const o = make({ config: { mode: 'observe' } })
+        syncPost(o, mk())
+        expect(o.xhrSent, label).toHaveLength(1)
+      }
+    })
+    it('open() with false, 0, \'\' or null is synchronous; true or two arguments is not', () => {
+      for (const flag of [false, 0, '', null]) {
+        const w = make({})
+        const x = new w.win.XMLHttpRequest(); x.open('POST', KNOWN_URL, flag)
+        expect(() => x.send(form('hello')), String(flag)).toThrow(expect.objectContaining({ name: 'NetworkError' }))
+        expect(w.xhrSent).toEqual([])
+      }
+      const w = make({})
+      const x = new w.win.XMLHttpRequest(); x.open('POST', KNOWN_URL)
+      expect(() => x.send(form('hello'))).not.toThrow()
+    })
+    it('a check that throws inside uploadOf fails closed outside observe mode, and sends in observe mode', () => {
+      const bad = new Proxy(new FormData(), { get(t, k) { if (k === 'entries') throw new Error('boom'); const v = Reflect.get(t, k); return typeof v === 'function' ? v.bind(t) : v } })
+      const w = make({})
+      expect(() => syncPost(w, bad)).toThrow()
+      expect(w.xhrSent).toEqual([])
+    })
     it('a file with a secret or a clean field is refused alike; the rows say blocked', () => {
       for (const value of [`key ${AWS}`, 'hello']) {
         const w = make({})

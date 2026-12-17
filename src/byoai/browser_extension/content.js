@@ -1053,7 +1053,8 @@
     const origAbort = XP.abort
     const meta = new WeakMap()
     XP.open = function (method, url) {
-      try { meta.set(this, { method: String(method).toUpperCase(), url: String(url), sync: arguments[2] === false, token: {}, held: false }) } catch { /* unreadable */ }
+      // sync follows the native coercion: false, 0, '' and null all mean synchronous
+      try { meta.set(this, { method: String(method).toUpperCase(), url: String(url), sync: arguments.length > 2 && !arguments[2], token: {}, held: false }) } catch { /* unreadable */ }
       return origOpen.apply(this, arguments)
     }
     XP.abort = function () {
@@ -1163,11 +1164,15 @@
         if (m && filesGoverned() && (m.method === 'POST' || m.method === 'PUT')) {
           const known = knownUploadEndpoint(m.method, m.url)
           up = uploadOf(body, known)
-          // A form with only text to a known upload endpoint is no attachment, but a synchronous send there is
-          // refused like any other synchronous upload (nothing to record: it carries no file).
-          if (!up && m.sync && known && isForm(body)) up = { parts: [], body }
+          // A body that is no attachment (text-only form, String object, Document, anything else) sent synchronously
+          // to a known upload endpoint is refused like any other synchronous upload (nothing to record).
+          if (!up && m.sync && known && body != null) up = { parts: [], body }
         }
-      } catch { up = null }
+      } catch {
+        // A check that threw is not a pass while governed.
+        if (config.mode !== 'observe' && filesGoverned()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
+        up = null
+      }
       if (!up) return origSend.apply(this, arguments)
       const xhr = this
       if (m.sync) {
