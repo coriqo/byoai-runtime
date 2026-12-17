@@ -40,6 +40,7 @@ import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -198,8 +199,9 @@ def read_account_requirement(*, platform: str | None = None, env: Mapping[str, s
             if "RequireAccount" in values:
                 return _requirement(values["RequireAccount"], values.get("ServerUrl"),
                                     f"registry HKLM\\{REGISTRY_KEY}")
-        sources = [(file_path or managed_file_path(platform, os.environ if env is None else env),
-                    json.loads, "require_account", "server_url", "file")]
+        sources: list[tuple[Path, Callable[[bytes], Any], str, str, str]] = [
+            (file_path or managed_file_path(platform, os.environ if env is None else env),
+             json.loads, "require_account", "server_url", "file")]
         if platform == "darwin":
             sources.insert(0, (plist_path or managed_plist_path(), plistlib.loads,
                                "RequireAccount", "ServerUrl", "managed preference"))

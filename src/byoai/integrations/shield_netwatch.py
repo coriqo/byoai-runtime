@@ -166,11 +166,11 @@ def _macos_connections() -> list[Conn]:
     out: list[Conn] = []
     for pid in pids[:max(count, 0)]:
         size = info(pid, 1, 0, fds, len(fds))  # PROC_PIDLISTFDS; 0 for another user's program
-        for fd, kind in struct.iter_unpack("<iI", fds[:max(size, 0) // 8 * 8]):
+        for fd, kind in struct.iter_unpack("<iI", ctypes.string_at(fds, max(size, 0) // 8 * 8)):
             if kind != 2:  # PROX_FDTYPE_SOCKET
                 continue
             n = fdinfo(pid, fd, 3, sock, len(sock))  # PROC_PIDFDSOCKETINFO
-            ip = parse_socket(sock[:max(n, 0)])
+            ip = parse_socket(ctypes.string_at(sock, max(n, 0)))
             if ip:
                 out.append(Conn(pid, ip))
     return out

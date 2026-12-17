@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-16
+
 ### Added
 - Network watch: Shield on macOS and Windows lists the programs connected to AI services (Claude Code, Codex, Cursor, Copilot and others, plus any script on a service's own address), with no proxy, certificate or admin rights. It shows that a program was connected, never what was sent. Applications names the program; a match on an address shared with other sites is marked possible and is never sent to Coriqo. At sharing level `events` a sighting goes out as the existing `app_seen`. `discovery_mode: "off"` turns it off. New file `shield_netwatch.py`; see `docs/coverage.md`.
 - Shield has a Sync tab: when this computer last synced, what each job is doing, a Sync now button, and the programs connected to AI now. Buttons that open a new page (Open Coriqo, Connect) now work in the Mac app's own window; they did nothing there before.
