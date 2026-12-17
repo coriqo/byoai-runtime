@@ -1060,14 +1060,17 @@
     XP.open = function (method, url) {
       // Each argument is coerced once and the same primitives go to the native call and into the record, so an object
       // whose toString changes per call cannot make the recorded address differ from the requested one. A coercion
-      // error propagates as native open would raise it. Recorded only after the native open succeeded.
+      // error propagates as native open would raise it, before any record is changed. The record is made before the
+      // native call, which fires readystatechange synchronously (a handler may send() at once), and put back if the
+      // native open throws.
       const a = [...arguments]
       if (a.length > 0) a[0] = String(method)
       if (a.length > 1) a[1] = String(url)
-      const r = origOpen.apply(this, a)
+      if (a.length < 2) return origOpen.apply(this, a) // native raises its TypeError
+      const prev = meta.get(this)
       // sync follows the native coercion: false, 0, '' and null all mean synchronous
-      if (a.length > 1) meta.set(this, { method: a[0].toUpperCase(), url: a[1], sync: a.length > 2 && !a[2], token: {}, held: false })
-      return r
+      meta.set(this, { method: a[0].toUpperCase(), url: a[1], sync: a.length > 2 && !a[2], token: {}, held: false })
+      try { return origOpen.apply(this, a) } catch (e) { if (prev) meta.set(this, prev); else meta.delete(this); throw e }
     }
     XP.abort = function () {
       const m = meta.get(this)

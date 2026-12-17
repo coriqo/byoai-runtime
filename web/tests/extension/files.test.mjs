@@ -78,7 +78,13 @@ function world({ host = 'claude.ai', config = {}, relay = false, realRules = fal
   const realOpen = XP.open
   const realSend = XP.send
   const urls = new WeakMap()
-  XP.open = function (_m, u) { urls.set(this, String(u)); return realOpen.apply(this, arguments) }
+  // Like a browser, open() fires readystatechange (readyState 1) before it returns; a handler may send() at once.
+  XP.open = function (_m, u) {
+    urls.set(this, String(u))
+    const r = realOpen.apply(this, arguments)
+    try { this.dispatchEvent(new win.Event('readystatechange')) } catch { /* nothing listens */ }
+    return r
+  }
   // A request to a blob: address is how the extension makes a refused upload fail; let jsdom fail it for real.
   XP.send = function (b) { if (String(urls.get(this)).startsWith('blob:')) return realSend.apply(this, arguments); xhrSent.push(b) }
   win.addEventListener('shield-agent-capture', (ev) => captured.push(ev.detail))
@@ -1596,6 +1602,32 @@ describe('send paths, round 3: review findings on the audit', () => {
       await vi.advanceTimersByTimeAsync(50)
       expect(w.xhrSent).toEqual([])
       expect(w.captured.some((r) => r.kind === 'browser.chat.request')).toBe(true)
+    })
+    it('a handler that sends during open() of a reused XHR is checked against the new request', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      x.open('GET', 'https://claude.ai/api/other/thing')
+      x.send()
+      const secret = JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] })
+      let seen = 0
+      x.onreadystatechange = () => { if (x.readyState === 1 && !seen) { seen++; x.send(secret) } }
+      x.open('POST', CHAT_URL)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(seen).toBe(1)
+      expect(w.xhrSent.filter((b) => b === secret)).toEqual([])
+      expect(w.captured.some((r) => r.kind === 'browser.chat.request')).toBe(true)
+    })
+    it('a native open that throws leaves the previous record, or none', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      x.open('POST', CHAT_URL)
+      expect(() => x.open('POST', 'http://[bad')).toThrow()
+      x.send(JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] }))
+      await vi.advanceTimersByTimeAsync(50)
+      expect(w.xhrSent).toEqual([])
+      const y = new w.win.XMLHttpRequest()
+      expect(() => y.open('POST', 'http://[bad')).toThrow()
+      expect(y.readyState).toBe(0)
     })
     it('a coercion error in open() is the one native open would raise', () => {
       const w = make({})
