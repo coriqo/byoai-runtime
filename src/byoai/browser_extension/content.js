@@ -716,7 +716,7 @@
    */
   function uploadOf(body, known) {
     const textPart = (str, mime, sendBody, scanText) => ({
-      parts: [{ bytes: new TextEncoder().encode(str).buffer, name: null, raw: true, mime, scanText, text: true }], body: sendBody,
+      parts: [{ bytes: new TextEncoder().encode(str).buffer, name: null, raw: true, mime, scanText }], body: sendBody,
     })
     if (isForm(body)) {
       const snap = new FormData()
@@ -1339,7 +1339,7 @@
           // there is any, is checked like any text body; a body that cannot be read is not sent outside observe mode.
           if (!up && !m.sync && known && sbody != null) {
             const t = bodyText(sbody)
-            if (t !== null) up = { parts: [{ bytes: new TextEncoder().encode(t).buffer, name: null, raw: true, mime: 'text/plain', text: true }], body: sbody }
+            if (t !== null) up = { parts: [{ bytes: new TextEncoder().encode(t).buffer, name: null, raw: true, mime: 'text/plain' }], body: sbody }
             else if (config.mode !== 'observe') {
               policyOnly([{ name: null, mime: 'application/octet-stream' }], 'block')
               failLikeNetwork(this)
