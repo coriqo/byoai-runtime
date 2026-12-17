@@ -1629,6 +1629,33 @@ describe('send paths, round 3: review findings on the audit', () => {
       expect(() => y.open('POST', 'http://[bad')).toThrow()
       expect(y.readyState).toBe(0)
     })
+    it('a username whose toString sends: the request is still in its previous state and is checked as that request', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      x.open('POST', CHAT_URL)
+      const secret = JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] })
+      let sends = 0
+      const user = { toString() { sends++; try { x.send(secret) } catch { /* native may refuse */ } return 'u' } }
+      x.open('POST', CHAT_URL, true, user, null)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(sends).toBe(1)
+      expect(w.xhrSent.filter((b) => b === secret)).toEqual([])
+    })
+    it('a username whose toString opens another request then throws: the nested record survives', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      const user = { toString() { x.open('POST', CHAT_URL); throw new RangeError('nope') } }
+      expect(() => x.open('GET', 'https://claude.ai/api/other/thing', true, user)).toThrow(RangeError)
+      x.send(JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] }))
+      await vi.advanceTimersByTimeAsync(50)
+      expect(w.xhrSent).toEqual([])
+      expect(w.captured.some((r) => r.kind === 'browser.chat.request')).toBe(true)
+    })
+    it('null and undefined credentials are passed on as they were', () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      expect(() => x.open('POST', CHAT_URL, true, undefined, null)).not.toThrow()
+    })
     it('a coercion error in open() is the one native open would raise', () => {
       const w = make({})
       const bad = { toString() { throw new RangeError('nope') } }

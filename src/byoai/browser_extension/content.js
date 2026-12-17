@@ -1067,10 +1067,15 @@
       if (a.length > 0) a[0] = String(method)
       if (a.length > 1) a[1] = String(url)
       if (a.length < 2) return origOpen.apply(this, a) // native raises its TypeError
+      // The credentials are coerced here too (null and undefined stay as they are, as native reads them), so no page
+      // code runs between the record and the native call except the readystatechange event.
+      for (const i of [3, 4]) if (a.length > i && a[i] != null) a[i] = String(a[i])
       const prev = meta.get(this)
       // sync follows the native coercion: false, 0, '' and null all mean synchronous
-      meta.set(this, { method: a[0].toUpperCase(), url: a[1], sync: a.length > 2 && !a[2], token: {}, held: false })
-      try { return origOpen.apply(this, a) } catch (e) { if (prev) meta.set(this, prev); else meta.delete(this); throw e }
+      const rec = { method: a[0].toUpperCase(), url: a[1], sync: a.length > 2 && !a[2], token: {}, held: false }
+      meta.set(this, rec)
+      // A failed open puts back what was there, unless a newer open() has recorded since.
+      try { return origOpen.apply(this, a) } catch (e) { if (meta.get(this) === rec) { if (prev) meta.set(this, prev); else meta.delete(this) } throw e }
     }
     XP.abort = function () {
       const m = meta.get(this)
