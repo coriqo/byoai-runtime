@@ -3823,7 +3823,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
     the message a Claude Code prompt is stopped with (see ``shield_claude_hook``)."""
     from byoai.integrations import shield_claude_hook as claude_hook
     hook_sessions = hook_sessions or claude_hook.HookSessions()
-    hook_calls = claude_hook.Calls(_local_secret(cfg.key_dir.parent / claude_hook.KEY_FILE))
+    hook_calls = claude_hook.Calls(_local_secret(cfg.key_dir.parent / claude_hook.KEY_FILE), port)
     problem = shared_key_dir_problem(cfg.key_dir)
     if problem:
         raise SystemExit(f"byoai-shield: {problem}")
@@ -4201,7 +4201,6 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
 
         def _agent_hook(self) -> None:
             """One Claude Code hook call (``byoai-shield hook claude-code``)."""
-            started = time.monotonic()
             message = self._read_json(claude_hook.MAX_SEALED)
             if message is None:
                 return
@@ -4209,7 +4208,8 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if opened is None or not isinstance(opened[0], dict):
                 self._send(403, b'{"error":"Only this user\'s Shield hook command can use this."}')
                 return
-            payload, nonce = opened
+            payload, nonce, age = opened
+            started = time.monotonic() - age  # from when the hook asked: it may have given up by now
             port = payload.get("proxy_port")
             alive = read_proxy_alive(cfg.ledger) if isinstance(port, int) else None
             try:

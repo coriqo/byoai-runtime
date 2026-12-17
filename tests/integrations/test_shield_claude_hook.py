@@ -763,45 +763,69 @@ def test_a_listener_that_is_not_this_users_shield_can_neither_read_nor_answer(tm
         assert len(bad.got) == 1 and not any(w in bad.got[0] for w in (b"private", b"prompt", b"Submit"))
 
 
-def test_a_program_in_between_learns_nothing_and_changes_nothing(cfg):
-    """It may even hold the connection while the real Shield starts: the bytes stay sealed."""
+def test_a_program_in_between_learns_nothing_and_cannot_use_what_it_holds(cfg):
+    """It took Shield's port, held the call and then let Shield start, or passes it to another port."""
     port, _ = _serve(cfg)
     between = _Impostor(_pass_on(port))
-    raw = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": f"use {KEY}"}).encode()
-    out = ch.run_hook(io.BytesIO(raw), {"BYOAI_SHIELD_PORT": str(between.port)}, key_path=KEYS[port])
-    assert json.loads(out)["decision"] == "block"  # the real answer still arrives
-    assert KEY.encode() not in between.got[0] and b"prompt" not in between.got[0]
-    with pytest.raises(urllib.error.HTTPError):  # and it can't be played again
-        _pass_on(port)(between.got[0])
-    assert len(_rows(cfg)) == 1
+    assert _ask(between.port, KEYS[port]) == ""  # sealed for the port it was sent to
+    assert len(between.got) == 1 and not any(w in between.got[0] for w in (b"private", b"prompt"))
+    assert _rows(cfg) == []
+
+
+def test_a_call_held_back_is_never_recorded_as_a_stop(cfg):
+    port, _ = _serve(cfg)
+    body = json.dumps({"event": "UserPromptSubmit", "prompt": f"use {KEY}", "chars": 9}).encode()
+    key = KEYS[port].read_bytes()
+    time.sleep(ch.ENFORCE_WITHIN_S + 0.2)
+    held = ch.seal(key, f"call {port}", ch.stamp(steady=time.monotonic() - ch.ENFORCE_WITHIN_S - 0.1) + body)
+    _pass_on(port)(held)
+    with pytest.raises(urllib.error.HTTPError):  # and not twice
+        _pass_on(port)(held)
+    [r] = _rows(cfg)
+    assert r["kind"] == "desktop.chat.request" and r["verdict"] == "observe"
 
 
 def test_an_answer_belongs_to_one_call():
     key = b"k" * 32
     calls = ch.Calls(key)
-    first, second = (json.loads(ch.seal(key, "call", b"%d {}" % time.time())) for _ in range(2))
+    first, second = (json.loads(ch.seal(key, "call 0", ch.stamp() + b"{}")) for _ in range(2))
     assert calls.open(first) and calls.open(second)
     reply = json.loads(calls.answer(first["n"], {"action": "allow"}))
     assert ch.unseal(key, "answer " + first["n"], reply) and not ch.unseal(key, "answer " + second["n"], reply)
-    assert ch.unseal(key, "call", reply) is None  # nor can an answer be sent back as a call
+    assert ch.unseal(key, "call 0", reply) is None  # nor can an answer be sent back as a call
 
 
 def test_stale_replayed_changed_and_early_calls_are_refused():
-    key, now = b"k" * 32, [1000.0]
-    calls = ch.Calls(key, clock=lambda: now[0])
+    key, wall, up = b"k" * 32, [1e9], [100.0]
+    calls = ch.Calls(key, 7, wall=lambda: wall[0], steady=lambda: up[0])
 
-    def call(stamp, body=b"{}"):
-        return json.loads(ch.seal(key, "call", b"%d " % stamp + body))
-    good = call(1000)
+    def call(made=None, at=None, port=7):
+        return json.loads(ch.seal(key, f"call {port}", ch.stamp(at or wall[0], up[0] if made is None else made) + b"{}"))
+    good = call()
     assert calls.open(good) and calls.open(good) is None
-    assert calls.open(call(999)) is None  # from before this Shield started
-    assert calls.open(call(1000 + ch.FRESH_S + 1)) is None
-    now[0] = 5000.0
-    assert calls.open(call(5000 - ch.FRESH_S - 1)) is None and calls.open(call(5000)) and len(calls._seen) == 1
+    assert calls.open(call(99)) is None  # from before this Shield started
+    assert calls.open(call(101)) is None and calls.open(call(port=8)) is None
+    old = call()
+    up[0] += ch.FRESH_S + 1
+    assert calls.open(old) is None
+    assert calls.open(call(at=wall[0] - 3600)) is None  # the same uptime, another boot
+    up[0] += 100
+    assert calls.open(call()) and len(calls._seen) == 1
     for change in ({"n": "0" * 32}, {"c": "AAAA"}, {"t": "0" * 64}, {"t": None}, {"n": "zz"}, {"c": 1}, {"t": "\u00e9"}):
-        assert calls.open({**call(5000), **change}) is None, change
+        assert calls.open({**call(), **change}) is None, change
     for junk in (None, [], "x", 7, {}):
         assert calls.open(junk) is None
+    for text in (b"{}", b"x y {}", b"nan nan {}", b""):
+        assert calls.open(json.loads(ch.seal(key, "call 7", text))) is None, text
+
+
+def test_setting_the_clock_back_does_not_turn_shield_off():
+    key, wall, up = b"k" * 32, [1e9], [100.0]
+    calls = ch.Calls(key, wall=lambda: wall[0], steady=lambda: up[0])
+    for moved in (-86_400, 86_400, -3600 * 24 * 400):
+        wall[0] += moved
+        up[0] += 1
+        assert calls.open(json.loads(ch.seal(key, "call 0", ch.stamp(wall[0], up[0]) + b"{}"))), moved
 
 
 def test_the_seal_hides_equal_prompts_and_keeps_every_byte():
@@ -820,8 +844,8 @@ def test_without_a_key_nothing_is_sent_at_all(tmp_path):
 def test_shield_takes_a_call_only_from_someone_who_can_read_the_key(cfg):
     port, _ = _serve(cfg)
     assert KEYS[port].stat().st_mode & 0o077 == 0 or os.name == "nt"
-    call = b'%d {"event":"UserPromptSubmit","prompt":"forged","chars":6}' % time.time()
-    for body in (call.partition(b" ")[2], ch.seal(b"z" * 32, "call", call), b"[]"):
+    call = b'{"event":"UserPromptSubmit","prompt":"forged","chars":6}'
+    for body in (call, ch.seal(b"z" * 32, f"call {port}", ch.stamp() + call), b"[]"):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{ch.PATH}", data=body, headers={
             "Content-Type": "application/json", "X-Shield-Hook": "1"})
         with pytest.raises(urllib.error.HTTPError) as err:

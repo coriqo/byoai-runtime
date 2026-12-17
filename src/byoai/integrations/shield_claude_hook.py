@@ -53,7 +53,7 @@ KEY_FILE = "hook.key"  # 32 random bytes, mode 0600, made by Shield
 MAX_STDIN = 32 * 1024 * 1024
 MAX_BODY = 4 * 1024 * 1024
 MAX_SEALED = MAX_BODY * 4 // 3 + 1024  # the same, as base64 in a sealed message
-FRESH_S = 60  # a sealed call older than this is refused
+FRESH_S = 10  # a sealed call older than this is refused
 #: The command gives up (and lets Claude Code go on) after this long. Shield stops
 #: claiming a block a little earlier, so a late answer is never recorded as a stop.
 DEADLINE_S = 3.0
@@ -186,7 +186,7 @@ def ask_shield(body: bytes, port: int, key: bytes, timeout: float = DEADLINE_S) 
     """Shield's answer, or None when what came back isn't this user's Shield answering this
     call. http.client ignores HTTPS_PROXY and friends, as it must here."""
     from http.client import HTTPConnection
-    sealed = seal(key, "call", b"%d " % int(time.time()) + body)
+    sealed = seal(key, f"call {port}", stamp() + body)
     conn = HTTPConnection("127.0.0.1", port, timeout=min(CONNECT_S, timeout))
     try:
         conn.connect()
@@ -201,23 +201,39 @@ def ask_shield(body: bytes, port: int, key: bytes, timeout: float = DEADLINE_S) 
         conn.close()
 
 
+def stamp(wall: float | None = None, steady: float | None = None) -> bytes:
+    """When a call was made. The steady clock is the computer's own, the same in every process and
+    never set back; it starts again at a reboot, which the wall clock tells apart."""
+    return b"%.3f %.3f " % (time.time() if wall is None else wall, time.monotonic() if steady is None else steady)
+
+
 class Calls:
-    """Shield's side of the seal: opens each call once."""
+    """Shield's side of the seal: opens each call made to this port once."""
 
-    def __init__(self, key: bytes, clock: Callable[[], float] = time.time) -> None:
-        self._key, self._clock, self._lock = key, clock, threading.Lock()
-        self._started = int(clock())
-        self._seen: OrderedDict[str, int] = OrderedDict()
+    def __init__(self, key: bytes, port: int = 0, wall: Callable[[], float] = time.time,
+                 steady: Callable[[], float] = time.monotonic) -> None:
+        self._key, self.port, self._wall, self._steady = key, port, wall, steady
+        self._lock = threading.Lock()
+        self._started = steady()
+        self._seen: OrderedDict[str, float] = OrderedDict()
 
-    def open(self, message: Any) -> tuple[Any, str] | None:
-        """(the call, its nonce), or None: not sealed with this key, stale, or seen before. A call
-        from before this Shield started is stale too, since what was seen then is forgotten."""
-        got = unseal(self._key, "call", message)
+    def open(self, message: Any) -> tuple[Any, str, float] | None:
+        """(the call, its nonce, how many seconds ago it was made), or None: not sealed with this key
+        for this port, stale, or seen before. A call from before this Shield started is stale too,
+        since what was seen then is forgotten."""
+        got = unseal(self._key, f"call {self.port}", message)
         if got is None:
             return None
-        stamp, _, body = got[0].partition(b" ")
-        now = int(self._clock())
-        if not stamp.isdigit() or not max(self._started, now - FRESH_S) <= int(stamp) <= now + FRESH_S:
+        try:
+            wall, steady, body = got[0].split(b" ", 2)
+            made_wall, made = float(wall), float(steady)
+        except ValueError:
+            return None
+        now = self._steady()
+        age = now - made
+        # 0.01 s: the stamp is rounded to a thousandth.
+        if not (made >= self._started - 0.01 and -0.01 <= age <= FRESH_S
+                and abs(self._wall() - made_wall) <= 2 * FRESH_S):
             return None
         with self._lock:
             while self._seen and next(iter(self._seen.values())) < now - 2 * FRESH_S:
@@ -226,7 +242,7 @@ class Calls:
                 return None
             self._seen[got[1]] = now
         try:
-            return json.loads(body), got[1]
+            return json.loads(body), got[1], max(age, 0.0)
         except (ValueError, RecursionError):
             return None
 
