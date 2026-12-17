@@ -510,13 +510,17 @@
   // A copy of fetch's arguments, taken synchronously at the top of the wrapper, before anything is read or awaited:
   // init copied shallowly with its body and headers copied, a Request cloned. The caller's own objects are never sent.
   function snapshotArgs(input, init) {
+    // A failure here propagates: the caller refuses while Shield governs the app or an administrator blocks it, and
+    // otherwise sends the page's own arguments as main did. After this, input is a string or a Request, nothing else.
     let i = input
-    try {
-      if (typeof Request !== 'undefined' && i instanceof Request) i = i.body ? i.clone() : i
-      else if (typeof i !== 'string') i = String(i)
-    } catch { /* keep */ }
-    if (!init || typeof init !== 'object') return { input: i, init }
+    if (typeof Request !== 'undefined' && i instanceof Request) {
+      // A Request's url and method cannot change, so one whose body cannot be cloned is kept as it is: the send path
+      // then finds the body unreadable and refuses it where Shield governs the app.
+      try { i = i.body ? i.clone() : i } catch { /* keep the Request */ }
+    } else if (typeof i !== 'string') i = String(i)
+    if (!init || (typeof init !== 'object' && typeof init !== 'function')) return { input: i, init }
     const s = { ...init }
+    if (s.method !== undefined) s.method = String(s.method) // read once: the method checked is the method sent
     if (s.body != null) s.body = snapshotBody(s.body)
     if (s.headers && typeof Headers !== 'undefined' && s.headers instanceof Headers) s.headers = new Headers(s.headers)
     else if (s.headers && typeof s.headers === 'object' && !Array.isArray(s.headers)) s.headers = { ...s.headers }
@@ -1050,7 +1054,7 @@
     // (a) The snapshot comes first, before anything is read or awaited: the firm check and the warn bar take time and
     // the page can change its init, its body object or its Request meanwhile. Only the snapshot is checked and sent.
     let snap
-    try { snap = snapshotArgs(input0, init0) } catch { return strictNow() || blockedOn() ? Promise.reject(new TypeError('Failed to fetch')) : orig.apply(this, arguments) }
+    try { snap = snapshotArgs(input0, init0) } catch { return strictNow() || blockedOn() ? Promise.reject(new TypeError('Failed to fetch')) : orig.apply(this, arguments) /* an ungoverned app sends as main did */ }
     const { input, init } = snap
     let url = ''
     try { url = typeof Request !== 'undefined' && input instanceof Request ? input.url : String(input) } catch { /* unreadable */ }
@@ -1171,18 +1175,25 @@
       // The method and the url are read once. The same strings are checked and handed to the native open, so an
       // object whose toString changes between two reads cannot be checked as one address and sent to another.
       let args = [method, url, ...rest]
+      let record = null
       try {
         const mt = String(method)
         const u = String(url)
         // sync follows the native coercion: false, 0, '' and null all mean synchronous
-        meta.set(this, { method: mt.toUpperCase(), url: u, sync: rest.length > 0 && !rest[0], token: {}, held: false })
+        record = { method: mt.toUpperCase(), url: u, sync: rest.length > 0 && !rest[0], token: {}, held: false }
         args = [mt, u, ...rest]
       } catch {
         // Unreadable: while governed or blocked the open is not passed on (the native call would read the objects a
         // second time); otherwise the native call reads them itself and fails as before.
         if (strictNow() || blockedOn()) throw new window.DOMException("Failed to execute 'open' on 'XMLHttpRequest': Invalid URL", 'SyntaxError')
       }
-      return origOpen.apply(this, args)
+      // The record describes an open only once the native open has happened. Until then the old record is gone, so a
+      // send from a handler that runs inside the native open, or after an open that threw, has no record and is
+      // refused while governed or blocked (see send); nothing stale is ever left standing for it to use.
+      meta.delete(this)
+      const r = origOpen.apply(this, args)
+      if (record) meta.set(this, record)
+      return r
     }
     XP.abort = function () {
       const m = meta.get(this)
@@ -1451,6 +1462,7 @@
           if (!read) {
             target = String(url) // (a) read now: what is checked is where it goes
             data = snapshotBody(data0) // and what it carries
+            read = true // decided on this alone: an empty url must not fall through to the live one
           }
           if (filesGoverned()) {
             const up = uploadOf(data, knownUploadEndpoint('POST', target))
@@ -1469,7 +1481,7 @@
         } catch { if (strictNow() || blockedOn()) return false /* a check that threw is not a pass while governed or blocked */ }
         // Always the checked values. Only when nothing could be read at all (an app that is not blocked) does main's
         // behaviour stand: the native call is given the page's own arguments and fails as it would have.
-        return read || target ? origBeacon.call(nav, target, data) : origBeacon.call(nav, url, data)
+        return read ? origBeacon.call(nav, target, data) : origBeacon.call(nav, url, data)
       }
     }
   } catch { /* no navigator */ }

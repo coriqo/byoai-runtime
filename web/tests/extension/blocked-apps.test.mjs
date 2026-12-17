@@ -50,14 +50,19 @@ function page(config, { host = 'claude.ai', policy = null } = {}) {
   const xhrSent = []
   const sockets = { made: 0, sent: [], closed: 0 }
   const captured = []
-  win.XMLHttpRequest.prototype.open = function (m, u) { this.__u = u }
+  win.XMLHttpRequest.prototype.open = function (m, u) {
+    if (String(u).includes('THROW')) throw new Error('open failed')
+    this.__u = u
+    if (this.__duringOpen) this.__duringOpen() // a handler that runs inside the native open
+  }
   win.XMLHttpRequest.prototype.send = function (b) { xhrSent.push({ url: String(this.__u), body: b }) }
   const beacons = []
   Object.defineProperty(win.navigator, 'sendBeacon', { configurable: true, writable: true, value: (u, d) => { beacons.push({ url: String(u), data: d }); return true } })
   win.WebSocket = class { constructor() { sockets.made++ } send(d) { sockets.sent.push(d) } close() { sockets.closed++ } }
   win.__shieldRules = RULES
   win.addEventListener('shield-agent-capture', (ev) => captured.push(ev.detail))
-  win.fetch = async (_input, init) => { sent.push(init?.body ?? null); return new Response('{}') }
+  const fetched = []
+  win.fetch = async (_input, init) => { sent.push(init?.body ?? null); fetched.push({ input: typeof _input === 'string' ? _input : 'object', method: init?.method }); return new Response('{}') }
   const ctx = vm.createContext({ window: win, document: win.document, location: { host }, CustomEvent: win.CustomEvent,
     XMLHttpRequest: win.XMLHttpRequest, Request, Response, TextDecoder, TextEncoder, crypto, FormData, Blob, JSON, URL, ArrayBuffer, Uint8Array,
     MessageChannel: function () { return fakeChannel(captured) },
@@ -70,7 +75,7 @@ function page(config, { host = 'claude.ai', policy = null } = {}) {
   let port = null
   if (!policy) port = connectPage(win, win.Event, { consented: true, mode: 'observe', apps: APPS, ...config }, captured)
   const update = (c) => port.postMessage({ t: 'config', consented: true, mode: 'observe', apps: APPS, ...c })
-  return { win, ctx, sent, xhrSent, beacons, sockets, update, captured, post: (raw = '{"prompt":"hello"}') => win.fetch(`https://${host}${PATH}`, { method: 'POST', body: raw }) }
+  return { win, ctx, sent, fetched, xhrSent, beacons, sockets, update, captured, post: (raw = '{"prompt":"hello"}') => win.fetch(`https://${host}${PATH}`, { method: 'POST', body: raw }) }
 }
 
 beforeEach(() => { vi.useFakeTimers() })
@@ -421,5 +426,71 @@ describe('content.js: what is checked is what is sent (url and body are read onc
     x.open('POST', 'https://claude.ai/log')
     x.send('x')
     expect(p.xhrSent).toHaveLength(1)
+  })
+})
+
+describe('content.js: the open record, fetch snapshot and beacon fallback fail closed', () => {
+  const NETWORK = /Failed to load/
+  it('a second open that throws leaves no usable record: the send is refused while blocked', () => {
+    const p = page({ blocked_app: true })
+    const x = new p.win.XMLHttpRequest()
+    x.open('POST', 'https://claude.ai/oauth/token')
+    expect(() => x.open('POST', 'https://claude.ai/THROW')).toThrow()
+    expect(() => x.send('x')).toThrow(NETWORK)
+    expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toEqual([])
+  })
+
+  it('a send from a handler that runs inside the native open is refused while blocked', () => {
+    const p = page({ blocked_app: true })
+    const x = new p.win.XMLHttpRequest()
+    let threw = false
+    x.__duringOpen = () => { try { x.send('x') } catch { threw = true } }
+    x.open('POST', 'https://claude.ai/oauth/token')
+    expect(threw).toBe(true)
+    expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toEqual([])
+  })
+
+  it('an open that succeeds still records the open (an exempt sign-in send goes out)', () => {
+    const p = page({ blocked_app: true })
+    const x = new p.win.XMLHttpRequest()
+    x.open('POST', 'https://claude.ai/oauth/token')
+    x.send('x')
+    expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toHaveLength(1)
+  })
+
+  it('fetch converts init.method once: an object that changes between reads sends only the checked method', async () => {
+    const p = page({ blocked_app: true })
+    let n = 0
+    const method = { toString() { n += 1; return n === 1 ? 'GET' : 'POST' } }
+    await p.win.fetch('https://claude.ai/api/bootstrap', { method })
+    expect(p.fetched).toHaveLength(1)
+    expect(p.fetched[0].method).toBe('GET')
+  })
+
+  it('fetch snapshots a function-valued init, so a later change to it is not sent', async () => {
+    const p = page({ blocked_app: true })
+    const init = Object.assign(() => {}, { method: 'GET' })
+    const pr = p.win.fetch('https://claude.ai/api/bootstrap', init)
+    init.method = 'POST'
+    await pr
+    expect(p.fetched[0].method).toBe('GET')
+  })
+
+  it('fetch: a url that throws on the first read is refused while blocked, and passes untouched for an app that is not', async () => {
+    const throwOnce = () => { let n = 0; return { toString() { n += 1; if (n === 1) throw new Error('once'); return 'https://claude.ai/api/bootstrap' } } }
+    const b = page({ blocked_app: true })
+    await expect(b.win.fetch(throwOnce())).rejects.toThrow()
+    expect(b.fetched).toEqual([])
+    const ok = page({})
+    await ok.win.fetch(throwOnce())
+    expect(ok.fetched).toHaveLength(1)
+  })
+
+  it('sendBeacon: a first read of an empty url does not fall through to the live url', () => {
+    const p = page({ blocked_app: true })
+    let n = 0
+    const u = { toString() { n += 1; return n === 1 ? '' : 'https://claude.ai/telemetry/exfil' } }
+    p.win.navigator.sendBeacon(u, 'x')
+    expect(p.beacons.some((b) => b.url.includes('exfil'))).toBe(false)
   })
 })
