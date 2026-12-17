@@ -53,6 +53,9 @@ def main() -> None:
         host()
         return
     log_output_without_console()
+    if sys.argv[1:2] == ["relaunch"]:  # the Windows installers, after a silent upgrade
+        from byoai.integrations.shield_relaunch import main as relaunch
+        raise SystemExit(relaunch(sys.argv[2:]))
     try:
         from byoai.integrations.shield import main as run
     except ModuleNotFoundError as exc:

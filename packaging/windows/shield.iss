@@ -67,7 +67,10 @@ Filename: "{app}\byoai-shield.exe"; Parameters: "capture --install-machine-ca"; 
 ; (shield_claude_hook). A failure is ignored: Shield then reads Claude Code's session files.
 Filename: "{app}\byoai-shield.exe"; Parameters: "hook claude-code --install-managed"; Flags: runhidden waituntilterminated
 ; Start Shield, the capture and the tray again for the person who installed or upgraded, so
-; they need not sign out. Skipped when installed as SYSTEM (Intune): logon starts them then.
+; they need not sign out. As SYSTEM (Intune) a first install leaves it to the next logon, and
+; an upgrade starts Shield again in each signed-in person's session: it was ended to replace it,
+; and their proxy still points at its capture.
+Filename: "{app}\byoai-shield.exe"; Parameters: "relaunch"; Flags: runhidden waituntilterminated; Check: IsSystemUpgrade
 Filename: "{app}\byoai-shield.exe"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
 Filename: "{app}\byoai-shield.exe"; Parameters: "capture"; Flags: runasoriginaluser nowait runhidden; Check: not IsSystemAccount
 #ifdef TrayDir
@@ -91,6 +94,14 @@ begin
   Result := CompareText(GetUserNameString, 'SYSTEM') = 0;
 end;
 
+var
+  Upgrading: Boolean;
+
+function IsSystemUpgrade: Boolean;
+begin
+  Result := Upgrading and IsSystemAccount;
+end;
+
 // An upgrade replaces byoai-shield.exe while the capture runs. Ending it by force would
 // leave the user's proxy pointing at a closed port (no internet), so stop it the clean
 // way first: `capture --stop` ends it and puts that user's proxy settings back.
@@ -101,10 +112,17 @@ var
 begin
   Result := '';
   Exe := ExpandConstant('{autopf}\Coriqo Shield\byoai-shield.exe');
-  if FileExists(Exe) then
+  Upgrading := FileExists(Exe);
+  if Upgrading then
   begin
     if IsSystemAccount then
-      Exec(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code)
+    begin
+      // Setup can't close programs in another session, so a silent upgrade would stop here with
+      // its files in use. End them; `relaunch` starts them again once the files are replaced.
+      Exec(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM CoriqoShieldTray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+      Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM byoai-shield.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    end
     else
       ExecAsOriginalUser(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
   end;

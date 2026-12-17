@@ -145,7 +145,13 @@
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
     <!-- Start Shield, the capture and the tray for the person who installed, so they need
-         not sign out. Skipped as SYSTEM (Intune, GPO): logon starts them. -->
+         not sign out. As SYSTEM (Intune, GPO) a first install leaves it to the next logon, and an
+         upgrade runs `relaunch`: it starts Shield again in each signed-in person's session, since
+         it was ended to replace it and their proxy still points at its capture. -->
+    <SetProperty Id="CA_Relaunch" Sequence="execute" Before="CA_Relaunch"
+                 Value="&quot;[INSTALLFOLDER]byoai-shield.exe&quot; relaunch" />
+    <CustomAction Id="CA_Relaunch" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
+                  Execute="deferred" Impersonate="no" Return="ignore" />
     <CustomAction Id="CA_LaunchShield" Directory="INSTALLFOLDER" Impersonate="yes" Return="asyncNoWait"
                   ExeCommand="&quot;[INSTALLFOLDER]byoai-shield.exe&quot;" />
     <CustomAction Id="CA_LaunchCapture" Directory="INSTALLFOLDER" Impersonate="yes" Return="asyncNoWait"
@@ -166,6 +172,7 @@
       <Custom Action="CA_InstallCA" After="CA_RegisterHost" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="CA_RemoveCA" After="CA_UnregisterHost" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CA_AddClaudeHooks" After="CA_InstallCA" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
+      <Custom Action="CA_Relaunch" After="CA_AddClaudeHooks" Condition="(WIX_UPGRADE_DETECTED OR INNO_UNINSTALLER) AND NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND LogonUser=&quot;SYSTEM&quot;" />
       <Custom Action="CA_RemoveClaudeHooks" After="CA_RemoveCA" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
       <Custom Action="CA_LaunchShield" After="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND LogonUser&lt;&gt;&quot;SYSTEM&quot;" />
       <Custom Action="CA_LaunchCapture" After="CA_LaunchShield" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND LogonUser&lt;&gt;&quot;SYSTEM&quot;" />
