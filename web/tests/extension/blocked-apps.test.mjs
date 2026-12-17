@@ -219,11 +219,12 @@ describe('content.js: default deny for a blocked app (fetch, XHR and sendBeacon 
   it('lets reads and the exact sign-in routes through, with no body or a small text body', async () => {
     const p = page({ blocked_app: true })
     expect((await p.win.fetch('https://claude.ai/chats', { method: 'GET' })).status).toBe(200)
+    expect((await p.win.fetch('https://claude.ai/chats')).status).toBe(200) // no method is a GET
     expect((await p.win.fetch('https://claude.ai/oauth/token', { method: 'POST', body: 'grant_type=code' })).status).toBe(200)
     expect((await p.win.fetch('https://claude.ai/api/auth/csrf', { method: 'POST' })).status).toBe(200)
     xhr(p, 'POST', 'https://claude.ai/login', 'u=a')
     expect(real(p)).toHaveLength(1)
-    expect(p.sent).toHaveLength(3)                            // the page load and the two sign-in posts
+    expect(p.sent).toHaveLength(4)                            // the page load and the two sign-in posts
   })
 
   it('a sign-in route stays closed to a non-text body, a big body, a nested path and an odd path', async () => {

@@ -109,7 +109,24 @@ def test_anchor_state_file_is_private(anchorer, good):
     assert saved["pending"] is None and saved["last_anchored_height"] == 3
 
 
+def test_the_logs_retry_after_is_kept_and_retries_are_spread(anchorer):
+    import httpx
+    agents = []
+
+    def busy(request):
+        agents.append(request.headers["user-agent"])
+        return httpx.Response(429, headers={"retry-after": "600"})
+    anchorer.client = RekorClient("https://fake.rekor.test", transport=httpx.MockTransport(busy))
+    anchorer.rand = lambda: 1.0
+    anchorer.offer(_checkpoint(anchorer.device_key))
+    now = anchorer.clock_box["now"]
+    anchorer.run_once(now)
+    assert anchorer.state["next_try_at"] == now + 900  # 600 asked for, plus half at most
+    assert agents[0].startswith("byoai-runtime/")
+
+
 def test_retry_with_backoff(anchorer, rekor):
+    anchorer.rand = lambda: 0.0
     rekor.fail_next = 2
     anchorer.offer(_checkpoint(anchorer.device_key))
     now = anchorer.clock_box["now"]

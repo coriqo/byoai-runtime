@@ -17,6 +17,8 @@
 			<string>2A76810E-B0D3-56B7-8BAB-0E0D56B033D6</string>
 			<key>PayloadVersion</key>
 			<integer>1</integer>
+			<key>RequireAccount</key>
+			<false/>
 			<key>ServerUrl</key>
 			<string>https://app.coriqo.io</string>
 		</dict>

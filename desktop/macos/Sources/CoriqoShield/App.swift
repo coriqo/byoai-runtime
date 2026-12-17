@@ -38,7 +38,7 @@ extension ShieldModel {
     var menuSymbol: String {
         switch state {
         case .protecting: return "checkmark.shield"
-        case .attention: return "exclamationmark.shield"
+        case .attention, .accountRequired: return "exclamationmark.shield"
         case .stopped: return "shield.slash"
         case .starting: return "shield"
         }

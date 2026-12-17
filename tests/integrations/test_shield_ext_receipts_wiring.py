@@ -22,7 +22,10 @@ def _run(scenario):
     done = subprocess.run([node, str(DRIVER), str(EXT_DIR), scenario],
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout.strip().splitlines()[-1])
+    out = json.loads(done.stdout.strip().splitlines()[-1])
+    if "posts" in out:  # the policy acknowledgement goes in an upload of its own, not under test here
+        out["posts"] = [p for p in out["posts"] if "stop_ack" not in p]
+    return out
 
 
 def test_each_decision_writes_one_receipt():

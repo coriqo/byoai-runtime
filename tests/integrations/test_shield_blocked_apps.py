@@ -82,7 +82,7 @@ class _Flow:
 @pytest.fixture(autouse=True)
 def _http_stand_in(monkeypatch):
     try:
-        import mitmproxy.http  # noqa: F401
+        import mitmproxy.http  # noqa: F401  # pyright: ignore[reportMissingImports]  # optional dependency, not installed in CI
         return
     except ImportError:
         pass

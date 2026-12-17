@@ -30,11 +30,19 @@ public sealed record Verify([property: JsonPropertyName("tamper_evident")] bool?
 
 public sealed record CoriqoStatus(
     [property: JsonPropertyName("connected")] bool? Connected,
+    // The organisation requires this PC to be connected. Missing from an older Shield: null.
+    [property: JsonPropertyName("account_required")] bool? AccountRequired,
+    // IT's own enrolment may still connect this PC with nobody signing in.
+    [property: JsonPropertyName("enrol_token_waiting")] bool? EnrolTokenWaiting,
     [property: JsonPropertyName("tenant")] string? Tenant,
     [property: JsonPropertyName("last_error")] string? LastError,
-    [property: JsonPropertyName("needs_attention")] bool? NeedsAttention);
+    [property: JsonPropertyName("needs_attention")] bool? NeedsAttention)
+{
+    [JsonIgnore]
+    public bool MustConnect => AccountRequired == true && Connected == false;
+}
 
-public enum ShieldStateKind { Starting, Protecting, Attention, Stopped }
+public enum ShieldStateKind { Starting, Protecting, Attention, AccountRequired, Stopped }
 
 public sealed record ShieldState(ShieldStateKind Kind, string? Message = null)
 {
@@ -108,6 +116,9 @@ public sealed class ShieldClient : IDisposable
                 Feed = f; Coriqo = c; Updated = DateTime.Now;
                 if (v?.TamperEvident == false)
                     State = ShieldState.Attention("The record on this PC was changed outside Shield. Open Shield to see what changed.");
+                else if (c?.MustConnect == true)
+                    State = new(ShieldStateKind.AccountRequired,
+                        "Your organisation requires it. Choose Connect to Coriqo and sign in.");
                 else if (c?.NeedsAttention == true)
                     State = ShieldState.Attention(c.LastError ?? "Coriqo needs attention.");
                 else

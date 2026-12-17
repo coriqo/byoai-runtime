@@ -10,6 +10,7 @@ set -u
 
 DIR="/Library/Application Support/Coriqo Shield"
 "$DIR/byoai-shield/byoai-shield" install-native-host --system --uninstall || true
+"$DIR/byoai-shield/byoai-shield" hook claude-code --remove-managed || true
 for uid in $(ps -axo uid=,comm= | awk '/loginwindow/ {print $1}' | sort -u); do
   launchctl bootout "gui/$uid/com.coriqo.shield" 2>/dev/null || true
   launchctl bootout "gui/$uid/com.coriqo.shield.enrol" 2>/dev/null || true

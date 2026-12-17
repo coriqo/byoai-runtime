@@ -28,6 +28,7 @@ def test_enrolment_profile_uses_shields_domain_and_keys():
     prof = _profiles()["coriqo-shield-enrolment.mobileconfig"]
     shield = next(p for p in prof["PayloadContent"] if p["PayloadType"] == shield_enrol.PLIST_DOMAIN)
     assert {"EnrolToken", "ServerUrl"} <= shield.keys()
+    assert shield["RequireAccount"] is False  # offered, and off until an administrator turns it on
 
 
 def test_login_items_cover_every_launch_agent_the_pkg_installs():
@@ -59,3 +60,9 @@ def test_admx_writes_the_registry_values_enrol_reads():
         assert pol.get("displayName")[len("$(string."):-1] in strings
         values |= {t.get("valueName") for t in pol.iter(f"{{{ns['p']}}}text")}
     assert values == {"EnrolToken", "ServerUrl"}
+    need = next(p for p in root.iter(f"{{{ns['p']}}}policy") if p.get("name") == "RequireAccount")
+    assert need.get("valueName") == "RequireAccount"
+    on, off = (need.find(f"p:{tag}/p:decimal", ns).get("value") for tag in ("enabledValue", "disabledValue"))
+    for value, required in ((on, True), (off, False)):
+        got = shield_enrol.read_account_requirement(platform="win32", registry=lambda v=value: {"RequireAccount": int(v)})
+        assert got.required is required and got.problem is None

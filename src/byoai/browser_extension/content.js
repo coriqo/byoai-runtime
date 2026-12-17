@@ -1068,7 +1068,7 @@
       const isRequestObject = typeof Request !== 'undefined' && input instanceof Request
       // Only sends: chat wires take a POST. A GET (a read), or a PUT/PATCH/DELETE
       // to a matching path (a rename, a delete), is not a message.
-      const method = String((init && init.method) || (isRequestObject ? input.method : 'POST')).toUpperCase()
+      const method = String((init && init.method) || (isRequestObject ? input.method : 'GET')).toUpperCase()
       const isChat = isChatPath(path)
       const body = init && init.body
       // A Request carries its body itself (init.body absent): its clone is read.

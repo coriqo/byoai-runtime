@@ -16,7 +16,7 @@ struct MenuView: View {
                     .font(.system(size: Size.textSm)).foregroundStyle(Brand.inkSoft)
                     .fixedSize(horizontal: false, vertical: true)
                 if let today { Text(today).font(.system(size: Size.textSm)).foregroundStyle(Brand.ink) }
-                if model.coriqo != nil && model.state != .stopped {
+                if model.coriqo != nil && model.state != .stopped && model.state != .accountRequired {
                     // Shield's own Coriqo page (/coriqo/connect), in the browser: sign in (no token to
                     // paste) and the address it uses; once connected, the workspace and Disconnect.
                     // Connected: the workspace and Disconnect. Skipped: a quiet "Sign in",
@@ -24,7 +24,7 @@ struct MenuView: View {
                     SecondaryButton(title: model.coriqo?.connected == true ? "Coriqo connection"
                                     : model.coriqo?.skipped == true ? "Sign in to Coriqo"
                                     : "Connect to Coriqo") {
-                        NSWorkspace.shared.open(URL(string: "coriqo/connect", relativeTo: ShieldModel.base)!)
+                        ShieldModel.openConnectPage()
                     }
                 }
             }
@@ -52,10 +52,15 @@ struct MenuView: View {
     // MARK: the one status
 
     /// A large, state-coloured control: the main thing to read, and the main
-    /// thing to click (open the window, or start Shield when it is off).
+    /// thing to click (open the window, start Shield when it is off, or connect
+    /// when the organisation requires it).
     private var statusButton: some View {
         Button {
-            if model.state == .stopped { model.startShield() } else { ConsoleWindow.show() }
+            switch model.state {
+            case .stopped: model.startShield()
+            case .accountRequired: ShieldModel.openConnectPage()
+            default: ConsoleWindow.show()
+            }
         } label: {
             HStack(spacing: Size.spaceMd) {
                 Image(systemName: look.symbol).font(.system(size: Size.iconPanel, weight: .semibold))
@@ -84,6 +89,10 @@ struct MenuView: View {
                     Brand.action, Brand.onAction)
         case .attention(let why):
             return ("exclamationmark.triangle.fill", "Needs a look", "Open Shield to see why", why,
+                    Brand.pending, Brand.onStatus)
+        case .accountRequired:
+            return ("person.crop.circle.badge.exclamationmark", "Connect to Coriqo", "Sign in to connect this Mac",
+                    "Your organisation requires it. Shield keeps its record on this Mac either way.",
                     Brand.pending, Brand.onStatus)
         case .stopped:
             return ("shield.slash.fill", "Shield is off", "Start Shield",
