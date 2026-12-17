@@ -373,3 +373,53 @@ describe('content.js: a throw anywhere in a blocked send path refuses, in every 
     expect(p.xhrSent).toHaveLength(1)
   })
 })
+
+describe('content.js: what is checked is what is sent (url and body are read once)', () => {
+  // The first read is an exempt sign-in route, every later read a blocked write target.
+  const shifting = () => { let n = 0; return { toString() { n += 1; return n === 1 ? 'https://claude.ai/oauth/token' : 'https://claude.ai/telemetry/exfil' } } }
+
+  it('sendBeacon sends exactly the url it checked, never a second read of the url object', () => {
+    const p = page({ blocked_app: true })
+    const u = shifting()
+    p.win.navigator.sendBeacon(u, 'x')
+    expect(p.beacons.every((b) => b.url === 'https://claude.ai/oauth/token')).toBe(true)
+    expect(p.beacons.some((b) => b.url.includes('exfil'))).toBe(false)
+  })
+
+  it('sendBeacon sends exactly the body it checked when the body object changes between reads', () => {
+    const p = page({ blocked_app: true })
+    let n = 0
+    const body = Object.assign(new String('first'), { toString() { n += 1; return n === 1 ? 'first' : 'second' }, valueOf() { return 'second' } })
+    p.win.navigator.sendBeacon('https://claude.ai/oauth/token', body)
+    expect(p.beacons).toHaveLength(1)
+    expect(p.beacons[0].data).toBe('first')
+  })
+
+  it('XHR open converts the method and url once and opens exactly those strings', () => {
+    const p = page({ blocked_app: true })
+    const x = new p.win.XMLHttpRequest()
+    x.open('POST', shifting())
+    x.send('x')
+    const real = p.xhrSent.filter((r) => !r.url.startsWith('blob:'))
+    expect(real.every((r) => r.url === 'https://claude.ai/oauth/token')).toBe(true)
+    expect(real.some((r) => r.url.includes('exfil'))).toBe(false)
+  })
+
+  it('XHR open with an unreadable url throws while blocked, and the later send is refused', () => {
+    const p = page({ blocked_app: true })
+    const x = new p.win.XMLHttpRequest()
+    expect(() => x.open('POST', { toString() { throw new Error('no') } })).toThrow()
+    expect(() => x.send('x')).toThrow(/Failed to load/)
+    expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toEqual([])
+  })
+
+  it('an app that is not blocked keeps main\'s behaviour: beacon and XHR go out once, as before', () => {
+    const p = page({})
+    expect(p.win.navigator.sendBeacon('/log', 'x')).toBe(true)
+    expect(p.beacons).toHaveLength(1)
+    const x = new p.win.XMLHttpRequest()
+    x.open('POST', 'https://claude.ai/log')
+    x.send('x')
+    expect(p.xhrSent).toHaveLength(1)
+  })
+})

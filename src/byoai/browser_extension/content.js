@@ -1050,7 +1050,7 @@
     // (a) The snapshot comes first, before anything is read or awaited: the firm check and the warn bar take time and
     // the page can change its init, its body object or its Request meanwhile. Only the snapshot is checked and sent.
     let snap
-    try { snap = snapshotArgs(input0, init0) } catch { return strictNow() ? Promise.reject(new TypeError('Failed to fetch')) : orig.apply(this, arguments) }
+    try { snap = snapshotArgs(input0, init0) } catch { return strictNow() || blockedOn() ? Promise.reject(new TypeError('Failed to fetch')) : orig.apply(this, arguments) }
     const { input, init } = snap
     let url = ''
     try { url = typeof Request !== 'undefined' && input instanceof Request ? input.url : String(input) } catch { /* unreadable */ }
@@ -1167,10 +1167,22 @@
     const origSend = XP.send
     const origAbort = XP.abort
     const meta = new WeakMap()
-    XP.open = function (method, url) {
-      // sync follows the native coercion: false, 0, '' and null all mean synchronous
-      try { meta.set(this, { method: String(method).toUpperCase(), url: String(url), sync: arguments.length > 2 && !arguments[2], token: {}, held: false }) } catch { /* unreadable */ }
-      return origOpen.apply(this, arguments)
+    XP.open = function (method, url, ...rest) {
+      // The method and the url are read once. The same strings are checked and handed to the native open, so an
+      // object whose toString changes between two reads cannot be checked as one address and sent to another.
+      let args = [method, url, ...rest]
+      try {
+        const mt = String(method)
+        const u = String(url)
+        // sync follows the native coercion: false, 0, '' and null all mean synchronous
+        meta.set(this, { method: mt.toUpperCase(), url: u, sync: rest.length > 0 && !rest[0], token: {}, held: false })
+        args = [mt, u, ...rest]
+      } catch {
+        // Unreadable: while governed or blocked the open is not passed on (the native call would read the objects a
+        // second time); otherwise the native call reads them itself and fails as before.
+        if (strictNow() || blockedOn()) throw new window.DOMException("Failed to execute 'open' on 'XMLHttpRequest': Invalid URL", 'SyntaxError')
+      }
+      return origOpen.apply(this, args)
     }
     XP.abort = function () {
       const m = meta.get(this)
@@ -1240,6 +1252,8 @@
       const m = meta.get(this)
       let syncRefused = false
       let body = body0
+      // No record of the open (it threw or was never made) is not a pass while governed or blocked.
+      if (!m && (strictNow() || blockedOn())) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
       // A chat send over XHR gets the same decision as over fetch (a page can
       // fall back to XHR after fetch refused it), whatever the body is.
       try {
@@ -1420,18 +1434,24 @@
       nav.sendBeacon = function (url, data0) {
         let target = ''
         let data = data0
+        let read = false
         // An administrator's block is decided first, in its own guarded step: while it is set, anything that throws
         // (reading the url, copying the body, parsing, recording) refuses the beacon, whatever the mode or any pause.
+        // The url and the body are read ONCE, here, and these exact values are what is checked and what is sent: a url
+        // whose toString changes, or a body that changes, between a check and a send cannot slip past it.
         if (blockedOn()) {
           try {
-            const t = String(url)
-            const d = snapshotBody(data0)
-            if (blockedWrite('POST', t, d)) { emitBlocked(t, d); return false }
+            target = String(url)
+            data = snapshotBody(data0)
+            read = true
+            if (blockedWrite('POST', target, data)) { emitBlocked(target, data); return false }
           } catch { emitBlocked(null, null); return false }
         }
         try {
-          target = String(url) // (a) read now: what is checked is where it goes
-          data = snapshotBody(data0) // and what it carries
+          if (!read) {
+            target = String(url) // (a) read now: what is checked is where it goes
+            data = snapshotBody(data0) // and what it carries
+          }
           if (filesGoverned()) {
             const up = uploadOf(data, knownUploadEndpoint('POST', target))
             if (up) {
@@ -1447,7 +1467,9 @@
             if (r !== undefined) return r
           }
         } catch { if (strictNow() || blockedOn()) return false /* a check that threw is not a pass while governed or blocked */ }
-        return origBeacon.call(nav, target || url, data)
+        // Always the checked values. Only when nothing could be read at all (an app that is not blocked) does main's
+        // behaviour stand: the native call is given the page's own arguments and fails as it would have.
+        return read || target ? origBeacon.call(nav, target, data) : origBeacon.call(nav, url, data)
       }
     }
   } catch { /* no navigator */ }
