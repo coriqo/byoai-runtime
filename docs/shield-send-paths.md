@@ -20,8 +20,8 @@ Checklist, applied to every row that has the item:
 - (e) Observe mode: only logs, never stops. Fail-closed hits apply outside observe mode only.
 - (f) Register: `registerHits` / `registerStops` apply whatever the body is (readable text or not), and a register
   block and a firm verdict both raise the file action.
-- (g) Synchronous XHR (and sendBeacon, which also answers at once): refused while firm rules are active outside
-  observe mode.
+- (g) Synchronous XHR chat sends (and sendBeacon, which also answers at once): refused while firm rules are active
+  outside observe mode. A synchronous XHR upload is refused outright outside observe mode (see (l)).
 - (h) Every value: a FormData name that repeats is read as every value (an array per name, mapped back by position),
   never the last one only; a field named `__proto__` is a field.
 - (i) Every body shape gets the built-in rules, not only a JSON object: a JSON array by its leaves, any other text
@@ -39,8 +39,11 @@ Checklist, applied to every row that has the item:
   hits are kept apart from the file's own, so "Remove" drops the flagged field (or refuses the upload when no file
   would be left), never returns `go` with the field intact. On a chat path the form's text fields also go through the
   chat checks (redaction, bar) before the form is sent.
-  A synchronous XHR upload cannot ask, so a text field that raises any rule that is not log-only refuses it; the async
-  XHR and sendBeacon uploads go through `decideUpload`, which reads the fields.
+  A synchronous XHR upload cannot wait for the relay or the person, so it cannot be fully checked: outside observe
+  mode every governed one is refused (NetworkError, nothing sent, each file recorded as blocked with the file policy's
+  reason), whatever the body shape (FormData, string, URLSearchParams, bytes) and without reading any field. Observe
+  mode records it and lets it through. Breakage: a page that makes a synchronous upload to a chat path in a governed
+  app gets a network error; async XHR, fetch and sendBeacon uploads go through `decideUpload`, which reads the fields.
 
 Legend: Y = enforced and tested, n/a = does not apply, GAP = open (see "Not closed").
 
@@ -54,7 +57,7 @@ Legend: Y = enforced and tested, n/a = does not apply, GAP = open (see "Not clos
 | `window.fetch(Request)`, upload | `requestFlow` -> `decideUpload` | same as above, new Request built from the checked snapshot | Y | Y | Y | Y | Y | Y | n/a |
 | `XMLHttpRequest`, async, chat path, any body shape (string, bytes, URLSearchParams, FormData text, Document, Blob) | `XP.send` -> `firmStage` -> `chatXhr` | body copied at `send()`; firm; page rules; register; the checked text is what is sent; an unremovable warn is held for the bar (k) | Y | Y | Y (unsupported shape refused) | Y | Y | Y | n/a |
 | `XMLHttpRequest`, synchronous, chat path | `XP.send` | refused while firm rules are active (also when the body cannot be read at once); page rules and register still apply without firm | n/a | Y | Y | n/a | Y | Y | Y |
-| `XMLHttpRequest`, upload | `decideUpload`; synchronous: `policyOnly` | same as fetch uploads; synchronous: file policy and register, refused under firm rules | Y | Y | Y | Y | Y | Y | Y |
+| `XMLHttpRequest`, upload | `decideUpload`; synchronous: `policyOnly` | same as fetch uploads; synchronous: refused outside observe mode (l) | Y | Y | Y | Y | Y | Y | Y |
 | `navigator.sendBeacon`, chat path | `beaconChat` | destination read once; page rules and register on the text; an unremovable warn is refused (k); refused under firm rules and for a body that cannot be read at once | Y | Y (refused: cannot ask) | Y | n/a | Y | Y | Y |
 | `navigator.sendBeacon`, upload | `decideUpload` / `policyOnly` | destination and body snapshot; as fetch uploads | Y | Y | Y | Y | Y | Y | Y |
 | Same-origin iframes, `window.open` | `armFrame` | the same wrappers are installed | Y | Y | Y | Y | Y | Y | Y |

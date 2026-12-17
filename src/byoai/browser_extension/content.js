@@ -797,9 +797,6 @@
    */
   // The firm's register lists this app: nothing can ask here, so a warn stops it too. Observe mode only logs.
   const registerStops = () => config.mode !== 'observe' && !!config.register_app
-  // Where nothing can ask (a synchronous XHR): an upload's text fields stop it when any rule that is not log-only
-  // matches one (the built-in tiers and the register; observe mode only logs, so nothing matches).
-  const fieldsStop = (up) => !!up.fields && up.fields.some((t) => scan(t).some((h) => h.action !== 'log'))
   function policyOnly(parts, forced) {
     const act = config.mode === 'observe' ? 'allow' : (forced || (registerStops() ? 'block' : (config.files[app] || 'allow')))
     for (const p of parts) {
@@ -1056,7 +1053,8 @@
     const origAbort = XP.abort
     const meta = new WeakMap()
     XP.open = function (method, url) {
-      try { meta.set(this, { method: String(method).toUpperCase(), url: String(url), sync: arguments[2] === false, token: {}, held: false }) } catch { /* unreadable */ }
+      // sync follows the native coercion: false, 0, '' and null all mean synchronous
+      try { meta.set(this, { method: String(method).toUpperCase(), url: String(url), sync: arguments.length > 2 && !arguments[2], token: {}, held: false }) } catch { /* unreadable */ }
       return origOpen.apply(this, arguments)
     }
     XP.abort = function () {
@@ -1164,21 +1162,29 @@
       let up = null
       try {
         if (m && filesGoverned() && (m.method === 'POST' || m.method === 'PUT')) {
-          up = uploadOf(body, knownUploadEndpoint(m.method, m.url))
+          const known = knownUploadEndpoint(m.method, m.url)
+          up = uploadOf(body, known)
+          // A body that is no attachment (text-only form, String object, Document, anything else) sent synchronously
+          // to a known upload endpoint is refused like any other synchronous upload (nothing to record).
+          if (!up && m.sync && known && body != null) up = { parts: [], body }
         }
-      } catch { up = null }
+      } catch {
+        // A check that threw is not a pass while governed.
+        if (config.mode !== 'observe' && filesGoverned()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
+        up = null
+      }
       if (!up) return origSend.apply(this, arguments)
       const xhr = this
       if (m.sync) {
-        // A synchronous send can't wait for a hash or for the relay: only the file policy and the rules on the text
-        // fields apply (a warn or redact hit refuses: nothing can ask), and with firm rules in force a file can't be
-        // checked against them, so it is refused (observe mode only records).
-        if (firmFilesNeeded() && config.mode !== 'observe') {
+        // A synchronous send can't wait for a hash, the relay or the person, so it can't be fully checked: outside
+        // observe mode it is refused whatever the body is (each file is recorded as blocked). Observe mode only
+        // records it and lets it through.
+        if (config.mode !== 'observe') {
           policyOnly(up.parts, 'block')
           throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
         }
-        if (policyOnly(up.parts, fieldsStop(up) ? 'block' : undefined) === 'go') return origSend.call(xhr, up.body)
-        throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
+        policyOnly(up.parts)
+        return origSend.call(xhr, up.body)
       }
       m.held = true
       const token = m.token

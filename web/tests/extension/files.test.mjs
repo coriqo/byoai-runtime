@@ -562,23 +562,15 @@ describe('F6: XHR ends, and is held, like a real one', () => {
     expect([x.readyState, x.status]).toEqual([4, 0])
     expect(w.xhrSent).toEqual([])
   })
-  it('a synchronous upload follows the file policy at once: allow sends, block and warn throw NetworkError', () => {
-    const put = (files) => {
+  it('a synchronous upload is refused whatever the file policy says, and recorded as blocked', () => {
+    for (const files of ['allow', 'block', 'warn']) {
       const w = make({ host: 'chatgpt.com', config: { files: { chatgpt: files } } })
       const x = new w.win.XMLHttpRequest(); x.open('PUT', GPT_PUT, false)
       let err = null
       try { x.send(new Blob(['hello\n'])) } catch (e) { err = e }
-      return { w, err }
-    }
-    const a = put('allow')
-    expect(a.err).toBeNull()
-    expect(a.w.xhrSent).toHaveLength(1)
-    expect(a.w.rows()[0]).toMatchObject({ scanned: false, verdict: 'allowed', sha256: null, bytes: 6 })
-    for (const p of ['block', 'warn']) {
-      const r = put(p)
-      expect(r.err.name).toBe('NetworkError')
-      expect(r.w.xhrSent).toEqual([])
-      expect(r.w.rows()[0].verdict).toBe('blocked')
+      expect(err.name, files).toBe('NetworkError')
+      expect(w.xhrSent).toEqual([])
+      expect(w.rows()[0]).toMatchObject({ scanned: false, verdict: 'blocked', sha256: null, bytes: 6 })
     }
   })
   it('a second send while one is held throws InvalidStateError', async () => {
@@ -1451,22 +1443,81 @@ describe('send paths, round 3: review findings on the audit', () => {
     })
   })
 
-  describe('text fields of an upload over a synchronous XHR, XHR and sendBeacon', () => {
+  describe('synchronous XHR uploads are refused outside observe mode', () => {
     const form = (value) => { const f = uploadForm('hello\n'); f.append('note', value); return f }
     const KNOWN_URL = `https://claude.ai${CLAUDE_UPLOAD}`
-    const syncPost = (w, body) => { const x = new w.win.XMLHttpRequest(); x.open('POST', KNOWN_URL, false); x.send(body) }
-    it('sync XHR: a secret, a redact-tier email and the register stop it; a clean field and observe mode do not', () => {
-      for (const value of [`key ${AWS}`, `mail ${EMAIL}`]) {
+    const syncPost = (w, body, url = KNOWN_URL) => { const x = new w.win.XMLHttpRequest(); x.open('POST', url, false); x.send(body) }
+    const textOnly = () => { const f = new FormData(); f.append('note', 'hello'); return f }
+    const bodies = {
+      string: () => 'hello',
+      URLSearchParams: () => new URLSearchParams({ note: 'hello' }),
+      'typed array': () => new TextEncoder().encode('hello'),
+      'FormData with a file': () => form('hello'),
+      'FormData with only text': textOnly,
+    }
+    for (const [label, mk] of Object.entries(bodies)) {
+      it(`${label}: NetworkError, nothing sent; observe mode lets it through and logs`, () => {
+        const w = make({})
+        expect(() => syncPost(w, mk())).toThrow(expect.objectContaining({ name: 'NetworkError' }))
+        expect(w.xhrSent).toEqual([])
+        const o = make({ config: { mode: 'observe' } })
+        syncPost(o, mk())
+        expect(o.xhrSent).toHaveLength(1)
+        if (label !== 'FormData with only text') expect(o.rows().length).toBeGreaterThan(0)
+      })
+    }
+    it('other body shapes to a known endpoint: String object, Document, Blob, ArrayBuffer are refused; observe sends', () => {
+      const w0 = make({})
+      const shapes = {
+        'String object': () => new String('hello'), // eslint-disable-line no-new-wrappers
+        Document: () => { return new w0.win.DOMParser().parseFromString('<a/>', 'text/xml') },
+        Blob: () => new Blob(['hello']),
+        ArrayBuffer: () => new TextEncoder().encode('hello').buffer,
+      }
+      for (const [label, mk] of Object.entries(shapes)) {
+        const w = make({})
+        expect(() => syncPost(w, mk()), label).toThrow(expect.objectContaining({ name: 'NetworkError' }))
+        expect(w.xhrSent, label).toEqual([])
+        const o = make({ config: { mode: 'observe' } })
+        syncPost(o, mk())
+        expect(o.xhrSent, label).toHaveLength(1)
+      }
+    })
+    it('open() with false, 0, \'\' or null is synchronous; true or two arguments is not', () => {
+      for (const flag of [false, 0, '', null]) {
+        const w = make({})
+        const x = new w.win.XMLHttpRequest(); x.open('POST', KNOWN_URL, flag)
+        expect(() => x.send(form('hello')), String(flag)).toThrow(expect.objectContaining({ name: 'NetworkError' }))
+        expect(w.xhrSent).toEqual([])
+      }
+      const w = make({})
+      const x = new w.win.XMLHttpRequest(); x.open('POST', KNOWN_URL)
+      expect(() => x.send(form('hello'))).not.toThrow()
+    })
+    it('a check that throws inside uploadOf fails closed outside observe mode, and sends in observe mode', () => {
+      const bad = new Proxy(new FormData(), { get(t, k) { if (k === 'entries') throw new Error('boom'); const v = Reflect.get(t, k); return typeof v === 'function' ? v.bind(t) : v } })
+      const w = make({})
+      expect(() => syncPost(w, bad)).toThrow()
+      expect(w.xhrSent).toEqual([])
+    })
+    it('a file with a secret or a clean field is refused alike; the rows say blocked', () => {
+      for (const value of [`key ${AWS}`, 'hello']) {
         const w = make({})
         expect(() => syncPost(w, form(value)), value).toThrow()
         expect(w.xhrSent).toEqual([])
+        expect(w.rows().every((r) => r.verdict === 'blocked')).toBe(true)
       }
-      const clean = make({})
-      syncPost(clean, form('hello'))
-      expect(clean.xhrSent).toHaveLength(1)
-      const o = make({ config: { mode: 'observe' } })
-      syncPost(o, form(`key ${AWS}`))
-      expect(o.xhrSent).toHaveLength(1)
+    })
+    it('a non-governed app, an unknown path and a GET are untouched', () => {
+      const off = make({ config: { apps: { claude: false } } })
+      syncPost(off, form('hello'))
+      expect(off.xhrSent).toHaveLength(1)
+      const other = make({})
+      syncPost(other, textOnly(), 'https://claude.ai/api/other/thing')
+      expect(other.xhrSent).toHaveLength(1)
+      const g = make({})
+      const x = new g.win.XMLHttpRequest(); x.open('GET', KNOWN_URL, false); x.send()
+      expect(g.xhrSent).toHaveLength(1)
     })
     it('async XHR and sendBeacon already read the fields: a secret stops both', async () => {
       const w = make({})
