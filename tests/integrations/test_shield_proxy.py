@@ -239,3 +239,34 @@ def test_a_body_nested_too_deep_to_read_is_not_sent(proxy):
     proxy.request(flow)
     assert flow.response is not None
     assert _rows(proxy)[-1]["flags"] == ["flag:unreadable"]
+
+
+def test_a_destination_and_a_host_header_for_two_different_apps_are_refused(proxy):
+    flow = _chat({"prompt": "hello"})
+    flow.request.host, flow.request.pretty_host = "claude.ai", "chatgpt.com"
+    proxy.request(flow)
+    assert flow.response is not None and _rows(proxy)[-1]["flags"] == ["flag:unreadable"]
+
+
+def test_an_uncovered_destination_with_a_covered_host_header_is_still_checked(proxy):
+    flow = _chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"})
+    for real in ("10.0.0.9", "api2.cursor.sh", "example.org"):
+        flow.request.host, flow.response = real, None
+        proxy.request(flow)
+        assert flow.response is not None, real
+
+
+@pytest.mark.parametrize("depth", [300, 600, 900, 2000, 20_000])
+def test_no_depth_lets_a_detail_through_unredacted(proxy, depth):
+    raw = '{"prompt":"write to j.rivers@example.org","x":' + "[" * depth + "]" * depth + "}"
+    flow = _Flow("claude.ai", "/api/organizations/o1/chat_conversations/c1/completion", raw)
+    proxy.request(flow)
+    assert flow.response is not None or "j.rivers" not in flow.request.get_text()
+
+
+def test_observe_mode_still_stops_nothing(proxy):
+    proxy.policy_path.write_text(json.dumps({"policy_version": 2, "mode": "observe"}))
+    flow = _Flow("claude.ai", "/api/organizations/o1/chat_conversations/c1/completion",
+                 '{"prompt":"x","y":' + "[" * 200_000 + "]" * 200_000 + "}")
+    proxy.request(flow)
+    assert flow.response is None

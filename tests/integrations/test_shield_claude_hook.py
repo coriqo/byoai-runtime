@@ -197,7 +197,7 @@ def test_app_switched_off_records_nothing(cfg):
 def test_a_prompt_too_large_to_check_says_it_was_not_read(cfg, monkeypatch):
     monkeypatch.setattr(ch, "MAX_BODY", 2000)
     port, feed = _serve(cfg)
-    assert _hook(port, "UserPromptSubmit", prompt="x" * 5000) is None
+    assert "too long" in _hook(port, "UserPromptSubmit", prompt="x" * 5000)["systemMessage"]
     [r] = _rows(cfg)
     assert r["chars"] == 5000 and "flags" not in r
     assert _wait(lambda: feed.items and feed.items[0]["seal"])
@@ -787,8 +787,9 @@ def test_a_very_long_prompt_is_checked_at_both_ends_and_marked(cfg, monkeypatch)
     monkeypatch.setattr(ch, "CUT", 1000)
     port, _ = _serve(cfg)
     assert _hook(port, "UserPromptSubmit", prompt="x " * 5000 + KEY)["decision"] == "block"
-    assert _hook(port, "UserPromptSubmit", prompt="x " * 5000) is None
-    assert _rows(cfg)[1]["flags"] == ["flag:oversize"]
+    out = _hook(port, "UserPromptSubmit", prompt="x " * 5000)
+    assert "too long to check whole" in out["systemMessage"]  # never passed in silence
+    assert _rows(cfg)[1]["flags"] == ["flag:oversize"] and _rows(cfg)[1]["action"] == "warn"
 
 
 def test_the_environment_is_read_as_claude_code_reads_it():

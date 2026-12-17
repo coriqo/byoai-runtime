@@ -72,3 +72,17 @@ def test_a_bad_length_is_answered_not_waited_for(tmp_path, length):
         s.sendall((f"POST /api/policy HTTP/1.1\r\nHost: {urlsplit(base).netloc}\r\nOrigin: {base}\r\n"
                    f"Content-Type: application/json\r\nContent-Length: {length}\r\n\r\n").encode())
         assert b" 400 " in s.recv(300).splitlines()[0]
+
+
+def test_a_new_token_renews_the_connection_but_cannot_change_workspace(tmp_path, monkeypatch):
+    from byoai.integrations.shield_publish import Publisher
+    cfg = make_cfg(tmp_path)
+    _enrolled(cfg, "https://app.coriqo.io")
+    asked = []
+    monkeypatch.setattr(Publisher, "enrol", lambda self, url, token, **kw: asked.append(kw["allowed_tenants"]) or {})
+    base = _serve(cfg)
+    req = urllib.request.Request(base + "/api/coriqo/enrol", method="POST", headers={
+        "Content-Type": "application/json", "Origin": base},
+        data=json.dumps({"base_url": "https://app.coriqo.io", "token": "x"}).encode())
+    assert urllib.request.urlopen(req, timeout=5).status == 200
+    assert asked == [["acme"]]

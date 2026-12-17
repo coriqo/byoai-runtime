@@ -399,12 +399,15 @@ def _prompt(payload: Mapping[str, Any], policy: dict, write: Callable[[dict], No
         return {"action": "block", "message": message}
     if proxied:
         return {"action": "allow"}
-    warned = {"action": "warn"} if action == "warn" else {}
+    unread = policy.get("mode") != "observe" and (payload.get("cut") is True or not isinstance(text, str))
+    warned = {"action": "warn"} if action == "warn" or unread else {}
     write(row("desktop.chat.request", VIA, app=APP, redactions=[], **warned,
               verdict="observe" if message else policy.get("mode"), **facts))
     if warned:
-        return {"action": "warn", "message":
-                f"Coriqo Shield: this prompt was sent with {names('warn', 'redact')} in it."}
+        found_names = names("warn", "redact") if action == "warn" else ""
+        parts = ([f"this prompt was sent with {found_names} in it"] if found_names else []) + (
+            ["this prompt is too long to check whole, and the part not checked was sent too"] if unread else [])
+        return {"action": "warn", "message": f"Coriqo Shield: {'; '.join(parts)}."}
     return {"action": "allow"}
 
 

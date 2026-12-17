@@ -251,12 +251,19 @@ def multipart_files(content_type: str, body: bytes):
 
 
 def _host_of(flow) -> str:
-    """The host this request goes to. ``pretty_host`` prefers the client's Host header, so a covered
+    """The host this request is judged by. ``pretty_host`` prefers the client's Host header, so a covered
     destination is taken first: a program can't name another site there and go unchecked."""
-    real = getattr(flow.request, "host", None)
-    if isinstance(real, str) and (app_for_host(real) or not_covered_reason(real)):
+    real, named = getattr(flow.request, "host", None), flow.request.pretty_host or ""
+    if isinstance(real, str) and (app_for_host(real) or (not_covered_reason(real) and not app_for_host(named))):
         return real
-    return flow.request.pretty_host or ""
+    return named
+
+
+def _names_two_apps(flow) -> bool:
+    """The destination is one AI app and the Host header another: no rule can be sure which it is for."""
+    real = getattr(flow.request, "host", None)
+    a, b = app_for_host(real if isinstance(real, str) else None), app_for_host(flow.request.pretty_host or "")
+    return bool(a and b and a != b)
 
 
 def _path(flow) -> str:
@@ -815,6 +822,28 @@ class ShieldProxy:
             pass
 
     def request(self, flow) -> None:
+        """Inspect one request. A body this can't get through (nested past what Python can walk) was not
+        checked, so it isn't sent, unless the policy only records."""
+        try:
+            self._request(flow)
+        except (RecursionError, MemoryError):
+            self._unreadable(flow)
+
+    def _unreadable(self, flow) -> None:
+        if self.policy()["mode"] == "observe":
+            return
+        host = _host_of(flow)
+        self._log("verdict.denied", target=host, app=app_for_host(host), verdict="blocked", flags=["flag:unreadable"])
+        _refuse(flow, "Shield could not read this message, so it was not sent.")
+
+    def _request(self, flow) -> None:
+        if _names_two_apps(flow):
+            if self.policy()["mode"] != "observe":
+                self._unreadable(flow)
+                return
+            if self.policy().get("blocked_apps"):  # a block holds in every mode, and this could be for that app
+                _refuse(flow, BLOCKED_APP_MESSAGE)
+                return
         if self._blocked_send(flow):
             return
         app = self._governed(flow)
@@ -843,18 +872,11 @@ class ShieldProxy:
         policy = self.policy()
         mode = policy["mode"]
         raw = flow.request.get_text(strict=False) or ""
-        too_deep = False
         try:
             body = json.loads(raw)
-            every = all_message_text(body) if isinstance(body, dict) else ""
         except ValueError:
-            body, every = {}, ""
-        except RecursionError:  # nested past what can be read: it can't be checked, so it isn't sent
-            body, every, too_deep = {}, "", True
-        if too_deep and mode != "observe":
-            self._log("verdict.denied", target=host, app=app, verdict="blocked", flags=["flag:unreadable"])
-            _refuse(flow, "Shield could not read this message, so it was not sent.")
-            return
+            body = {}
+        every = all_message_text(body) if isinstance(body, dict) else ""
         text = message_text(body) if isinstance(body, dict) else ""
         # The decision looks at every turn the body carries (``every``, the same fields
         # redaction rewrites), so a secret in earlier history can't ride along.

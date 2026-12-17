@@ -4847,13 +4847,17 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 if problem:
                     self._send(403, json.dumps({"error": problem}).encode())
                     return
+            pin = workspace_pin()
             if not link:
                 refusal = enrol_move_problem(cfg, str(payload.get("base_url") or ""))
                 if refusal:
                     self._send(403, json.dumps({"error": refusal}).encode())
                     return
+                current = (self._enrolled_summary() or {}).get("workspace")
+                # A new token may renew this connection, not move it to another workspace.
+                if current and (not pin or current.lower() in [p.lower() for p in pin]):
+                    pin = [current]
             try:
-                pin = workspace_pin()
                 status = publisher.enrol(str(payload.get("base_url") or ""),
                                          str(payload.get("token") or ""), keep_existing=link,
                                          allowed_tenants=pin or None)
