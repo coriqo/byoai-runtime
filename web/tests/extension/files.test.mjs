@@ -1451,6 +1451,37 @@ describe('send paths, round 3: review findings on the audit', () => {
     })
   })
 
+  describe('text fields of an upload over a synchronous XHR, XHR and sendBeacon', () => {
+    const form = (value) => { const f = uploadForm('hello\n'); f.append('note', value); return f }
+    const KNOWN_URL = `https://claude.ai${CLAUDE_UPLOAD}`
+    const syncPost = (w, body) => { const x = new w.win.XMLHttpRequest(); x.open('POST', KNOWN_URL, false); x.send(body) }
+    it('sync XHR: a secret, a redact-tier email and the register stop it; a clean field and observe mode do not', () => {
+      for (const value of [`key ${AWS}`, `mail ${EMAIL}`]) {
+        const w = make({})
+        expect(() => syncPost(w, form(value)), value).toThrow()
+        expect(w.xhrSent).toEqual([])
+      }
+      const clean = make({})
+      syncPost(clean, form('hello'))
+      expect(clean.xhrSent).toHaveLength(1)
+      const o = make({ config: { mode: 'observe' } })
+      syncPost(o, form(`key ${AWS}`))
+      expect(o.xhrSent).toHaveLength(1)
+    })
+    it('async XHR and sendBeacon already read the fields: a secret stops both', async () => {
+      const w = make({})
+      const x = new w.win.XMLHttpRequest()
+      const events = []
+      x.addEventListener('loadend', () => events.push('loadend'))
+      x.open('POST', KNOWN_URL)
+      x.send(form(`key ${AWS}`))
+      await vi.waitFor(() => expect(events).toEqual(['loadend']), { timeout: 3000 })
+      expect(w.win.navigator.sendBeacon(KNOWN_URL, form(`key ${AWS}`))).toBe(true)
+      await vi.advanceTimersByTimeAsync(50)
+      expect(w.xhrSent.concat(w.beacons)).toEqual([])
+    })
+  })
+
   describe('review notes (low)', () => {
     const esc = (t) => `"${[...t].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('')}"`
     it('a bare JSON string with escapes is read as the value the server parses: page rules and firm check', async () => {

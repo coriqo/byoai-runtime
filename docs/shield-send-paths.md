@@ -39,6 +39,8 @@ Checklist, applied to every row that has the item:
   hits are kept apart from the file's own, so "Remove" drops the flagged field (or refuses the upload when no file
   would be left), never returns `go` with the field intact. On a chat path the form's text fields also go through the
   chat checks (redaction, bar) before the form is sent.
+  A synchronous XHR upload cannot ask, so a text field that raises any rule that is not log-only refuses it; the async
+  XHR and sendBeacon uploads go through `decideUpload`, which reads the fields.
 
 Legend: Y = enforced and tested, n/a = does not apply, GAP = open (see "Not closed").
 

@@ -797,6 +797,9 @@
    */
   // The firm's register lists this app: nothing can ask here, so a warn stops it too. Observe mode only logs.
   const registerStops = () => config.mode !== 'observe' && !!config.register_app
+  // Where nothing can ask (a synchronous XHR): an upload's text fields stop it when any rule that is not log-only
+  // matches one (the built-in tiers and the register; observe mode only logs, so nothing matches).
+  const fieldsStop = (up) => !!up.fields && up.fields.some((t) => scan(t).some((h) => h.action !== 'log'))
   function policyOnly(parts, forced) {
     const act = config.mode === 'observe' ? 'allow' : (forced || (registerStops() ? 'block' : (config.files[app] || 'allow')))
     for (const p of parts) {
@@ -1167,13 +1170,14 @@
       if (!up) return origSend.apply(this, arguments)
       const xhr = this
       if (m.sync) {
-        // A synchronous send can't wait for a hash or for the relay: only the file policy applies, and with firm
-        // rules in force a file can't be checked against them, so it is refused (observe mode only records).
+        // A synchronous send can't wait for a hash or for the relay: only the file policy and the rules on the text
+        // fields apply (a warn or redact hit refuses: nothing can ask), and with firm rules in force a file can't be
+        // checked against them, so it is refused (observe mode only records).
         if (firmFilesNeeded() && config.mode !== 'observe') {
           policyOnly(up.parts, 'block')
           throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
         }
-        if (policyOnly(up.parts) === 'go') return origSend.call(xhr, up.body)
+        if (policyOnly(up.parts, fieldsStop(up) ? 'block' : undefined) === 'go') return origSend.call(xhr, up.body)
         throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
       }
       m.held = true
