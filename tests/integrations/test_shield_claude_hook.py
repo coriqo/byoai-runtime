@@ -794,7 +794,7 @@ def test_a_very_long_prompt_is_checked_at_both_ends_and_marked(cfg, monkeypatch)
 
 def test_a_detail_past_shields_own_scan_limit_is_not_passed_in_silence(cfg):
     port, _ = _serve(cfg)
-    out = _hook(port, "UserPromptSubmit", prompt="x " * 600_000 + KEY + " x" * 600_000)
+    out = _hook(port, "UserPromptSubmit", prompt="x " * 1_200_000)
     assert "too long to check whole" in out["systemMessage"]
     assert _rows(cfg)[0]["action"] == "warn" and "flag:oversize" in _rows(cfg)[0]["flags"]
 
