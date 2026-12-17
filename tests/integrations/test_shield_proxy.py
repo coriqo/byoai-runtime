@@ -293,3 +293,71 @@ def test_a_record_that_cannot_be_written_never_lets_a_stopped_message_out(proxy,
     flow = _chat({"prompt": SECRET})  # redaction still happens
     proxy.request(flow)
     assert "j.rivers" not in flow.request.get_text()
+
+
+@pytest.mark.parametrize("broken", ["append_row", "evaluate", "inspect_text", "all_message_text", "redact_json_body",
+                                    "records_for", "apply_register"])
+def test_any_error_while_checking_means_not_sent(proxy, monkeypatch, broken):
+    from byoai.integrations import shield_proxy as sp
+
+    def fail(*_, **__):
+        raise RuntimeError("broken") if broken != "append_row" else OSError(28, "full")
+    monkeypatch.setattr(sp, broken, fail)
+    flow = _chat({"prompt": SECRET})
+    proxy.request(flow)
+    assert flow.response is not None or "j.rivers" not in flow.request.get_text()
+    flow = _chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"})
+    proxy.request(flow)
+    assert flow.response is not None
+    proxy._policy = {**proxy.policy(), "mode": "observe"}  # record-only stops nothing, whatever breaks
+    flow = _chat({"prompt": SECRET})
+    proxy.request(flow)
+    assert flow.response is None
+
+
+def test_an_upload_whose_check_fails_is_not_sent(proxy, monkeypatch):
+    from byoai.integrations import shield_proxy as sp
+
+    def fail(*_, **__):
+        raise OSError(28, "full")
+    monkeypatch.setattr(sp, "inspect_file", fail)
+    flow = _Flow("claude.ai", "/api/organizations/o1/upload", "")
+    body = b'--b\r\nContent-Disposition: form-data; name="f"; filename="a.txt"\r\n\r\nhi\r\n--b--\r\n'
+    flow.request.headers = {"content-type": "multipart/form-data; boundary=b"}
+    flow.request.get_content = lambda strict=False: body
+    flow.request.method = "POST"
+    proxy.request(flow)
+    assert flow.response is not None
+
+
+def test_an_error_on_a_site_that_is_not_an_ai_app_stops_nothing(proxy, monkeypatch):
+    from byoai.integrations import shield_proxy as sp
+    monkeypatch.setattr(sp, "not_covered_reason", lambda *_: 1 / 0)
+    flow = _Flow("bank.example", "/pay", "{}")
+    with __import__("contextlib").suppress(ZeroDivisionError):
+        proxy.request(flow)
+    assert flow.response is None
+
+
+def test_a_full_disk_that_takes_the_log_with_it_stops_no_refusal(proxy, monkeypatch):
+    """Without a console, stderr is a file on the same disk as the ledger."""
+    import sys
+
+    from byoai.integrations import shield_proxy as sp
+
+    class Full:
+        def write(self, _):
+            raise OSError(28, "full")
+
+        def flush(self):
+            raise OSError(28, "full")
+
+    def full(*_):
+        raise OSError(28, "full")
+    monkeypatch.setattr(sp, "append_row", full)
+    monkeypatch.setattr(sys, "stderr", Full())
+    for policy in ({"blocked_apps": ["claude"]}, {"blocked_apps": ["claude"], "mode": "observe"}, {}):
+        proxy._policy = {**proxy.policy(), "blocked_apps": None, "mode": "redact", **policy}
+        flow = _chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"})
+        proxy.request(flow)
+        assert flow.response is not None, policy

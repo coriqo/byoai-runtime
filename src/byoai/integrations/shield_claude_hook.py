@@ -204,7 +204,8 @@ def ask_shield(body: bytes, port: int, key: bytes, timeout: float = DEADLINE_S) 
 def stamp(wall: float | None = None, steady: float | None = None) -> bytes:
     """When a call was made. The steady clock is the computer's own, the same in every process and
     never set back; it starts again at a reboot, which the wall clock tells apart."""
-    return b"%.3f %.3f " % (time.time() if wall is None else wall, time.monotonic() if steady is None else steady)
+    return (f"{time.time() if wall is None else wall!r} "  # repr: every digit, so never before the true time
+            f"{time.monotonic() if steady is None else steady!r} ").encode()
 
 
 class Calls:
@@ -235,8 +236,7 @@ class Calls:
             return None
         now = self._steady()
         age = now - made
-        # 0.01 s: the stamp is rounded to a thousandth.
-        if not (made >= self._started and -0.01 <= age <= FRESH_S
+        if not (made >= self._started and 0 <= age <= FRESH_S
                 and abs(self._wall() - made_wall) <= 2 * FRESH_S):
             return None
         with self._lock:

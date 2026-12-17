@@ -28,6 +28,7 @@ the proxy and the shield UI can't disagree about what a rule is.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import re
@@ -569,15 +570,15 @@ class ShieldProxy:
     def _log(self, kind: str, **fields: object) -> None:
         rec = {"wall_clock": time.strftime("%Y-%m-%d %H:%M:%S"),
                "kind": "desktop." + kind, **fields}
+        # Never raises: a full disk or a closed stderr must not stop the refusal around it, since
+        # an exception in an addon lets the request through.
         try:
             append_row(self.ledger, rec)
-        except OSError as exc:
-            # A full disk or a folder that can't be written must not stop the refusal that follows:
-            # an exception here would let the request through.
-            print(f"[shield] could not write the record ({type(exc).__name__})", file=sys.stderr, flush=True)
-        # stderr gets the same row: it holds no message text either.
-        print("[shield] " + json.dumps(rec, default=str)[:300],
-              file=sys.stderr, flush=True)
+        except (OSError, ValueError) as exc:
+            rec = {"record_not_written": type(exc).__name__, "kind": rec["kind"]}
+        with contextlib.suppress(OSError, ValueError):
+            # stderr gets the same row: it holds no message text either.
+            print("[shield] " + json.dumps(rec, default=str)[:300], file=sys.stderr, flush=True)
 
     def _governed(self, flow) -> str | None:
         """The app tag when this flow is one Shield should look at, else None
@@ -796,8 +797,8 @@ class ShieldProxy:
             return False
         interesting = _match(flow, INTERESTING) or _raw_matches(flow, INTERESTING)
         if _is_upgrade(flow):
-            self._record_blocked(flow, app, True)
             _refuse(flow, BLOCKED_APP_MESSAGE)
+            self._record_blocked(flow, app, True)
             return True
         method = str(getattr(flow.request, "method", "POST") or "POST").upper()
         if method in _READ_METHODS and not interesting:
@@ -806,8 +807,8 @@ class ShieldProxy:
                 and _small_plain_body(flow):
             return False
         # A chat send is always recorded; other writes (uploads, telemetry) at most once a minute per host.
-        self._record_blocked(flow, app, interesting)
         _refuse(flow, BLOCKED_APP_MESSAGE)
+        self._record_blocked(flow, app, interesting)
         return True
 
     def websocket_message(self, flow) -> None:
@@ -827,16 +828,26 @@ class ShieldProxy:
             pass
 
     def request(self, flow) -> None:
-        """Inspect one request. A body this can't get through (nested past what Python can walk) was not
-        checked, so it isn't sent, unless the policy only records."""
+        """Inspect one request. Whatever goes wrong on the way (a body nested past what Python can walk, a
+        file that can't be read), the message was not checked, so it isn't sent, unless the policy only records.
+        mitmproxy itself would log the error and send it."""
         try:
             self._request(flow)
-        except (RecursionError, MemoryError):
-            self._unreadable(flow)
+        except Exception as exc:  # noqa: BLE001 - see above
+            if flow.response is None:
+                self._unreadable(flow, type(exc).__name__)
 
-    def _unreadable(self, flow) -> None:
+    def _unreadable(self, flow, error: str | None = None) -> None:
         host = _host_of(flow)
         app = app_for_host(host)
+        if error:
+            with contextlib.suppress(OSError, ValueError):
+                print(f"[shield] a request to {host} could not be checked ({error})", file=sys.stderr, flush=True)
+        if app is None:
+            return  # not an AI app: nothing was to be checked
+        if self._blocked_app(flow):
+            _refuse(flow, BLOCKED_APP_MESSAGE)
+            return
         if self.policy()["mode"] == "observe":  # it goes out, and the record says it went unread
             self._log("chat.request", target=host, app=app, verdict="observe", redactions=[], flags=["flag:unreadable"])
             flow.metadata["shield_app"] = app
