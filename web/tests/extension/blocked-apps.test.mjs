@@ -52,6 +52,8 @@ function page(config, { host = 'claude.ai', policy = null } = {}) {
   const captured = []
   win.XMLHttpRequest.prototype.open = function (m, u) { this.__u = u }
   win.XMLHttpRequest.prototype.send = function (b) { xhrSent.push({ url: String(this.__u), body: b }) }
+  const beacons = []
+  Object.defineProperty(win.navigator, 'sendBeacon', { configurable: true, writable: true, value: (u, d) => { beacons.push({ url: String(u), data: d }); return true } })
   win.WebSocket = class { constructor() { sockets.made++ } send(d) { sockets.sent.push(d) } close() { sockets.closed++ } }
   win.__shieldRules = RULES
   win.addEventListener('shield-agent-capture', (ev) => captured.push(ev.detail))
@@ -68,7 +70,7 @@ function page(config, { host = 'claude.ai', policy = null } = {}) {
   let port = null
   if (!policy) port = connectPage(win, win.Event, { consented: true, mode: 'observe', apps: APPS, ...config }, captured)
   const update = (c) => port.postMessage({ t: 'config', consented: true, mode: 'observe', apps: APPS, ...c })
-  return { win, sent, xhrSent, sockets, update, captured, post: (raw = '{"prompt":"hello"}') => win.fetch(`https://${host}${PATH}`, { method: 'POST', body: raw }) }
+  return { win, sent, xhrSent, beacons, sockets, update, captured, post: (raw = '{"prompt":"hello"}') => win.fetch(`https://${host}${PATH}`, { method: 'POST', body: raw }) }
 }
 
 beforeEach(() => { vi.useFakeTimers() })
@@ -169,13 +171,10 @@ describe('content.js: bodies and sockets a blocked app must not receive', () => 
     expect(JSON.stringify(p.captured)).not.toContain('hello')
   })
 
-  it('an XHR to an app that is not blocked is sent as before, and a plain string write off a chat path too', () => {
+  it('an XHR to an app that is not blocked is sent as before', () => {
     const p = page({})
     xhr(p, 'POST', 'https://claude.ai/anything', new Blob(['x']))
     expect(p.xhrSent).toHaveLength(1)
-    const q = page({ blocked_app: true })
-    xhr(q, 'POST', 'https://claude.ai/telemetry', 'ping')          // a string off a chat path is not a message or a file
-    expect(q.xhrSent).toHaveLength(1)
   })
 
   it('a WebSocket is refused when constructed while blocked, and a send on an older socket is dropped', () => {
@@ -193,5 +192,82 @@ describe('content.js: bodies and sockets a blocked app must not receive', () => 
     expect(JSON.stringify(p.captured)).not.toContain('after the block')
     p.update({ blocked_app: false })                                   // lifted: sockets work again
     expect(() => new p.win.WebSocket('wss://claude.ai/ws')).not.toThrow()
+  })
+})
+
+describe('content.js: default deny for a blocked app (fetch, XHR and sendBeacon share one rule)', () => {
+  const xhr = (p, method, url, body) => { const x = new p.win.XMLHttpRequest(); x.open(method, url); x.send(body); return x }
+  const real = (p) => p.xhrSent.filter((r) => !r.url.startsWith('blob:'))
+
+  it('refuses every write except a short list of exact sign-in routes, even a plain text one', async () => {
+    const p = page({ blocked_app: true })
+    for (const url of ['https://claude.ai/telemetry', 'https://claude.ai/api/organizations/o/usage/export', 'https://claude.ai/oauth/token/x']) {
+      xhr(p, 'POST', url, 'ping')
+      xhr(p, 'DELETE', url, null)
+      expect((await p.win.fetch(url, { method: 'POST', body: 'ping' })).status).toBe(403)
+      expect((await p.win.fetch(url, { method: 'PATCH', body: 'ping' })).status).toBe(403)
+    }
+    expect(real(p)).toEqual([])
+    expect(p.sent).toEqual([])
+  })
+
+  it('lets reads and the exact sign-in routes through, with no body or a small text body', async () => {
+    const p = page({ blocked_app: true })
+    expect((await p.win.fetch('https://claude.ai/chats', { method: 'GET' })).status).toBe(200)
+    expect((await p.win.fetch('https://claude.ai/oauth/token', { method: 'POST', body: 'grant_type=code' })).status).toBe(200)
+    expect((await p.win.fetch('https://claude.ai/api/auth/csrf', { method: 'POST' })).status).toBe(200)
+    xhr(p, 'POST', 'https://claude.ai/login', 'u=a')
+    expect(real(p)).toHaveLength(1)
+    expect(p.sent).toHaveLength(3)                            // the page load and the two sign-in posts
+  })
+
+  it('a sign-in route stays closed to a non-text body, a big body, a nested path and an odd path', async () => {
+    const p = page({ blocked_app: true })
+    const bodies = [new Blob(['x']), new Uint8Array(4), new p.win.URLSearchParams('a=b'), new Response('x').body, 'x'.repeat(9000)]
+    for (const b of bodies) expect((await p.win.fetch('https://claude.ai/oauth/token', { method: 'POST', body: b, duplex: 'half' })).status).toBe(403)
+    for (const url of ['/oauth/token/x', '/x/oauth/token', '/oauth/./token', '/oauth%2ftoken', '//oauth/token', '/oauth/token/']) {
+      expect((await p.win.fetch('https://claude.ai' + url, { method: 'POST', body: 'x' })).status).toBe(403)
+    }
+    expect(p.sent).toEqual([])
+  })
+
+  it('refuses URLSearchParams, a ReadableStream and a Document body over XHR', () => {
+    const p = page({ blocked_app: true })
+    xhr(p, 'POST', 'https://claude.ai/anything', new p.win.URLSearchParams('a=b'))
+    xhr(p, 'POST', 'https://claude.ai/anything', new ReadableStream())
+    xhr(p, 'POST', 'https://claude.ai/oauth/token', new p.win.DOMParser().parseFromString('<a/>', 'text/xml'))
+    expect(real(p)).toEqual([])
+  })
+
+  it('refuses a Gemini batch RPC send and any beacon, and lets a beacon of an unblocked app through', async () => {
+    const g = page({ blocked_app: true }, { host: 'gemini.google.com' })
+    const res = await g.win.fetch('https://gemini.google.com/_/BardChatUi/data/batchexecute?rpcids=x', { method: 'POST', body: 'f.req=hello' })
+    expect(res.status).toBe(403)
+    expect(g.win.navigator.sendBeacon('/log', 'hi')).toBe(false)
+    expect(g.win.navigator.sendBeacon('https://claude.ai/oauth/token', new Blob(['x']))).toBe(false)
+    expect(g.beacons).toEqual([])
+    expect(g.sent).toEqual([])
+    expect(JSON.stringify(g.captured)).not.toContain('hello')
+    const ok = page({})
+    expect(ok.win.navigator.sendBeacon('/log', 'hi')).toBe(true)
+    expect(ok.beacons).toHaveLength(1)
+  })
+
+  it('keeps the sign-in routes here equal to EXEMPT_WRITES in shield_proxy.py', () => {
+    const js = [...readFileSync(path.join(EXT, 'content.js'), 'utf8').matchAll(/\['(\^[^']+\$)', 'POST'\]/g)].map((m) => m[1]).sort()
+    const py = [...readFileSync(path.join(REPO, 'src', 'byoai', 'integrations', 'shield_proxy.py'), 'utf8').matchAll(/re\.compile\(r"(\^[^"]+\$)"\), frozenset\(\{"POST"\}\)/g)].map((m) => m[1]).sort()
+    expect(js.length).toBeGreaterThanOrEqual(4)
+    expect(js).toEqual(py)
+  })
+
+  it('a WebSocket made by an iframe of the page is gated like the top window', () => {
+    const p = page({ blocked_app: true })
+    const frame = p.win.document.createElement('iframe')
+    p.win.document.body.append(frame)
+    const fw = frame.contentWindow                               // reading it arms the frame
+    expect(() => new fw.WebSocket('wss://claude.ai/ws')).toThrow(/administrator blocked/)
+    let closed = 0
+    expect(fw.WebSocket.prototype.send.call({ close() { closed++ } }, 'x')).toBeUndefined()
+    expect(closed).toBe(1)
   })
 })

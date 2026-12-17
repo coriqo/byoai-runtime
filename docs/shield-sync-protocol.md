@@ -230,9 +230,14 @@ never a block.
     one usage route pass as writes, and only with a small body, a clean path (no dot segments, encoded slashes, empty
     segments) and never a chat path.
   - *Browser extension* (when paired with Shield): `claude`, `chatgpt`, `gemini` and `copilot`. It stops the message box
-    and the send button, picked, dropped and pasted files, chat sends, uploads, any non-text XHR or fetch write and
-    WebSockets. A plain text write that is not a chat send passes. The Mac cannot check that the extension is installed,
-    so it never claims it.
+    and the send button, and picked, dropped and pasted files. In the page, while the app is blocked, it refuses every
+    write (fetch, XHR and `sendBeacon`, one rule) except a few exact sign-in routes with no body or a small text
+    body; reads still load. A body that is not text, a chat route (Gemini's batch RPC included) or a path that could
+    be read two ways is refused. WebSockets are refused in the page and in same-origin frames.
+    **Browser-side enforcement is best effort.** It cannot reach page scripts that got a clean browser function before
+    the extension ran, other extension contexts, a cross-origin frame, or a browser profile without the extension. The
+    Mac proxy is the stronger control, because it sees the traffic whatever the page does.
+    The Mac cannot check that the extension is installed, so it never claims it.
   - *In-process guard* (`shield_guard.check` and `check_raw`): refuses in any mode when the caller names the app
     (`app=`). A call with no app name cannot be matched and is not refused.
   - `stop_ack.blocked_apps` lists only the names in the proxy list above. A blocked name outside it (for example `gemini`
