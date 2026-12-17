@@ -270,3 +270,5 @@ def test_observe_mode_still_stops_nothing(proxy):
                  '{"prompt":"x","y":' + "[" * 200_000 + "]" * 200_000 + "}")
     proxy.request(flow)
     assert flow.response is None
+    (row,) = _rows(proxy)  # and the record says one went out unread
+    assert row["kind"] == "desktop.chat.request" and row["flags"] == ["flag:unreadable"]

@@ -830,10 +830,13 @@ class ShieldProxy:
             self._unreadable(flow)
 
     def _unreadable(self, flow) -> None:
-        if self.policy()["mode"] == "observe":
-            return
         host = _host_of(flow)
-        self._log("verdict.denied", target=host, app=app_for_host(host), verdict="blocked", flags=["flag:unreadable"])
+        app = app_for_host(host)
+        if self.policy()["mode"] == "observe":  # it goes out, and the record says it went unread
+            self._log("chat.request", target=host, app=app, verdict="observe", redactions=[], flags=["flag:unreadable"])
+            flow.metadata["shield_app"] = app
+            return
+        self._log("verdict.denied", target=host, app=app, verdict="blocked", flags=["flag:unreadable"])
         _refuse(flow, "Shield could not read this message, so it was not sent.")
 
     def _request(self, flow) -> None:

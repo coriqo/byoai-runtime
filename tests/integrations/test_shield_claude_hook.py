@@ -792,6 +792,13 @@ def test_a_very_long_prompt_is_checked_at_both_ends_and_marked(cfg, monkeypatch)
     assert _rows(cfg)[1]["flags"] == ["flag:oversize"] and _rows(cfg)[1]["action"] == "warn"
 
 
+def test_a_detail_past_shields_own_scan_limit_is_not_passed_in_silence(cfg):
+    port, _ = _serve(cfg)
+    out = _hook(port, "UserPromptSubmit", prompt="x " * 600_000 + KEY + " x" * 600_000)
+    assert "too long to check whole" in out["systemMessage"]
+    assert _rows(cfg)[0]["action"] == "warn" and "flag:oversize" in _rows(cfg)[0]["flags"]
+
+
 def test_the_environment_is_read_as_claude_code_reads_it():
     on = "http://127.0.0.1:8080"
     assert ch.proxy_port({"HTTPS_PROXY": on, "https_proxy": "http://other:1"}) is None

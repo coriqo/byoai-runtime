@@ -399,7 +399,9 @@ def _prompt(payload: Mapping[str, Any], policy: dict, write: Callable[[dict], No
         return {"action": "block", "message": message}
     if proxied:
         return {"action": "allow"}
-    unread = policy.get("mode") != "observe" and (payload.get("cut") is True or not isinstance(text, str))
+    # "oversize" is Shield's own limit: past it only the two ends were read, as for a cut prompt.
+    unread = policy.get("mode") != "observe" and (
+        payload.get("cut") is True or not isinstance(text, str) or "flag:oversize" in facts.get("flags", []))
     warned = {"action": "warn"} if action == "warn" or unread else {}
     write(row("desktop.chat.request", VIA, app=APP, redactions=[], **warned,
               verdict="observe" if message else policy.get("mode"), **facts))
