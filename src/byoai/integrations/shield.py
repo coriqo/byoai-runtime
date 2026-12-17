@@ -3823,7 +3823,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
     the message a Claude Code prompt is stopped with (see ``shield_claude_hook``)."""
     from byoai.integrations import shield_claude_hook as claude_hook
     hook_sessions = hook_sessions or claude_hook.HookSessions()
-    hook_key = _local_secret(cfg.key_dir.parent / claude_hook.KEY_FILE)
+    hook_calls = claude_hook.Calls(_local_secret(cfg.key_dir.parent / claude_hook.KEY_FILE))
     problem = shared_key_dir_problem(cfg.key_dir)
     if problem:
         raise SystemExit(f"byoai-shield: {problem}")
@@ -3881,8 +3881,6 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             return False
 
     class Handler(BaseHTTPRequestHandler):
-        _raw_body = b""
-
         def end_headers(self) -> None:
             # No page may frame Shield's (a click in a framed page carries Shield's own Origin).
             sent = b"".join(getattr(self, "_headers_buffer", [])).lower()
@@ -4203,31 +4201,15 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
 
         def _agent_hook(self) -> None:
             """One Claude Code hook call (``byoai-shield hook claude-code``)."""
-            import hmac
             started = time.monotonic()
-            payload = self._read_json(claude_hook.MAX_BODY)
-            if payload is None:
+            message = self._read_json(claude_hook.MAX_SEALED)
+            if message is None:
                 return
-            if not isinstance(payload, dict):
-                self._send(400, b'{"error":"expected a JSON object"}')
-                return
-            own_port = int(self.server.server_address[1])  # type: ignore[index]  # an (host, port) pair here
-            nonce = payload.get("hello")
-            if isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{32}", nonce):
-                # First the hook asks who holds this port; the call itself follows on the same connection.
-                body = json.dumps({"proof": claude_hook.proof(hook_key, "shield", own_port, nonce.encode())}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-                self.wfile.write(body)
-                self.close_connection = False
-                return
-            want = claude_hook.proof(hook_key, "hook", own_port, hashlib.sha256(self._raw_body).digest())
-            if not hmac.compare_digest((self.headers.get(claude_hook.PROOF_HEADER) or "").encode(), want.encode()):
+            opened = hook_calls.open(message)
+            if opened is None or not isinstance(opened[0], dict):
                 self._send(403, b'{"error":"Only this user\'s Shield hook command can use this."}')
                 return
+            payload, nonce = opened
             port = payload.get("proxy_port")
             alive = read_proxy_alive(cfg.ledger) if isinstance(port, int) else None
             try:
@@ -4238,7 +4220,7 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             except Exception:  # noqa: BLE001 - the command lets Claude Code go on; no traceback with a prompt in it
                 self._send(500, b'{"error":"could not check this"}')
                 return
-            self._send(200, json.dumps(answer).encode())
+            self._send(200, hook_calls.answer(nonce, answer))
             feed.poll()  # seal now, after the answer: Claude Code is waiting for it
 
         def _browser_ingest(self) -> None:
@@ -4336,7 +4318,6 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
             if len(data) != n:
                 self._browser_reject(400, b'{"error":"body not received"}')
                 return None
-            self._raw_body = data
             try:
                 out = json.loads(data or b"{}")
             except Exception:  # nested past what can be read is a RecursionError

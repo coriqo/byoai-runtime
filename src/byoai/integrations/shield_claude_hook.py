@@ -3,9 +3,9 @@
 ``byoai-shield hook claude-code`` is the command Claude Code runs on SessionStart,
 UserPromptSubmit, PreToolUse and PostToolUse (https://code.claude.com/docs/en/hooks).
 It reads the hook's JSON on stdin, asks the local Shield (``POST /api/agent-hook``) and
-prints the hook output. The port can be held by another user of the computer, so the
-prompt goes out only after the listener has proved, on the same connection, that it can read
-this user's ``~/.byoai/shield/hook.key``; the command proves the same to Shield. It runs on every prompt and tool call, so the command half of
+prints the hook output. The port can be held by another user of the computer, so what
+goes over it, both ways, is sealed with ``~/.byoai/shield/hook.key``, which only this user
+can read: whoever else listens, or passes it on, learns that a call was made and its size. It runs on every prompt and tool call, so the command half of
 this module imports only the standard library, and it fails open: with Shield stopped,
 slow or answering nonsense it prints nothing and exits 0.
 
@@ -29,6 +29,7 @@ and remove Shield's own drop-in file in Claude Code's managed settings.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -48,10 +49,11 @@ EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse")
 PATH = "/api/agent-hook"
 #: A web page can't send this without a CORS preflight, which Shield never approves.
 HEADER = "X-Shield-Hook"
-PROOF_HEADER = "X-Shield-Hook-Proof"
 KEY_FILE = "hook.key"  # 32 random bytes, mode 0600, made by Shield
 MAX_STDIN = 32 * 1024 * 1024
 MAX_BODY = 4 * 1024 * 1024
+MAX_SEALED = MAX_BODY * 4 // 3 + 1024  # the same, as base64 in a sealed message
+FRESH_S = 60  # a sealed call older than this is refused
 #: The command gives up (and lets Claude Code go on) after this long. Shield stops
 #: claiming a block a little earlier, so a late answer is never recorded as a stop.
 DEADLINE_S = 3.0
@@ -86,10 +88,41 @@ def _port(env: Mapping[str, str]) -> int:
     return port if 1 <= port <= 65535 else 17831
 
 
-def proof(key: bytes, side: str, port: int, data: bytes) -> str:
-    """One side's proof that it holds the key. The port is part of it, so a listener on one
-    port can't pass the question on to a Shield on another."""
-    return hmac.new(key, f"shield-hook/1 {side} {port} ".encode() + data, hashlib.sha256).hexdigest()
+def seal(key: bytes, label: str, data: bytes) -> bytes:
+    """Encrypt, then authenticate, with the standard library only (this runs on every tool call,
+    and importing a crypto package would cost more than the call). SHAKE-256 keyed by prefix is
+    the stream, HMAC-SHA256 the tag, each under its own key; the 16-byte nonce is random.
+    ``label`` says which way a message goes and, for an answer, which call it answers."""
+    nonce = secrets.token_bytes(16)
+    body = _stream(key, nonce, data)
+    return json.dumps({"v": 1, "n": nonce.hex(), "c": base64.b64encode(body).decode(),
+                       "t": _tag(key, label, nonce, body)}).encode()
+
+
+def unseal(key: bytes, label: str, message: Any) -> tuple[bytes, str] | None:
+    """(data, nonce) of a parsed sealed message, or None when it wasn't sealed with this key."""
+    try:
+        nonce, body = bytes.fromhex(message["n"]), base64.b64decode(message["c"], validate=True)
+        tag = message["t"].encode()
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    if len(nonce) != 16 or not hmac.compare_digest(tag, _tag(key, label, nonce, body).encode()):
+        return None
+    return _stream(key, nonce, body), nonce.hex()
+
+
+def _subkey(key: bytes, use: bytes) -> bytes:
+    return hmac.new(key, b"shield-hook/1 " + use, hashlib.sha256).digest()
+
+
+def _stream(key: bytes, nonce: bytes, data: bytes) -> bytes:
+    pad = hashlib.shake_256(_subkey(key, b"stream") + nonce).digest(len(data))
+    return (int.from_bytes(data, "big") ^ int.from_bytes(pad, "big")).to_bytes(len(data), "big")
+
+
+def _tag(key: bytes, label: str, nonce: bytes, body: bytes) -> str:
+    head = label.encode() + b"\0" + nonce
+    return hmac.new(_subkey(key, b"tag"), head + body, hashlib.sha256).hexdigest()
 
 
 def read_key(path: Path) -> bytes | None:
@@ -150,28 +183,55 @@ def message_for_shield(hook: Any, env: Mapping[str, str]) -> bytes | None:
 
 
 def ask_shield(body: bytes, port: int, key: bytes, timeout: float = DEADLINE_S) -> Any:
-    """Shield's answer, or None when whoever holds the port isn't this user's Shield: then
-    nothing about the call was sent. http.client ignores HTTPS_PROXY and friends, as it must here."""
+    """Shield's answer, or None when what came back isn't this user's Shield answering this
+    call. http.client ignores HTTPS_PROXY and friends, as it must here."""
     from http.client import HTTPConnection
+    sealed = seal(key, "call", b"%d " % int(time.time()) + body)
     conn = HTTPConnection("127.0.0.1", port, timeout=min(CONNECT_S, timeout))
-
-    def post(data: bytes, **headers: str) -> Any:
-        conn.request("POST", PATH, data, {"Content-Type": "application/json", HEADER: "1", **headers})
-        res = conn.getresponse()
-        return json.loads(res.read(65536)) if res.status == 200 else None
     try:
         conn.connect()
-        conn.auto_open = 0  # a closed connection is an error, never a new one to someone else
         conn.sock.settimeout(timeout)
-        nonce = secrets.token_hex(16)
-        hello = post(json.dumps({"hello": nonce}).encode())
-        want = proof(key, "shield", port, nonce.encode())
-        if not (isinstance(hello, dict) and isinstance(hello.get("proof"), str)
-                and hmac.compare_digest(hello["proof"].encode(), want.encode())):
+        conn.request("POST", PATH, sealed, {"Content-Type": "application/json", HEADER: "1"})
+        res = conn.getresponse()
+        if res.status != 200:
             return None
-        return post(body, **{PROOF_HEADER: proof(key, "hook", port, hashlib.sha256(body).digest())})
+        answer = unseal(key, "answer " + json.loads(sealed)["n"], json.loads(res.read(65536)))
+        return json.loads(answer[0]) if answer else None
     finally:
         conn.close()
+
+
+class Calls:
+    """Shield's side of the seal: opens each call once."""
+
+    def __init__(self, key: bytes, clock: Callable[[], float] = time.time) -> None:
+        self._key, self._clock, self._lock = key, clock, threading.Lock()
+        self._started = int(clock())
+        self._seen: OrderedDict[str, int] = OrderedDict()
+
+    def open(self, message: Any) -> tuple[Any, str] | None:
+        """(the call, its nonce), or None: not sealed with this key, stale, or seen before. A call
+        from before this Shield started is stale too, since what was seen then is forgotten."""
+        got = unseal(self._key, "call", message)
+        if got is None:
+            return None
+        stamp, _, body = got[0].partition(b" ")
+        now = int(self._clock())
+        if not stamp.isdigit() or not max(self._started, now - FRESH_S) <= int(stamp) <= now + FRESH_S:
+            return None
+        with self._lock:
+            while self._seen and next(iter(self._seen.values())) < now - 2 * FRESH_S:
+                self._seen.popitem(last=False)
+            if got[1] in self._seen:
+                return None
+            self._seen[got[1]] = now
+        try:
+            return json.loads(body), got[1]
+        except (ValueError, RecursionError):
+            return None
+
+    def answer(self, nonce: str, answer: dict) -> bytes:
+        return seal(self._key, "answer " + nonce, json.dumps(answer).encode())
 
 
 def hook_output(event: Any, answer: Any) -> dict | None:

@@ -67,7 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extension tests: every puppeteer `waitForFunction` in the sign-in, link and pairing tests polls every 100 ms instead of on `requestAnimationFrame`, which headed Chrome stops while the screen is locked or the window is covered. The pairing test checks the current popup title ("Shield is on") and that the real Shield's key stays pinned after an impostor takes the port.
 
 ### Security
-- The Claude Code hook and Shield prove to each other that they belong to the same user before a prompt is sent, with a key only that user can read. On a computer several people use, nothing goes to someone else's program on Shield's port.
+- What the Claude Code hook sends Shield, and the answer, is encrypted and authenticated with a key only that user can read. On a computer several people use, someone else's program on Shield's port can't read a prompt, answer for Shield or send it a false record.
 - A connected computer can be enrolled again only at the Coriqo address it already reports to. Moving it needs a Disconnect first, which stays refused when an organisation manages it. With `RequireAccount` and a `ServerUrl`, only that address is accepted, over `BYOAI_CORIQO_URL` too.
 - Windows: enrolment and discovery keys are read from the registry only. **A file under `%ProgramData%\Coriqo\Shield` is no longer read**; move its values to `HKLM\SOFTWARE\Policies\Coriqo\Shield`. The `.msi` takes `ENROL_TOKEN` and `SERVER_URL` only from an elevated first install, and Shield holds its port exclusively.
 - Shield's pages can't be framed by another page, and request bodies have a size limit.

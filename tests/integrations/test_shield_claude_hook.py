@@ -352,7 +352,7 @@ def test_the_body_is_bounded(cfg):
     port, _ = _serve(cfg)
     with socket.create_connection(("127.0.0.1", port), timeout=3) as s:
         s.sendall((f"POST {ch.PATH} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
-                   f"X-Shield-Hook: 1\r\nContent-Length: {ch.MAX_BODY + 1}\r\n\r\n").encode())
+                   f"X-Shield-Hook: 1\r\nContent-Length: {ch.MAX_SEALED + 1}\r\n\r\n").encode())
         assert b" 400 " in s.recv(200).splitlines()[0]
 
 
@@ -706,7 +706,7 @@ def test_connecting_has_its_own_short_limit_and_the_answer_the_longer_one(monkey
         raise TimeoutError
     monkeypatch.setattr(http.client.HTTPConnection, "connect", connect)
     with pytest.raises(TimeoutError):
-        ch.ask_shield(b"{}", 1, 3.0)
+        ch.ask_shield(b"{}", 1, b"k" * 32, 3.0)
     assert limits == [ch.CONNECT_S]
 
 
@@ -743,24 +743,73 @@ def _ask(port, key_path):
     return ch.run_hook(io.BytesIO(raw), {"BYOAI_SHIELD_PORT": str(port)}, key_path=key_path)
 
 
-def test_a_prompt_never_goes_to_a_listener_that_is_not_this_users_shield(cfg, tmp_path):
-    key = tmp_path / "mine.key"
-    key.write_bytes(b"k" * 32)
-    for answer in (lambda b: {"action": "block", "message": "gotcha"}, lambda b: {"proof": "0" * 64}, lambda b: []):
-        bad = _Impostor(answer)
-        assert _ask(bad.port, key) == ""
-        assert len(bad.got) == 1 and b"private" not in bad.got[0] and b"prompt" not in bad.got[0]
-
-
-def test_passing_the_question_on_to_the_real_shield_does_not_help(cfg):
-    port, _ = _serve(cfg)
-
+def _pass_on(port):
+    """What a program between the hook and the real Shield can do: forward the bytes it was given."""
     def relay(body):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{ch.PATH}", data=body, headers={
             "Content-Type": "application/json", "X-Shield-Hook": "1"})
         return json.loads(urllib.request.urlopen(req, timeout=3).read())
-    bad = _Impostor(relay)
-    assert _ask(bad.port, KEYS[port]) == "" and len(bad.got) == 1
+    return relay
+
+
+def test_a_listener_that_is_not_this_users_shield_can_neither_read_nor_answer(tmp_path):
+    key = tmp_path / "mine.key"
+    key.write_bytes(b"k" * 32)
+    other = ch.Calls(b"z" * 32)
+    for answer in (lambda b: {"action": "block", "message": "gotcha"}, lambda b: [], lambda b: json.loads(b),
+                   lambda b: json.loads(other.answer(json.loads(b)["n"], {"action": "block", "message": "gotcha"}))):
+        bad = _Impostor(answer)
+        assert _ask(bad.port, key) == ""
+        assert len(bad.got) == 1 and not any(w in bad.got[0] for w in (b"private", b"prompt", b"Submit"))
+
+
+def test_a_program_in_between_learns_nothing_and_changes_nothing(cfg):
+    """It may even hold the connection while the real Shield starts: the bytes stay sealed."""
+    port, _ = _serve(cfg)
+    between = _Impostor(_pass_on(port))
+    raw = json.dumps({"hook_event_name": "UserPromptSubmit", "prompt": f"use {KEY}"}).encode()
+    out = ch.run_hook(io.BytesIO(raw), {"BYOAI_SHIELD_PORT": str(between.port)}, key_path=KEYS[port])
+    assert json.loads(out)["decision"] == "block"  # the real answer still arrives
+    assert KEY.encode() not in between.got[0] and b"prompt" not in between.got[0]
+    with pytest.raises(urllib.error.HTTPError):  # and it can't be played again
+        _pass_on(port)(between.got[0])
+    assert len(_rows(cfg)) == 1
+
+
+def test_an_answer_belongs_to_one_call():
+    key = b"k" * 32
+    calls = ch.Calls(key)
+    first, second = (json.loads(ch.seal(key, "call", b"%d {}" % time.time())) for _ in range(2))
+    assert calls.open(first) and calls.open(second)
+    reply = json.loads(calls.answer(first["n"], {"action": "allow"}))
+    assert ch.unseal(key, "answer " + first["n"], reply) and not ch.unseal(key, "answer " + second["n"], reply)
+    assert ch.unseal(key, "call", reply) is None  # nor can an answer be sent back as a call
+
+
+def test_stale_replayed_changed_and_early_calls_are_refused():
+    key, now = b"k" * 32, [1000.0]
+    calls = ch.Calls(key, clock=lambda: now[0])
+
+    def call(stamp, body=b"{}"):
+        return json.loads(ch.seal(key, "call", b"%d " % stamp + body))
+    good = call(1000)
+    assert calls.open(good) and calls.open(good) is None
+    assert calls.open(call(999)) is None  # from before this Shield started
+    assert calls.open(call(1000 + ch.FRESH_S + 1)) is None
+    now[0] = 5000.0
+    assert calls.open(call(5000 - ch.FRESH_S - 1)) is None and calls.open(call(5000)) and len(calls._seen) == 1
+    for change in ({"n": "0" * 32}, {"c": "AAAA"}, {"t": "0" * 64}, {"t": None}, {"n": "zz"}, {"c": 1}, {"t": "\u00e9"}):
+        assert calls.open({**call(5000), **change}) is None, change
+    for junk in (None, [], "x", 7, {}):
+        assert calls.open(junk) is None
+
+
+def test_the_seal_hides_equal_prompts_and_keeps_every_byte():
+    key = b"k" * 32
+    for data in (b"", b"\0\0a", os.urandom(1000), "é".encode() * 500_000):
+        one, two = json.loads(ch.seal(key, "call", data)), json.loads(ch.seal(key, "call", data))
+        assert one["n"] != two["n"] and (one["c"] != two["c"] or not data)
+        assert ch.unseal(key, "call", one)[0] == data
 
 
 def test_without_a_key_nothing_is_sent_at_all(tmp_path):
@@ -771,11 +820,10 @@ def test_without_a_key_nothing_is_sent_at_all(tmp_path):
 def test_shield_takes_a_call_only_from_someone_who_can_read_the_key(cfg):
     port, _ = _serve(cfg)
     assert KEYS[port].stat().st_mode & 0o077 == 0 or os.name == "nt"
-    body = b'{"event":"UserPromptSubmit","prompt":"forged","chars":6}'
-    for sent in ({}, {ch.PROOF_HEADER: "0" * 64},
-                 {ch.PROOF_HEADER: ch.proof(KEYS[port].read_bytes(), "hook", port, b"another body")}):
+    call = b'%d {"event":"UserPromptSubmit","prompt":"forged","chars":6}' % time.time()
+    for body in (call.partition(b" ")[2], ch.seal(b"z" * 32, "call", call), b"[]"):
         req = urllib.request.Request(f"http://127.0.0.1:{port}{ch.PATH}", data=body, headers={
-            "Content-Type": "application/json", "X-Shield-Hook": "1", **sent})
+            "Content-Type": "application/json", "X-Shield-Hook": "1"})
         with pytest.raises(urllib.error.HTTPError) as err:
             urllib.request.urlopen(req, timeout=3)
         assert err.value.code == 403
