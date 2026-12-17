@@ -1171,6 +1171,7 @@
     const origSend = XP.send
     const origAbort = XP.abort
     const meta = new WeakMap()
+    const openGen = new WeakMap()
     XP.open = function (method, url, ...rest) {
       // The method and the url are read once. The same strings are checked and handed to the native open, so an
       // object whose toString changes between two reads cannot be checked as one address and sent to another.
@@ -1190,9 +1191,14 @@
       // The record describes an open only once the native open has happened. Until then the old record is gone, so a
       // send from a handler that runs inside the native open, or after an open that threw, has no record and is
       // refused while governed or blocked (see send); nothing stale is ever left standing for it to use.
+      // A handler inside the native open can open the request again. Each open has a generation: only the latest open
+      // stores its record, so a nested open's record stands (it matches the native state) and the outer one never
+      // overwrites it. If the nested open threw, no record exists and a send is refused while governed or blocked.
+      const gen = {}
+      openGen.set(this, gen)
       meta.delete(this)
       const r = origOpen.apply(this, args)
-      if (record) meta.set(this, record)
+      if (record && openGen.get(this) === gen) meta.set(this, record)
       return r
     }
     XP.abort = function () {

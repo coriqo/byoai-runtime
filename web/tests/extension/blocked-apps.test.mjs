@@ -493,4 +493,23 @@ describe('content.js: the open record, fetch snapshot and beacon fallback fail c
     p.win.navigator.sendBeacon(u, 'x')
     expect(p.beacons.some((b) => b.url.includes('exfil'))).toBe(false)
   })
+
+  it('an open made by a handler inside the native open stands: the send goes only to the nested, checked url', () => {
+    const p = page({ blocked_app: true })
+    const x = new p.win.XMLHttpRequest()
+    x.__duringOpen = () => { x.__duringOpen = null; x.open('POST', 'https://claude.ai/oauth/token') }
+    x.open('POST', 'https://claude.ai/telemetry/outer')
+    x.send('x')
+    const real = p.xhrSent.filter((r) => !r.url.startsWith('blob:'))
+    expect(real.map((r) => r.url)).toEqual(['https://claude.ai/oauth/token'])
+  })
+
+  it('a nested open that throws leaves no record: the send is refused while blocked', () => {
+    const p = page({ blocked_app: true })
+    const x = new p.win.XMLHttpRequest()
+    x.__duringOpen = () => { x.__duringOpen = null; try { x.open('POST', 'https://claude.ai/THROW') } catch { /* the page ignores it */ } }
+    x.open('POST', 'https://claude.ai/oauth/token')
+    expect(() => x.send('x')).toThrow(/Failed to load/)
+    expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toEqual([])
+  })
 })
