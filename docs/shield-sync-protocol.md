@@ -205,6 +205,14 @@ A device acknowledges the managed-policy version it applied, never text:
 - `apps: {name: false}` still means "not checked". The browser extension on its
   own cannot block a site, so its acknowledgement confirms the version only.
 
+### Tool register lock and the observe-mode exception
+
+Coriqo signs `mode` and `apps` as locked whenever the firm's tool register (`register_apps`) has an entry, with `mode` set to `redact` or `block` and every Shield app switched on in `apps`. Three checks on the computer back that up:
+
+- **Governed whatever `apps` says.** A page whose app matches a `register_apps` entry is governed even if `apps[app]` is false, in the extension's isolated and page worlds. A blocked app (`blocked_apps`) is still refused in every mode. Without a register match, `apps: {name: false}` still means "not checked".
+- **Locked `mode` is checked again on read.** `load_policy` (and so `load_effective_policy` and `shield_guard.load_policy_from`) reads a locked `mode` only when it is `observe`, `redact` or `block`; anything else reads as `redact`, never weaker and never an error.
+- **Observe-mode exception.** When the tenant turns the exception on, Coriqo leaves `mode` and `apps` unlocked and signs `register_exception: {"observe_allowed": true, "reason": "<=500 chars"}` (not locked). The register is then not enforced on computers in observe mode, so the lock above does not apply. Shield shows "Tool register is not enforced on computers in observe mode" with the recorded reason in the popup and in Settings (`managed.register_exception` of `GET /api/policy`). A policy without the key shows no notice. The exception is read only from the signed document: Shield reports it in `managed.register_exception`, the extension reads it only from there, and a `register_exception` key in the local policy file or a local settings write is dropped, so nothing local can relax the lock.
+
 ### Blocked apps (`blocked_apps`)
 
 "Block this app" is a separate, additive policy field. `apps: {name: false}` keeps its meaning (not checked); it is

@@ -161,7 +161,28 @@
     } catch (e) { return null }
   }
 
-  var api = { cleanBlocked: cleanBlocked, blockedCard: blockedCard, cleanScope: cleanScope, appNames: appNames, scopeFor: scopeFor, RETENTION: RETENTION, MAX_ENTRIES: MAX_ENTRIES, normalise: normalise, hostNames: hostNames, clean: clean, match: match, decide: decide }
+  // ---- Register exception: the signed policy's `register_exception` {observe_allowed: true, reason} says the firm
+  // lets computers run in observe mode although the register lists apps. It is not locked and a device may ignore it,
+  // so the only things read from it are a notice and one question: is the register enforced (no exception) or not.
+  var EXCEPTION_REASON_MAX = 500
+  function cleanException(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    if (raw.observe_allowed !== true && raw.enabled !== true) return null
+    return { reason: text(raw.reason, EXCEPTION_REASON_MAX) }
+  }
+  function exceptionNotice(policy) {
+    var e = cleanException(policy && policy.register_exception)
+    if (!e) return null
+    return { title: 'Tool register is not enforced on computers in observe mode',
+      text: e.reason ? 'Reason recorded by your administrator: ' + e.reason : 'Your administrator has not recorded a reason.' }
+  }
+  // Locked: this page's app is on the register and no exception is signed. Then it is governed whatever `apps` says
+  // (a signed policy already switches every app on; this is the same rule again, so a local edit cannot weaken it).
+  function registerLocked(policy, registered) {
+    return !!registered && !cleanException(policy && policy.register_exception)
+  }
+
+  var api = { cleanException: cleanException, exceptionNotice: exceptionNotice, registerLocked: registerLocked, cleanBlocked: cleanBlocked, blockedCard: blockedCard, cleanScope: cleanScope, appNames: appNames, scopeFor: scopeFor, RETENTION: RETENTION, MAX_ENTRIES: MAX_ENTRIES, normalise: normalise, hostNames: hostNames, clean: clean, match: match, decide: decide }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.ShieldRegister = api
 })(typeof self !== 'undefined' ? self : globalThis)

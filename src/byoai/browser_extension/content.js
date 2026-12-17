@@ -108,6 +108,8 @@
         // Set by the relay when the firm's register lists this app: only the action crosses (see shield-register.js).
         register_app: c.register_app && (c.register_app.action === 'warn' || c.register_app.action === 'block')
           ? { action: c.register_app.action } : null,
+        // Set by the relay when the register lists this app and no exception is signed: governed whatever `apps` says.
+        register_locked: c.register_locked === true && !!c.register_app,
         // Set by the relay when a workspace administrator blocked this app (signed policy `blocked_apps`).
         blocked_app: c.blocked_app === true,
       }
@@ -134,7 +136,7 @@
   // Rewriting applies only where the user agreed, the app can be read, and
   // Shield governs it (an app turned off in Shield is left alone).
   const governing = () => config.consented && covered && !config.paused.includes(app) &&
-    (config.apps === null || config.apps[app] === true)
+    (config.apps === null || config.apps[app] === true || config.register_locked)
 
   // --- the same logic as byoai.integrations.shield, in the same order ---
 
@@ -899,7 +901,7 @@
   }
 
   // Files are checked only where the user agreed and Shield governs the app.
-  const filesGoverned = () => config.consented && !config.paused.includes(app) && (config.apps === null || config.apps[app] === true)
+  const filesGoverned = () => config.consented && !config.paused.includes(app) && (config.apps === null || config.apps[app] === true || config.register_locked)
 
   /*
    * Which tools the AI ran for this reply, read from a copy of the reply
