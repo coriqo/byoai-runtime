@@ -33,6 +33,7 @@ from typing import Any
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from byoai.integrations.shield_extra_sites import validate_extra_sites
+from byoai.integrations.shield_register_apps import validate_register_apps
 from byoai.integrations.shield_site_profiles import validate_site_profiles
 from byoai.integrations.shield_work_scope import (
     validate_discovery_mode,
@@ -63,7 +64,7 @@ __all__ = [
 MODES = {"observe", "redact", "block"}
 RETENTION_DAYS = {7, 30, 90, 365}
 LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice", "extra_sites", "site_profiles",
-                 "work_domains", "work_tenant_ids", "discovery_mode", "on_personal_account")
+                 "work_domains", "work_tenant_ids", "discovery_mode", "on_personal_account", "register_apps")
 
 
 class PolicyValidationError(ValueError):
@@ -125,6 +126,12 @@ def validate_policy(policy: dict[str, Any]) -> dict[str, Any]:
                 normalized[key] = fn(policy[key])
             except ValueError as exc:
                 raise PolicyValidationError(str(exc)) from exc
+    # The register's decisions (FINRA P-4b). Coriqo's own server adds this key; a self-hosted one accepts it as given.
+    if "register_apps" in policy:
+        try:
+            normalized["register_apps"] = validate_register_apps(policy["register_apps"])
+        except ValueError as exc:
+            raise PolicyValidationError(str(exc)) from exc
     return normalized
 
 

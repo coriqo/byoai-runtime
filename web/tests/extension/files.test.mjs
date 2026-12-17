@@ -954,3 +954,27 @@ describe('firm rules apply to uploads (asked of the relay)', () => {
     expect(w.beacons).toEqual([])
   })
 })
+
+describe('P-4b: files to an app on the firm register', () => {
+  const REG = { register_app: { action: 'block' } }
+  it('a pdf is stopped, read or not, and the row names only the rule', async () => {
+    const w = make({ config: REG })
+    const res = await w.post(uploadForm('%PDF-1.4', 'a.pdf', 'application/pdf'))
+    expect(res.status).toBe(403)
+    expect(w.sent).toHaveLength(0)
+    expect(w.rows()[0].flags).toContain('flag:register_app')
+    expect(JSON.stringify(w.rows())).not.toContain('PDF-1.4')
+  })
+  it('a file that cannot be read is refused, and a beacon is stopped too', async () => {
+    const b = make({ config: REG })
+    const bad = { url: `https://claude.ai${CLAUDE_UPLOAD}`, method: 'POST', headers: new Headers({ 'content-type': 'multipart/form-data; boundary=BND1' }),
+      clone() { throw new Error('locked') } }
+    Object.setPrototypeOf(bad, Request.prototype)
+    expect((await b.win.fetch(bad)).status).toBe(403)
+    expect(b.win.navigator.sendBeacon(`https://claude.ai${CLAUDE_UPLOAD}`, uploadForm('x', 'a.pdf', 'application/pdf'))).toBe(false)
+  })
+  it('another app, or no register, uploads as before', async () => {
+    const w = make({ config: {} })
+    expect((await w.post(uploadForm('%PDF-1.4', 'a.pdf', 'application/pdf'))).status).toBe(200)
+  })
+})

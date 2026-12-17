@@ -118,6 +118,12 @@ def ledger_and_policy() -> tuple[Path, Path]:
     return cfg.ledger, cfg.policy_path
 
 
+def managed_policy_file() -> Path | None:
+    """The signed managed policy the proxy reads (None: the default path), the same one ``load_policy`` uses."""
+    from byoai.integrations.shield import default_paths
+    return default_paths(data_dir() / "captures.jsonl").managed_policy_path
+
+
 async def _serve(port: int) -> None:
     from mitmproxy.options import Options  # pyright: ignore[reportMissingImports]
     from mitmproxy.tools.dump import DumpMaster  # pyright: ignore[reportMissingImports]
@@ -127,7 +133,7 @@ async def _serve(port: int) -> None:
     opts = Options(listen_host="127.0.0.1", listen_port=port, confdir=str(confdir()),
                    allow_hosts=allow_hosts())
     master = DumpMaster(opts, with_termlog=False, with_dumper=False)
-    master.addons.add(ShieldProxy(ledger=ledger, policy_path=policy))
+    master.addons.add(ShieldProxy(ledger=ledger, policy_path=policy, managed_policy_path=managed_policy_file()))
     await master.run()
 
 

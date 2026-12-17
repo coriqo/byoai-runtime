@@ -86,6 +86,7 @@
         "work-scope.js",
         "shield-account-store.js",
         "shield-nudge.js",
+        "shield-register.js",
         "site-profiles.js",
         "content-relay.js"
       ],

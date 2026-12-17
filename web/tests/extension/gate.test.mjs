@@ -68,7 +68,8 @@ function gate({ host = 'claude.ai', config = {}, html, consent = { version: CONS
   }
   win.DataTransfer = DT
   const policy = { mode: config.mode ?? 'redact', apps: null, actions: config.actions ?? null, files: config.files ?? null,
-    ...(config.firm_rules ? { firm_rules: config.firm_rules } : {}) }
+    ...(config.firm_rules ? { firm_rules: config.firm_rules } : {}),
+    ...(config.register_apps ? { register_apps: config.register_apps } : {}) }
   const ctx = vm.createContext({ window: win, document: win.document, location: win.location, CustomEvent: win.CustomEvent,
     JSON, crypto, TextDecoder, TextEncoder, Uint8Array, ArrayBuffer,
     MessageChannel: function () { return fakeChannel() },
@@ -77,7 +78,7 @@ function gate({ host = 'claude.ai', config = {}, html, consent = { version: CONS
       storage: { local: { get: (_k, cb) => cb({ consent, shield_policy: policy }) }, onChanged: { addListener() {} } } }) })
   win.postMessage = (_d, _o, transfer) => { w.port = transfer[0]; w.port.onmessage = (ev) => w.toPage.push(ev.data) }
   // The tests use a small rule set (as files.test.mjs does), so shield-rules.js is not loaded.
-  for (const f of ['shield-sites.js', 'shield-core.js', 'consent.js', 'content-relay.js']) vm.runInContext(read(f), ctx)
+  for (const f of ['shield-sites.js', 'shield-core.js', 'consent.js', 'shield-register.js', 'content-relay.js']) vm.runInContext(read(f), ctx)
   // The "site": listeners added after the relay's, where an app would put them.
   const doc = win.document
   const compose = doc.querySelector('#c, #prompt-textarea, #userInput')
@@ -133,6 +134,35 @@ const dropOf = (w, files, kind = 'drop') => {
   w.win.document.body.dispatchEvent(ev)
   return ev
 }
+
+describe('input gate: an app on the firm register (P-4b)', () => {
+  const ENTRY = { action: 'block', reason: 'Sends customer files to an unknown host.', decided_by: 'Dana Okafor' }
+  it('a block: the page shows the reason and the decider, and a clean message is stopped', async () => {
+    const w = gate({ config: { register_apps: { Claude: ENTRY } } })
+    await vi.waitFor(() => expect(w.noticeText()).toContain('Dana Okafor'))
+    expect(w.noticeText()).toContain('Sends customer files to an unknown host.')
+    expect(w.noticeText()).toContain('Claude is blocked by your firm')
+    w.type('an ordinary question')
+    const ev = w.key()
+    expect(ev.defaultPrevented).toBe(true)
+    expect(w.seen.own ?? 0).toBe(0)
+    expect(JSON.stringify(w.rows)).not.toContain('ordinary question')
+  })
+  it('a warn: the card names the decider and a clean message asks before it goes', async () => {
+    const w = gate({ config: { register_apps: { Claude: { ...ENTRY, action: 'warn' } } } })
+    await vi.waitFor(() => expect(w.noticeText()).toContain('needs care at your firm'))
+    w.type('an ordinary question')
+    expect(w.key().defaultPrevented).toBe(true)
+    await w.barUp()
+    expect(Object.keys(w.buttons())).toContain('Send anyway')
+  })
+  it('another app, or no entry, shows nothing and sends as before', () => {
+    const w = gate({ host: 'chatgpt.com', config: { register_apps: { Claude: ENTRY } } })
+    w.type('an ordinary question')
+    expect(w.key().defaultPrevented).toBe(false)
+    expect(w.noticeText()).not.toContain('Dana Okafor')
+  })
+})
 
 describe('input gate: sending a message', () => {
   it('Enter with a key in it: stopped, the site never sees it, a notice says why', () => {

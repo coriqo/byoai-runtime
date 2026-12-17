@@ -588,3 +588,11 @@ popup always shows whether it is on.
 ## Contact
 
 Questions or concerns: https://github.com/coriqo/byoai-runtime/issues
+
+## Apps your organisation has restricted
+
+If your organisation manages this extension through Coriqo, its signed policy can list AI apps its approvers have restricted or prohibited. On a page of a listed app the extension shows a card with the approver's written reason and their display name; for a prohibited app set to block, it also stops messages to that app.
+
+- The check compares the app's name, and the site's address (with or without `www`, its parent domains and its main domain name, never a fragment of a name), with the list. It does not read your message for this, and nothing new is sent.
+- A record holds the app and the verdict, never the text of the message.
+- The list applies only when the signed policy locks it. A value in the local settings file is ignored. No extra permission or network call is needed.

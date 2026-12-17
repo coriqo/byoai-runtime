@@ -6,7 +6,7 @@
 Only POSTs with a JSON object body on ``paths`` are read; everything else
 passes untouched. A blocked request gets a ``403`` in the provider's error
 shape (Anthropic for ``/messages`` paths, OpenAI otherwise); a redacted one is
-handed to your app with the rewritten body. A policy given as a path (and the optional ``managed_policy`` file) is
+handed to your app with the rewritten body. A policy given as a path (and the managed policy file, ``managed_policy_path``) is
 read again whenever either file changes, so an edited or newly managed policy applies on the next request; a dict
 passed as ``policy`` stays as given. A managed policy that cannot be read or parsed is not a revocation: the last
 good policy stays in force (and the file is tried again on the next request); with no good policy ever loaded, requests
@@ -22,6 +22,8 @@ import threading
 from collections import deque
 from pathlib import Path
 
+from byoai.integrations import shield as _shield
+
 from . import Decision, blocked_payload, check_raw, file_sig, load_effective_policy
 
 log = logging.getLogger(__name__)
@@ -33,7 +35,7 @@ class ShieldGuardMiddleware:
     def __init__(self, app, *, paths=DEFAULT_PATHS, policy: dict | str | Path | None = None,
                  mode: str = "enforce", on_warn: str = "block",
                  max_body: int = 8 * 1024 * 1024, key_path: Path | None = None,
-                 app_name: str | None = None,
+                 app_name: str | None = None, managed_policy_path: str | Path | None = None,
                  managed_policy: str | Path | None = None):
         if mode not in ("observe", "enforce"):
             raise ValueError("mode must be 'observe' or 'enforce'")
@@ -41,9 +43,11 @@ class ShieldGuardMiddleware:
         self.paths = tuple(_norm(p) for p in paths)
         self.on_warn, self.max_body, self.key_path = on_warn, max_body, key_path
         self.app_name = app_name
-        #: Paths are resolved per request; only a dict passed explicitly stays static.
+        #: Paths are resolved per request; only a dict passed explicitly stays static. ``managed_policy`` is the older
+        #: name of ``managed_policy_path``; with neither, the managed file is this computer's Shield file.
         self._static = policy if isinstance(policy, dict) else None
-        self._policy_path, self._managed_path = (None if isinstance(policy, dict) else policy), managed_policy
+        self._policy_path = None if isinstance(policy, dict) else policy
+        self._managed_path = managed_policy_path or managed_policy
         self._loaded: tuple | None = None  # (signature, policy)
         self._policy_lock = threading.Lock()
         self._failed_sig: tuple | None = None
@@ -59,15 +63,16 @@ class ShieldGuardMiddleware:
         ``None`` means no good policy was ever loaded and the managed file cannot be read: requests fail closed."""
         if self._static is not None:
             return self._static
-        sig = (file_sig(self._policy_path), file_sig(self._managed_path))
+        managed = self._managed_path or _shield.MANAGED_POLICY_PATH
+        sig = (file_sig(self._policy_path), file_sig(managed))
         with self._policy_lock:
             if self._loaded is not None and self._loaded[0] == sig:
                 self.policy = self._loaded[1]
                 return self.policy
             try:
-                if _managed_unreadable(self._managed_path, self._had_managed):
+                if _managed_unreadable(managed, self._had_managed):
                     raise ValueError("managed policy file is unreadable or not a policy envelope")
-                loaded = load_effective_policy(self._policy_path, self._managed_path)
+                loaded = load_effective_policy(self._policy_path, managed)
             except Exception as e:  # noqa: BLE001 - any failure keeps what was in force
                 if self._failed_sig != sig:  # one line per change of the files, not one per request
                     log.warning("shield guard: policy reload failed (%s); %s", e,
@@ -77,7 +82,7 @@ class ShieldGuardMiddleware:
                 self.policy = self._loaded[1] if self._loaded is not None else None
                 return self.policy
             self._failed_sig = None
-            self._had_managed = self._had_managed or bool(self._managed_path and file_sig(self._managed_path)[1])
+            self._had_managed = self._had_managed or bool(file_sig(managed)[1])
             self._loaded = (sig, loaded)
             self.policy = loaded
             return self.policy
