@@ -509,10 +509,10 @@
   // init copied shallowly with its body and headers copied, a Request cloned. The caller's own objects are never sent.
   function snapshotArgs(input, init) {
     let i = input
-    try {
-      if (typeof Request !== 'undefined' && i instanceof Request) i = i.body ? i.clone() : i
-      else if (typeof i !== 'string') i = String(i)
-    } catch { /* keep */ }
+    // The address is coerced once, here, and only the result is used: a coercion error is the page's, as native fetch
+    // would raise it, never a second read of a changing object.
+    if (!(typeof Request !== 'undefined' && i instanceof Request) && typeof i !== 'string') i = String(i)
+    else if (typeof i !== 'string') { try { i = i.body ? i.clone() : i } catch { /* keep */ } }
     if (!init || typeof init !== 'object') return { input: i, init }
     const s = { ...init }
     if (s.body != null) s.body = snapshotBody(s.body)
@@ -702,6 +702,9 @@
    * using it up, is recorded as not scanned.
    */
   function uploadOf(body, known) {
+    const textPart = (str, mime, sendBody, scanText) => ({
+      parts: [{ bytes: new TextEncoder().encode(str).buffer, name: null, raw: true, mime, scanText }], body: sendBody,
+    })
     if (isForm(body)) {
       const snap = new FormData()
       const parts = []
@@ -711,12 +714,13 @@
         if (typeof v !== 'string' && isBlob(v)) parts.push({ blob: v, name: nameOf(v) })
         else if (typeof v === 'string') fields.push(v)
       }
-      return parts.length ? { parts, body: snap, fields } : null
+      if (parts.length) return { parts, body: snap, fields }
+      // A text-only form to a known upload endpoint is read like any other text body there: its fields are the
+      // text. `textOnly` lets a caller that also sees a chat path leave it to the chat checks.
+      if (known && fields.length) return { ...textPart(fields.join('\n'), 'text/plain', snap), textOnly: true }
+      return null
     }
     if (!known) return null
-    const textPart = (str, mime, sendBody, scanText) => ({
-      parts: [{ bytes: new TextEncoder().encode(str).buffer, name: null, raw: true, mime, scanText }], body: sendBody,
-    })
     if (isBlob(body)) return { parts: [{ blob: body, name: nameOf(body), raw: true }], body }
     if (isBytes(body)) { const snap = copyBytes(body); return { parts: [{ bytes: snap, name: null, raw: true }], body: snap } }
     if (typeof body === 'string') return textPart(body, 'text/plain', body)
@@ -941,7 +945,7 @@
     let up = null
     try {
       up = /^multipart\/form-data/i.test(ct)
-        ? uploadOf(await input.clone().formData(), false)
+        ? uploadOf(await input.clone().formData(), known)
         : uploadOf(await input.clone().blob(), known)
     } catch {
       // Could not read it: pass it on, unless files are blocked, which is not bypassed by that.
@@ -978,7 +982,7 @@
     // (a) The snapshot comes first, before anything is read or awaited: the firm check and the warn bar take time and
     // the page can change its init, its body object or its Request meanwhile. Only the snapshot is checked and sent.
     let snap
-    try { snap = snapshotArgs(input0, init0) } catch { return strictNow() ? Promise.reject(new TypeError('Failed to fetch')) : orig.apply(this, arguments) }
+    try { snap = snapshotArgs(input0, init0) } catch (e) { return Promise.reject(e) }
     const { input, init } = snap
     let url = ''
     try { url = typeof Request !== 'undefined' && input instanceof Request ? input.url : String(input) } catch { /* unreadable */ }
@@ -997,7 +1001,8 @@
         const known = knownUploadEndpoint(method, url)
         if (!inRequest) {
           const up = uploadOf(body, known)
-          if (up) return uploadFlow(this, input, init, up, isChat && method === 'POST' ? path : null)
+          // A text-only form on a chat path is the message: the chat checks below read it.
+          if (up && !(up.textOnly && isChat && method === 'POST')) return uploadFlow(this, input, init, up, isChat && method === 'POST' ? path : null)
         } else {
           const ct = String(input.headers.get('content-type') || '')
           if (/^multipart\/form-data/i.test(ct) || known) return requestFlow(this, input, init, known, ct)
@@ -1053,9 +1058,16 @@
     const origAbort = XP.abort
     const meta = new WeakMap()
     XP.open = function (method, url) {
+      // Each argument is coerced once and the same primitives go to the native call and into the record, so an object
+      // whose toString changes per call cannot make the recorded address differ from the requested one. A coercion
+      // error propagates as native open would raise it. Recorded only after the native open succeeded.
+      const a = [...arguments]
+      if (a.length > 0) a[0] = String(method)
+      if (a.length > 1) a[1] = String(url)
+      const r = origOpen.apply(this, a)
       // sync follows the native coercion: false, 0, '' and null all mean synchronous
-      try { meta.set(this, { method: String(method).toUpperCase(), url: String(url), sync: arguments.length > 2 && !arguments[2], token: {}, held: false }) } catch { /* unreadable */ }
-      return origOpen.apply(this, arguments)
+      if (a.length > 1) meta.set(this, { method: a[0].toUpperCase(), url: a[1], sync: a.length > 2 && !a[2], token: {}, held: false })
+      return r
     }
     XP.abort = function () {
       const m = meta.get(this)
@@ -1123,6 +1135,11 @@
     }
     XP.send = function (body0) {
       const m = meta.get(this)
+      // Opened by a path that left no record (a native open kept from before): it cannot be checked, so it is not sent
+      // while Shield governs the app. An unopened request is left to native send, which raises its own error.
+      if (!m && this.readyState === 1 && config.mode !== 'observe' && (strictNow() || filesGoverned())) {
+        throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
+      }
       let syncRefused = false
       let body = body0
       // A chat send over XHR gets the same decision as over fetch (a page can
@@ -1163,10 +1180,24 @@
       try {
         if (m && filesGoverned() && (m.method === 'POST' || m.method === 'PUT')) {
           const known = knownUploadEndpoint(m.method, m.url)
-          up = uploadOf(body, known)
+          // The same snapshot fetch checks: a String object, a text-only form or a mutable buffer is read as it is now
+          // and that copy is what goes out.
+          const sbody = snapshotBody(body)
+          up = uploadOf(sbody, known)
           // A body that is no attachment (text-only form, String object, Document, anything else) sent synchronously
           // to a known upload endpoint is refused like any other synchronous upload (nothing to record).
-          if (!up && m.sync && known && body != null) up = { parts: [], body }
+          if (!up && m.sync && known && body != null) up = { parts: [], body: sbody }
+          // Asynchronous, still no upload shape (an empty form, an object the snapshot could not read): its text, when
+          // there is any, is checked like any text body; a body that cannot be read is not sent outside observe mode.
+          if (!up && !m.sync && known && sbody != null) {
+            const t = bodyText(sbody)
+            if (t !== null) up = { parts: [{ bytes: new TextEncoder().encode(t).buffer, name: null, raw: true, mime: 'text/plain' }], body: sbody }
+            else if (config.mode !== 'observe') {
+              policyOnly([{ name: null, mime: 'application/octet-stream' }], 'block')
+              failLikeNetwork(this)
+              return
+            }
+          }
         }
       } catch {
         // A check that threw is not a pass while governed.
@@ -1294,7 +1325,7 @@
           data = snapshotBody(data0) // and what it carries
           if (filesGoverned()) {
             const up = uploadOf(data, knownUploadEndpoint('POST', target))
-            if (up) {
+            if (up && !(up.textOnly && isChatPath(target.replace(/^https?:\/\/[^/]+/, '')))) {
               if (config.mode !== 'observe' && (config.files[app] === 'block' || registerStops())) { policyOnly(up.parts); return false }
               decideUpload(up).then((out) => { if (out === 'go') origBeacon.call(nav, target, up.body) },
                 () => { if (config.mode === 'observe') origBeacon.call(nav, target, up.body) })
@@ -1306,8 +1337,11 @@
             const r = beaconChat(target, p, data)
             if (r !== undefined) return r
           }
-        } catch { if (strictNow()) return false /* a check that threw is not a pass while governed */ }
-        return origBeacon.call(nav, target || url, data)
+        } catch (e) {
+          if (strictNow()) return false /* a check that threw is not a pass while governed */
+          if (!target) throw e // the destination could not be read: the error native coercion gives, never a second read
+        }
+        return origBeacon.call(nav, target, data)
       }
     }
   } catch { /* no navigator */ }

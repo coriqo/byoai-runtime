@@ -53,11 +53,11 @@ Legend: Y = enforced and tested, n/a = does not apply, GAP = open (see "Not clos
 | `window.fetch`, chat path, Blob body | same, Blob read with `.text()` | the text read is sent as the Blob it came from | Y | Y | Y (unreadable refused) | Y | Y | Y | n/a |
 | `window.fetch`, chat path, ReadableStream body | same, read once with `Response.text()` | the text read is sent as a string body (`{ ...snapshot.init, body: raw }`) | Y | Y | Y (unreadable refused) | Y | Y | Y | n/a |
 | `window.fetch(Request)`, chat path | the Request is cloned at the top; the clone is read | headers and body as at call time | Y | Y | Y | Y | Y | Y | n/a |
-| `window.fetch`, upload (FormData with a file, known endpoint body: Blob, bytes, string, URLSearchParams, Document, stream) | `uploadFlow` -> `decideUpload` -> `assessFiles` | snapshot init always sent (never the live one); every scannable part and the form's text fields (built-in rules and the relay; flagged fields dropped by Remove, l); stream, oversize, unreadable parts are unchecked | Y | Y | Y | Y | Y | Y | n/a |
+| `window.fetch`, upload (FormData with a file or, on a known endpoint, text only; known endpoint body: Blob, bytes, string, URLSearchParams, Document, stream) | `uploadFlow` -> `decideUpload` -> `assessFiles` | snapshot init always sent (never the live one); every scannable part and the form's text fields (built-in rules and the relay; flagged fields dropped by Remove, l); stream, oversize, unreadable parts are unchecked | Y | Y | Y | Y | Y | Y | n/a |
 | `window.fetch(Request)`, upload | `requestFlow` -> `decideUpload` | same as above, new Request built from the checked snapshot | Y | Y | Y | Y | Y | Y | n/a |
 | `XMLHttpRequest`, async, chat path, any body shape (string, bytes, URLSearchParams, FormData text, Document, Blob) | `XP.send` -> `firmStage` -> `chatXhr` | body copied at `send()`; firm; page rules; register; the checked text is what is sent; an unremovable warn is held for the bar (k) | Y | Y | Y (unsupported shape refused) | Y | Y | Y | n/a |
 | `XMLHttpRequest`, synchronous, chat path | `XP.send` | refused while firm rules are active (also when the body cannot be read at once); page rules and register still apply without firm | n/a | Y | Y | n/a | Y | Y | Y |
-| `XMLHttpRequest`, upload | `decideUpload`; synchronous: `policyOnly` | same as fetch uploads; synchronous: refused outside observe mode (l) | Y | Y | Y | Y | Y | Y | Y |
+| `XMLHttpRequest`, upload (a file, or any body shape on a known upload endpoint, text-only form and String object included) | `snapshotBody` -> `uploadOf` -> `decideUpload`; synchronous: `policyOnly` | same as fetch uploads; synchronous: refused outside observe mode (l); an unreadable async body is refused outside observe mode (15); a send with no `open()` record is refused while governed (16) | Y | Y | Y | Y | Y | Y | Y |
 | `navigator.sendBeacon`, chat path | `beaconChat` | destination read once; page rules and register on the text; an unremovable warn is refused (k); refused under firm rules and for a body that cannot be read at once | Y | Y (refused: cannot ask) | Y | n/a | Y | Y | Y |
 | `navigator.sendBeacon`, upload | `decideUpload` / `policyOnly` | destination and body snapshot; as fetch uploads | Y | Y | Y | Y | Y | Y | Y |
 | Same-origin iframes, `window.open` | `armFrame` | the same wrappers are installed | Y | Y | Y | Y | Y | Y | Y |
@@ -104,6 +104,20 @@ Legend: Y = enforced and tested, n/a = does not apply, GAP = open (see "Not clos
     built-in rules skipped for JSON arrays and plain or form-encoded text, strict `decodeURIComponent` hiding a firm
     term behind one malformed `%XX`, a warn that redaction cannot remove sent anyway over XHR and sendBeacon, a flagged
     upload text field surviving "Remove", and upload text fields skipping the built-in rules. See rules (h) to (l).
+
+15. Text-only bodies to a known upload endpoint that is not a chat path went out unread. An asynchronous XHR, fetch or
+    sendBeacon body with no file entry (a text-only `FormData`, a String object) was passed through because
+    `uploadOf` found no file. The XHR path now copies the body with `snapshotBody` first, like fetch and sendBeacon,
+    and `uploadOf` reads a text-only form on a known endpoint as text (its fields), so the same file checks apply
+    (page rules, register, firm rules, bar, refusal). On a chat path the chat checks still read it. An asynchronous
+    XHR body that still cannot be read is not sent outside observe mode (network error, recorded as blocked).
+    Observe mode only logs.
+16. `XMLHttpRequest.open` coerced its arguments twice (once for the record, once natively), so an object whose
+    `toString` changes per call made the recorded address differ from the requested one and a chat path was missed.
+    Each argument is now coerced once, the same primitives go to the native call and the record, and the record is
+    made only after the native open succeeded. A send with no record of its `open()` is refused outside observe mode
+    while Shield governs the app. `fetch` coerces its address once in `snapshotArgs` and `sendBeacon` reads its
+    destination once; a coercion error is the page's, as native would raise it.
 
 ## Not closed
 
