@@ -67,7 +67,7 @@ function gate({ host = 'claude.ai', config = {}, html, consent = { version: CONS
     getData() { return '' }
   }
   win.DataTransfer = DT
-  const policy = { mode: config.mode ?? 'redact', apps: null, actions: config.actions ?? null, files: config.files ?? null,
+  const policy = { mode: config.mode ?? 'redact', apps: config.apps ?? null, ...(config.blocked_apps ? { blocked_apps: config.blocked_apps } : {}), actions: config.actions ?? null, files: config.files ?? null,
     ...(config.firm_rules ? { firm_rules: config.firm_rules } : {}),
     ...(config.register_apps ? { register_apps: config.register_apps } : {}) }
   const ctx = vm.createContext({ window: win, document: win.document, location: win.location, CustomEvent: win.CustomEvent,
@@ -665,5 +665,48 @@ describe('firm rules: checked in the relay, never given to the page', () => {
     w.port.postMessage({ t: 'firm-files', id: 'h', texts: [null, 'project falcon', 'a '.repeat(250_000) + 'project falcon'] })
     const r = w.toPage.find((m) => m.t === 'firm-files-result' && m.id === 'h')
     expect(r.hits).toEqual([[{ name: 'unchecked', action: 'block' }], [{ name: 'fr_00000001', action: 'block' }], [{ name: 'fr_00000001', action: 'block' }]])
+  })
+})
+
+describe('an administrator-blocked app at the input gate (ESP-5)', () => {
+  const BLOCK = { mode: 'observe', apps: { claude: false, chatgpt: true }, blocked_apps: ['claude'] }
+
+  it('Enter, the send button and a form submit are stopped whatever Shield governs; the row holds no text', () => {
+    const w = gate({ config: BLOCK })
+    w.type('a perfectly ordinary message')
+    const ev = w.key()
+    expect(ev.defaultPrevented).toBe(true)
+    expect(w.seen.keydown).toBe(0)
+    w.type('a perfectly ordinary message')
+    expect(w.click('pointerdown').defaultPrevented).toBe(true)
+    const rows = w.requests()
+    expect(rows.length).toBeGreaterThanOrEqual(1)
+    expect(rows.every((r) => r.verdict === 'blocked' && r.flags[0] === 'flag:blocked_app')).toBe(true)
+    expect(JSON.stringify(w.rows)).not.toContain('ordinary')
+    expect(w.noticeText()).toMatch(/administrator blocked/)
+  })
+
+  it('a picked file, a drop and a paste are stopped and the input is cleared', () => {
+    const w = gate({ config: BLOCK })
+    const { input, state } = fileInput(w, [file('plan.txt', 'secret plans')])
+    pick(input)
+    expect(state.files).toEqual([])
+    expect(w.seen.change).toBe(0)
+    expect(dropOf(w, [file('a.txt', 'x')]).defaultPrevented).toBe(true)
+    expect(dropOf(w, [file('b.txt', 'x')], 'paste').defaultPrevented).toBe(true)
+    expect(w.seen.drop + w.seen.paste).toBe(0)
+    const rows = w.attachments()
+    expect(rows.length).toBe(3)
+    expect(rows.every((r) => r.verdict === 'blocked' && r.name == null && r.flags[0] === 'flag:blocked_app')).toBe(true)
+    expect(JSON.stringify(w.rows)).not.toMatch(/plan\.txt|a\.txt|secret plans/)
+  })
+
+  it('another app, no block, or an unreadable list leaves the gate as it was', () => {
+    for (const config of [{ ...BLOCK, blocked_apps: ['chatgpt'] }, { ...BLOCK, blocked_apps: undefined },
+      { ...BLOCK, blocked_apps: 'claude' }, { ...BLOCK, blocked_apps: ['nope'] }]) {
+      const w = gate({ config })
+      w.type('a perfectly ordinary message')
+      expect(w.key().defaultPrevented).toBe(false)
+    }
   })
 })

@@ -41,9 +41,9 @@ GOVERNED = {"api.anthropic.com", "api.openai.com", "generativelanguage.googleapi
             "contoso-prod.openai.azure.com"}
 
 REQ_KEYS = {"kind", "wall_clock", "target", "app", "verdict", "redactions", "flags", "chars",
-            "text_hmac", "action", "provider", "deployment", "model"}
+            "text_hmac", "action", "provider", "deployment", "model", "records"}
 RESP_KEYS = {"kind", "wall_clock", "target", "app", "status", "flags", "chars", "text_hmac",
-             "provider", "deployment", "model", "tools"}
+             "provider", "deployment", "model", "tools", "records"}
 BODY_WORDS = ("Paris", "Weather", "weather in", "Let me check", "city", "hi")
 
 

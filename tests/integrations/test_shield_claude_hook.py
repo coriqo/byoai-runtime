@@ -137,6 +137,19 @@ def test_a_policy_that_blocks_personal_details_blocks_loose_ones_too(cfg):
     assert _hook(port, "UserPromptSubmit", prompt=f"write to {EMAIL}")["decision"] == "block"
 
 
+@pytest.mark.parametrize("mode", ["observe", "redact"])
+def test_an_app_the_administrator_blocked_takes_no_prompt_in_any_mode(mode):
+    policy = {**sh.default_policy(), "mode": mode, "blocked_apps": ["claude"]}
+    policy["apps"] = {**policy["apps"], "claude": False}
+    rows = []
+    out = ch.handle_event({"event": "UserPromptSubmit", "prompt": f"hi {EMAIL}", "chars": 9}, policy,
+                          sessions=ch.HookSessions(), write=rows.append)
+    assert out["action"] == "block" and EMAIL not in out["message"]
+    [r] = rows
+    assert r["kind"] == "desktop.verdict.denied" and r["flags"] == ["flag:blocked_app"] and r["chars"] == 9
+    assert EMAIL not in json.dumps(r)
+
+
 def test_warn_lets_it_through_and_tells_the_person(cfg):
     _policy(cfg, actions={"secret": "block", "pii": "warn", "flag": "log"})
     port, _ = _serve(cfg)

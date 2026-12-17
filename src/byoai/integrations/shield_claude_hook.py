@@ -298,6 +298,15 @@ def _prompt(payload: Mapping[str, Any], policy: dict, write: Callable[[dict], No
         records_for,
         register_for,
     )
+    from byoai.integrations.shield_blocked_apps import RULE, is_blocked
+    if is_blocked(policy, APP):
+        # An administrator blocked this app: stopped in every mode, whatever the text holds and
+        # whatever ``apps`` says, as the capture proxy does. The text is not looked at.
+        from byoai.integrations.shield_proxy import BLOCKED_APP_MESSAGE
+        if time.monotonic() - started < ENFORCE_WITHIN_S:
+            write(row("desktop.verdict.denied", VIA, app=APP, verdict="blocked",
+                      chars=_size(payload.get("chars")), flags=[f"flag:{RULE}"]))
+            return {"action": "block", "message": BLOCKED_APP_MESSAGE}
     refusal = None
     if account_gate is not None:
         try:

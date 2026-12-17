@@ -49,6 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from byoai.integrations import shield_blocked_apps as _blocked
 from byoai.integrations import shield_firm_rules as _firm
 from byoai.integrations import shield_register_apps as _register
 from byoai.integrations import shield_scope_records as _scope
@@ -349,6 +350,7 @@ RULE_LABEL = {
     "reply_pii_echo": "PII echoed in reply", "reply_leak": "secret echoed in reply",
     "reply_toxic": "harsh language in reply",
     _register.RULE: "app your firm has restricted",
+    _blocked.RULE: "app your workspace administrator has blocked",
 }
 #: Placeholder word per rule: text is rewritten to [EMAIL_1], [SECRET_2], ...
 PLACEHOLDER = {"emails": "EMAIL", "cards": "CARD", "wallets": "WALLET",
@@ -1558,6 +1560,7 @@ def merge_policy(disc: dict) -> dict:
     # A firm's list comes only from a signed, locked managed policy (load_policy), never from the local file.
     p.pop("firm_rules", None)
     p.pop(_register.KEY, None)  # likewise the register's decisions
+    p.pop(_blocked.KEY, None)  # and an administrator's block: only a signed, locked policy can set or lift it
     p.pop(_scope.KEY, None)  # and the records decisions: a local file cannot set or weaken them
     return p
 
@@ -1630,6 +1633,14 @@ def load_policy(cfg: ShieldConfig) -> dict:
                 out[key] = block
             else:
                 out.pop(key, None)
+        elif key == _blocked.KEY:
+            # An administrator's block: only a signed, locked list counts, cleaned against that policy's own apps.
+            # A document without the field never reaches here, so a lifted block is gone with the version.
+            names = _blocked.clean_blocked_apps(policy.get(key), policy.get("apps"))
+            if names is not None:
+                out[key] = names
+            else:
+                out.pop(key, None)
         elif key == _scope.KEY:
             # The firm's records decisions: only a signed, locked block counts, and only its readable entries.
             block = _scope.clean_scope_records(policy.get(key))
@@ -1664,7 +1675,7 @@ def load_policy(cfg: ShieldConfig) -> dict:
 MANAGED_LOCKABLE_KEYS = ("mode", "apps", "keep_text", "retention_days", "notice",
                          "sync", "extra_sites", "site_profiles", "work_domains", "work_tenant_ids",
                          "discovery_mode", "on_personal_account", "nudge", "firm_rules", "register_apps",
-                         "scope_records")
+                         "scope_records", "blocked_apps")
 
 
 def load_managed_policy(path: Path | None = None) -> dict | None:

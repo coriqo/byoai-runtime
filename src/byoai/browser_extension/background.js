@@ -163,6 +163,9 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
         discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account),
         nudge: WORK.cleanNudge(p?.nudge), firm_rules: cleanFirmRules(p?.firm_rules),
         register_apps: globalThis.ShieldRegister.clean(p?.register_apps),
+        // An administrator's block (ESP-5): app names, cleaned against the same policy's apps. Absent or garbage: none,
+        // so a newer answer without the field lifts a block this browser held.
+        blocked_apps: globalThis.ShieldRegister.cleanBlocked(p?.blocked_apps, p?.apps),
         // Records decisions per app (FINRA P-6): the retention of the activity log entries about that app.
         scope_records: scopeRecords, at: Date.now() },
     })

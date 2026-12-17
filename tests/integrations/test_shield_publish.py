@@ -403,7 +403,7 @@ def test_every_request_says_when_it_left_and_whether_shield_protects(setup, tmp_
     first = coriqo.batches[0]
     assert first["sent_at"] == "1970-01-12T13:46:40Z"   # the injected clock, RFC3339 UTC
     assert first["shield"] == {"protecting": True, "reasons": [], "mode": "redact",
-                                "policy_version": None}
+                                "policy_version": None, "capabilities": ["blocked_apps"]}
     state.update(protecting=False, reasons=["capture_stopped"])
     clock.t += 6 * 3600
     assert pub.tick() is True                       # heartbeat
@@ -1845,3 +1845,181 @@ def test_another_workspaces_policy_is_deleted_and_the_file_is_read_once(managed,
     pub.poll_policy(force=True)
     assert not pub.managed_policy_path.exists()
     assert len(reads) <= 2          # one read for the check; apply_managed_envelope reads its own floor
+
+
+# ------------------------------------------- blocked apps in the acknowledgement (ESP-5)
+
+def _enforce(pub, reasons=()):
+    """Stand-in protection check: the capture proxy is running (no reasons) or not (these reasons)."""
+    pub._protection = lambda: {"protecting": not reasons, "reasons": list(reasons), "mode": "redact"}
+
+
+def _blocking(names, apps=None, locked=("mode", "apps", "blocked_apps")):
+    pol = {"mode": "redact", "apps": apps or {"chatgpt": True, "claude": False, "mistral": True},
+           "keep_text": False, "retention_days": 7, "notice": True}
+    if names is not None:
+        pol["blocked_apps"] = names
+    return {"policy": pol, "locked": list(locked)}
+
+
+def test_the_capability_follows_the_proxy_actually_running(setup):
+    seals, coriqo, clock, pub, cfg = setup
+    _enrol(cfg, coriqo)
+    _grow(seals)
+    state = {"protecting": True, "reasons": [], "mode": "redact"}
+    pub._protection = lambda: dict(state)
+    pub.tick()
+    assert coriqo.batches[0]["shield"]["capabilities"] == ["blocked_apps"]
+    for reasons in (["capture_stopped"], ["proxy_off"], ["state_unknown"]):
+        state.update(protecting=False, reasons=reasons)
+        clock.t += 6 * 3600
+        pub.tick()
+        sh = coriqo.batches[-1]["shield"]
+        assert "capabilities" not in sh                       # the body is what it was before this feature
+        assert sh == {"protecting": False, "reasons": reasons, "mode": "redact", "policy_version": None}
+    state.update(protecting=False, reasons=["policy_monitor_only"])   # record-only mode: a block still applies
+    clock.t += 6 * 3600
+    pub.tick()
+    assert coriqo.batches[-1]["shield"]["capabilities"] == ["blocked_apps"]
+
+
+def test_a_failing_protection_check_never_reports_the_capability(setup):
+    seals, coriqo, clock, pub, cfg = setup
+    _enrol(cfg, coriqo)
+    _grow(seals)
+
+    def boom():
+        raise RuntimeError("x")
+    pub._protection = boom
+    pub.tick()
+    assert "capabilities" not in coriqo.batches[0]["shield"]
+
+
+def test_the_capability_is_reported_only_while_this_build_enforces(setup, monkeypatch):
+    from byoai.integrations import shield_blocked_apps as blocked
+    seals, coriqo, clock, pub, cfg = setup
+    monkeypatch.setattr(blocked, "ENFORCED", False)
+    _enrol(cfg, coriqo)
+    _grow(seals)
+    pub.tick()
+    assert "capabilities" not in coriqo.batches[0]["shield"]
+
+
+def test_an_ack_carries_the_enforced_names_sorted_and_only_when_the_policy_blocks(managed):
+    pub, coriqo, clock, policy, apply = managed
+    _enforce(pub)
+    apply(1)                                              # blocks nothing: the two fields, as before
+    pub.tick()
+    assert set(_acks(coriqo)[0]["stop_ack"]) == {"policy_version", "applied_at"}
+    apply(2, **_blocking(["mistral", "claude", "claude", "chatgpt"]))
+    pub.tick()
+    assert _acks(coriqo)[1]["stop_ack"]["blocked_apps"] == ["chatgpt", "claude", "mistral"]
+    assert _acks(coriqo)[1]["stop_ack"]["policy_version"] == 2
+
+
+def test_a_version_that_adds_or_lifts_names_acknowledges_again(managed):
+    pub, coriqo, clock, policy, apply = managed
+    _enforce(pub)
+    apply(1, **_blocking(["chatgpt"]))
+    pub.tick()
+    apply(2, **_blocking(["chatgpt", "claude"]))
+    pub.tick()
+    apply(3, **_blocking(None))                           # the block is lifted: the key is gone
+    pub.tick()
+    acks = [b["stop_ack"] for b in _acks(coriqo)]
+    assert [a["policy_version"] for a in acks] == [1, 2, 3]
+    assert [a.get("blocked_apps") for a in acks] == [["chatgpt"], ["chatgpt", "claude"], None]
+
+
+def test_names_are_frozen_with_the_batch_and_a_resend_is_identical(managed):
+    pub, coriqo, clock, policy, apply = managed
+    _enforce(pub)
+    apply(1, **_blocking(["chatgpt", "claude"]))
+    coriqo.events_status = 500
+    pub.tick()
+    assert pub.state.stop_ack_pending["blocked_apps"] == ["chatgpt", "claude"]
+    coriqo.events_status = 200
+    clock.t += BACKOFF_CAP_S
+    pub.tick()
+    (ack,) = _acks(coriqo)
+    assert ack["stop_ack"]["blocked_apps"] == ["chatgpt", "claude"]
+    clock.t += 7200
+    pub.tick()
+    assert len(_acks(coriqo)) == 1                         # not repeated
+
+
+def test_garbage_names_are_not_acknowledged(managed):
+    pub, coriqo, clock, policy, apply = managed
+    _enforce(pub)
+    apply(1, **_blocking(["nope", 7, "", "x" * 65, "claude"]))   # only the known, well-formed name counts
+    pub.tick()
+    assert _acks(coriqo)[0]["stop_ack"]["blocked_apps"] == ["claude"]
+    apply(2, **_blocking("chatgpt"))                      # not a list: ignored
+    pub.tick()
+    assert "blocked_apps" not in _acks(coriqo)[1]["stop_ack"]
+    apply(3, **_blocking(["claude"], locked=("mode",)))   # not locked: ignored
+    pub.tick()
+    assert "blocked_apps" not in _acks(coriqo)[2]["stop_ack"]
+
+
+def test_the_capability_uses_an_allowlist_unknown_reasons_are_not_enforcing(setup):
+    seals, coriqo, clock, pub, cfg = setup
+    _enrol(cfg, coriqo)
+    _grow(seals)
+    for reasons, reported in (([], True), (["policy_monitor_only"], True), (["no_apps_enabled"], True),
+                              (["policy_monitor_only", "no_apps_enabled"], True),
+                              (["proxy_degraded"], False), (["cert_untrusted"], False),
+                              (["policy_monitor_only", "cert_untrusted"], False)):
+        _enforce(pub, reasons)
+        clock.t += 6 * 3600
+        pub.tick()
+        assert ("capabilities" in coriqo.batches[-1]["shield"]) is reported, reasons
+
+
+@pytest.mark.parametrize("reasons", [["proxy_off"], ["capture_stopped"], ["state_unknown"], ["proxy_degraded"]])
+def test_the_ack_leaves_the_names_out_while_the_proxy_is_not_enforcing(managed, reasons):
+    pub, coriqo, clock, policy, apply = managed
+    _enforce(pub, reasons)
+    apply(1, **_blocking(["chatgpt"]))
+    pub.tick()
+    (ack,) = _acks(coriqo)
+    assert set(ack["stop_ack"]) == {"policy_version", "applied_at"}
+
+
+def test_the_ack_names_need_a_working_protection_check(managed):
+    pub, coriqo, clock, policy, apply = managed
+
+    def boom():
+        raise RuntimeError("x")
+    pub._protection = boom
+    apply(1, **_blocking(["chatgpt"]))
+    pub.tick()
+    assert "blocked_apps" not in _acks(coriqo)[0]["stop_ack"]
+
+
+def test_enforcement_that_stops_before_the_send_drops_the_names_and_keeps_the_batch(managed):
+    pub, coriqo, clock, policy, apply = managed
+    _enforce(pub)
+    apply(1, **_blocking(["chatgpt"]))
+    coriqo.events_status = 500
+    pub.tick()                                          # queued with names, the send is lost
+    batch = pub.state.stop_ack_pending["batch_id"]
+    assert pub.state.stop_ack_pending["blocked_apps"] == ["chatgpt"]
+    _enforce(pub, ["proxy_off"])                        # the proxy stops before the resend
+    coriqo.events_status = 200
+    clock.t += BACKOFF_CAP_S
+    pub.tick()
+    (ack,) = _acks(coriqo)
+    assert ack["batch_id"] == batch and "blocked_apps" not in ack["stop_ack"]
+
+
+def test_the_ack_names_only_apps_this_build_can_really_refuse(managed):
+    pub, coriqo, clock, policy, apply = managed
+    _enforce(pub)
+    apps = {"chatgpt": True, "claude": True, "gemini": True, "copilot": True}
+    apply(1, **_blocking(["gemini", "chatgpt", "copilot"], apps=apps))
+    pub.tick()
+    assert _acks(coriqo)[0]["stop_ack"]["blocked_apps"] == ["chatgpt"]
+    apply(2, **_blocking(["gemini", "copilot"], apps=apps))           # nothing the proxy can refuse
+    pub.tick()
+    assert "blocked_apps" not in _acks(coriqo)[1]["stop_ack"]
