@@ -563,7 +563,12 @@ class ShieldProxy:
         if self._policy is None or time.time() - self._policy_at >= 2:
             # The local file with the signed managed policy's locked keys over it (mode, apps, firm_rules,
             # register_apps ...), as the console and the extension read it.
-            self._policy = load_effective_policy(self.policy_path, self.managed_policy_path)
+            try:
+                self._policy = load_effective_policy(self.policy_path, self.managed_policy_path)
+            except Exception:
+                if self._policy is None:
+                    raise
+                # Keep the last one that loaded, and try again in two seconds.
             self._policy_at = time.time()
         return self._policy
 
@@ -838,6 +843,8 @@ class ShieldProxy:
                 self._unreadable(flow, type(exc).__name__)
 
     def _unreadable(self, flow, error: str | None = None) -> None:
+        """Depends on nothing that may be what failed: the last policy that loaded decides, and with
+        none the message is refused."""
         host = _host_of(flow)
         app = app_for_host(host)
         if error:
@@ -845,10 +852,11 @@ class ShieldProxy:
                 print(f"[shield] a request to {host} could not be checked ({error})", file=sys.stderr, flush=True)
         if app is None:
             return  # not an AI app: nothing was to be checked
-        if self._blocked_app(flow):
+        policy = self._policy or {}
+        if app in (policy.get("blocked_apps") or ()):
             _refuse(flow, BLOCKED_APP_MESSAGE)
             return
-        if self.policy()["mode"] == "observe":  # it goes out, and the record says it went unread
+        if policy.get("mode") == "observe":  # it goes out, and the record says it went unread
             self._log("chat.request", target=host, app=app, verdict="observe", redactions=[], flags=["flag:unreadable"])
             flow.metadata["shield_app"] = app
             return

@@ -361,3 +361,23 @@ def test_a_full_disk_that_takes_the_log_with_it_stops_no_refusal(proxy, monkeypa
         flow = _chat({"prompt": "my key is AKIAQWERTYUIOPASDFGH"})
         proxy.request(flow)
         assert flow.response is not None, policy
+
+
+def test_a_policy_that_stops_loading_leaves_the_last_one_in_force(proxy, monkeypatch):
+    from byoai.integrations import shield_proxy as sp
+
+    def fail(*_):
+        raise PermissionError("no")
+    proxy.policy()
+    monkeypatch.setattr(sp, "load_effective_policy", fail)
+    proxy._policy_at = 0
+    flow = _chat({"prompt": SECRET})
+    proxy.request(flow)
+    assert flow.response is None and "j.rivers" not in flow.request.get_text()  # redacted as before
+    proxy._policy = None  # never loaded at all
+    flow = _chat({"prompt": "hello"})
+    proxy.request(flow)
+    assert flow.response is not None
+    other = _Flow("example.org", "/x", "{}")
+    proxy.request(other)
+    assert other.response is None
