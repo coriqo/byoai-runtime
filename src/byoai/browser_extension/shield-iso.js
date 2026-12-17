@@ -792,7 +792,8 @@
       const mime = part.blob ? cleanMime(part.blob.type) : cleanMime(part.mime)
       const name = part.name
       const bytes = buf.byteLength
-      const sha256 = hex(await crypto.subtle.digest('SHA-256', buf))
+      // Text typed into a form or sent as a string carries no hash: an unsalted hash of short text confirms a guess at it.
+      const sha256 = part.text ? null : hex(await crypto.subtle.digest('SHA-256', buf))
       // Text by its name or declared type, or by its content whatever it is called: a renamed or mislabelled file
       // is read the same.
       const looksText = textLike(name, mime) || readsAsText(bytes <= SNIFF ? buf : buf.slice(0, SNIFF), bytes > SNIFF)

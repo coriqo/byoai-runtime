@@ -1591,6 +1591,24 @@ describe('send paths, round 3: review findings on the audit', () => {
       c.win.navigator.sendBeacon(KNOWN_URL, textOnly('hello'))
       await vi.waitFor(() => expect(c.beacons).toHaveLength(1))
     })
+    it('text typed into a form or sent as a string is recorded without a hash (only real files carry one)', async () => {
+      const w = make({})
+      const events = asyncPost(w, textOnly('hello'))
+      await vi.waitFor(() => expect(w.xhrSent).toHaveLength(1))
+      expect(events).toEqual([])
+      expect(w.rows()[0]).toMatchObject({ verdict: 'allowed', sha256: null })
+    })
+    it('a chat path written with dot segments or a tab is still a chat path (the address is read as the browser resolves it)', async () => {
+      for (const written of [CHAT_URL.replace('/chat_conversations/', '/x/../chat_conversations/'), CHAT_URL.replace('/chat_conversations/', '/./chat_conversations/'), CHAT_URL.replace('chat_conv', 'chat_\tconv')]) {
+        const w = make({})
+        const x = new w.win.XMLHttpRequest()
+        x.open('POST', written)
+        x.send(JSON.stringify({ messages: [{ role: 'user', content: `key ${AWS}` }] }))
+        await vi.advanceTimersByTimeAsync(50)
+        expect(w.xhrSent).toEqual([])
+        expect(w.captured.some((r) => r.kind === 'browser.chat.request')).toBe(true)
+      }
+    })
     it('open() coerces each argument once: the recorded address is the requested one, so a chat path is recognised', async () => {
       const w = make({})
       let n = 0

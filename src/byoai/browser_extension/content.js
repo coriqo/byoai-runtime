@@ -487,8 +487,15 @@
     /\/v1\/chat\/completions/,
   ]
   // A built-in send path, or one Shield's policy added: matched whole (no query), never as a prefix.
-  const isChatPath = (path) => CHAT_PATHS.some((re) => re.test(path)) ||
-    config.chat_paths.includes(String(path).split('?')[0])
+  // The path is read as the browser resolves it too (dot segments, a relative path, a tab or newline the URL parser
+  // drops, a backslash), so "/backend-api/./conversation" is the chat path it will reach. Either reading matching counts.
+  const resolvedPath = (raw) => { try { return new URL(String(raw), document.baseURI).pathname } catch { return null } }
+  const isChatPath = (path) => {
+    const as = String(path)
+    const res = resolvedPath(as)
+    return (res === null ? [as] : [as, res]).some((x) => CHAT_PATHS.some((re) => re.test(x)) ||
+      config.chat_paths.includes(x.split('?')[0]))
+  }
   const orig = window.fetch
 
   // A copy of a body the page can no longer reach: an immutable string or Blob as is, bytes, FormData and
@@ -685,7 +692,7 @@
   const GPT_UPLOAD_PATH = /^\/files\/[^/]+\/raw\/?$/
   function knownUploadEndpoint(method, url) {
     let u
-    try { u = new URL(url, location.href) } catch { return false }
+    try { u = new URL(url, document.baseURI) } catch { return false }
     if (u.protocol !== 'https:') return false
     const host = u.hostname.replace(/\.$/, '') // a trailing dot names the same host
     if (method === 'POST' && host === 'claude.ai') return CLAUDE_UPLOAD.test(u.pathname)
@@ -709,7 +716,7 @@
    */
   function uploadOf(body, known) {
     const textPart = (str, mime, sendBody, scanText) => ({
-      parts: [{ bytes: new TextEncoder().encode(str).buffer, name: null, raw: true, mime, scanText }], body: sendBody,
+      parts: [{ bytes: new TextEncoder().encode(str).buffer, name: null, raw: true, mime, scanText, text: true }], body: sendBody,
     })
     if (isForm(body)) {
       const snap = new FormData()
@@ -1192,7 +1199,11 @@
       for (const i of [3, 4]) if (a.length > i && a[i] !== null && a[i] !== undefined) a[i] = String(a[i])
       const prev = meta.get(this)
       // sync follows the native coercion: false, 0, '' and null all mean synchronous
-      const rec = { method: a[0].toUpperCase(), url: a[1], sync: a.length > 2 && !a[2], token: {}, held: false }
+      // abs: the address as the browser resolves it now, against the page's base (a <base> change later cannot move it).
+      let abs = null
+      try { abs = new URL(a[1], document.baseURI).href } catch { /* native open raises it */ }
+      // an undefined third argument is async, as native reads it
+      const rec = { method: a[0].toUpperCase(), url: a[1], abs, sync: a.length > 2 && a[2] !== undefined && !a[2], token: {}, held: false }
       meta.set(this, rec)
       try { return origOpen.apply(this, a) } catch (e) { if (meta.get(this) === rec) { if (prev) meta.set(this, prev); else meta.delete(this) } throw e }
     }
@@ -1274,7 +1285,7 @@
       // A chat send over XHR gets the same decision as over fetch (a page can
       // fall back to XHR after fetch refused it), whatever the body is.
       try {
-        const p = m && String(m.url).replace(/^https?:\/\/[^/]+/, '')
+        const p = m && String(m.abs || m.url).replace(/^https?:\/\/[^/]+/, '')
         if (m && !m.held && config.consented && config.blocked_app && blockedWrite(m.method, m.url, body0)) {
           // An administrator's order, as for fetch and whatever the body is (text, FormData, Blob, bytes): the page's
           // request fails like a refused one, and nothing is sent. Only the inspection below needs a string body.
@@ -1316,10 +1327,10 @@
         const blockedApp = config.consented && config.blocked_app
         // An administrator's block looks at every upload, whether or not Shield governs the app's files.
         if (m && (filesGoverned() || blockedApp) && (m.method === 'POST' || m.method === 'PUT')) {
-          const known = knownUploadEndpoint(m.method, m.url)
+          const known = knownUploadEndpoint(m.method, m.abs || m.url)
           // The same snapshot fetch checks: a String object, a text-only form or a mutable buffer is read as it is now
           // and that copy is what goes out.
-          const sbody = snapshotBody(body)
+          const sbody = known || !isBytes(body) ? snapshotBody(body) : body // a buffer to an unknown endpoint is no upload: not copied
           up = uploadOf(sbody, known)
           // A body that is no attachment (text-only form, String object, Document, anything else) sent synchronously
           // to a known upload endpoint is refused like any other synchronous upload (nothing to record).
@@ -1328,7 +1339,7 @@
           // there is any, is checked like any text body; a body that cannot be read is not sent outside observe mode.
           if (!up && !m.sync && known && sbody != null) {
             const t = bodyText(sbody)
-            if (t !== null) up = { parts: [{ bytes: new TextEncoder().encode(t).buffer, name: null, raw: true, mime: 'text/plain' }], body: sbody }
+            if (t !== null) up = { parts: [{ bytes: new TextEncoder().encode(t).buffer, name: null, raw: true, mime: 'text/plain', text: true }], body: sbody }
             else if (config.mode !== 'observe') {
               policyOnly([{ name: null, mime: 'application/octet-stream' }], 'block')
               failLikeNetwork(this)
