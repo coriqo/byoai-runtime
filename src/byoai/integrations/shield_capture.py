@@ -20,6 +20,7 @@ Claude Code, which ignore the system proxy. Both are put back when it stops.
 from __future__ import annotations
 
 import argparse
+import errno
 import functools
 import re
 import sys
@@ -160,9 +161,9 @@ def stop_running() -> bool:
 
 
 def hold_lock(path: Path) -> IO[bytes] | None:
-    """This user's one running capture: an open, locked file, or None when another holds it. The
-    system lets go of it however the process ends. (A taken port says nothing: on a computer with
-    several people signed in it may be someone else's capture.)"""
+    """This user's one running capture, or Shield: an open, locked file, or None when another holds
+    it. The system lets go of it however the process ends. (A taken port says nothing: on a computer
+    with several people signed in it may be someone else's.)"""
     path.parent.mkdir(parents=True, exist_ok=True)
     fh = open(path, "ab+")  # noqa: SIM115 - held for as long as the capture runs
     try:
@@ -173,9 +174,11 @@ def hold_lock(path: Path) -> IO[bytes] | None:
         else:
             import fcntl
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        fh.close()
-        return None
+    except OSError as exc:
+        if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK, errno.EWOULDBLOCK):
+            fh.close()
+            return None
+        # A disk without locks (some network folders): go on without, as before there was a lock.
     return fh
 
 

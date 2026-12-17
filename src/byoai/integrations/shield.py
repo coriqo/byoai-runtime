@@ -5056,6 +5056,17 @@ def main() -> None:  # console-script entrypoint: byoai-shield
         raise SystemExit(shield_login.run(
             install=args.install_login_item, ledger=args.ledger, port=args.port))
     cfg = default_paths(args.ledger)
+    # One Shield per record: two that start together would both seal what is waiting, and the record
+    # would look changed. A moment's wait lets one that is being replaced finish.
+    from byoai.integrations.shield_capture import hold_lock
+    lock_path = cfg.seal_path.with_name(cfg.seal_path.stem + ".lock")
+    for _ in range(20):
+        lock = hold_lock(lock_path)
+        if lock is not None:
+            break
+        time.sleep(0.25)
+    else:
+        raise SystemExit("byoai-shield: Shield is already running for this record.")
     feed = Feed(cfg)
 
     def _watcher():

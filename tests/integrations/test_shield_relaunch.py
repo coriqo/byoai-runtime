@@ -56,6 +56,9 @@ def test_both_installers_relaunch_after_every_upgrade():
     [line] = [x for x in wxs.splitlines() if '<Custom Action="CA_Relaunch"' in x]
     assert "WIX_UPGRADE_DETECTED" in line and 'Before="InstallFinalize"' in line
     assert "NOLAUNCH" not in line and "UserSID" not in line
+    # After an upgrade `relaunch` starts them, so these must not: two Shields break the record.
+    launches = [x for x in wxs.splitlines() if '<Custom Action="CA_Launch' in x]
+    assert len(launches) == 3 and all("NOT (WIX_UPGRADE_DETECTED OR INNO_UNINSTALLER)" in x for x in launches)
     assert "LogonUser" not in wxs  # the account's name is translated
 
 
@@ -100,3 +103,45 @@ def test_what_is_started_again_keeps_its_own_log(tmp_path, monkeypatch):
     r.start_here(tmp_path / "byoai-shield.exe")
     [(command, kw)] = calls
     assert command == [str(tmp_path / "byoai-shield.exe")] and not {"stdout", "stderr", "stdin"} & set(kw)
+
+
+def test_two_shields_started_together_leave_the_record_whole(tmp_path):
+    """Both used to seal the waiting rows before either had the port, and the record then looked changed."""
+    import json
+    import os
+    import socket
+    import subprocess
+    import time
+
+    from byoai.integrations import shield
+    home = tmp_path / "home"
+    data = home / ".byoai" / "shield"
+    data.mkdir(parents=True)
+    ledger = data / "captures.jsonl"
+    ledger.write_text("".join(json.dumps({
+        "kind": "desktop.chat.request", "wall_clock": f"2026-12-17 10:00:{i:02d}", "app": "claude", "chars": i,
+        "verdict": "redact", "flags": [], "redactions": []}) + "\n" for i in range(12)))
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "BYOAI_SHIELD_REKOR": "off",
+           "BYOAI_SHIELD_CLAUDE_TRANSCRIPTS": "off", "PYTHONPATH": str(REPO / "src")}
+    (data / "native-host-removed").touch()
+    (data / "policy.json").write_text(json.dumps({"policy_version": 2, "discovery_mode": "off"}))
+    both = [subprocess.Popen([sys.executable, "-m", "byoai.integrations.shield", str(ledger), "--port", str(port)],
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) for _ in range(2)]
+    try:
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline and all(p.poll() is None for p in both):
+            time.sleep(0.1)
+        ended = [p for p in both if p.poll() is not None]
+        assert len(ended) == 1 and b"already running" in ended[0].stderr.read()
+    finally:
+        for p in both:
+            p.kill()
+            p.wait()
+    cfg = shield.ShieldConfig(ledger=ledger, seal_path=data / "sealchain.json", key_dir=data / "keys")
+    feed = shield.Feed(cfg)
+    feed.scan_initial()
+    out = feed.seals.verify_chain()
+    assert out["tamper_evident"] is True and not out.get("incidents"), out

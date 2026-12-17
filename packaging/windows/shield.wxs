@@ -144,8 +144,8 @@
     <CustomAction Id="CA_RemoveClaudeHooks" BinaryRef="Wix4UtilCA_X64" DllEntry="WixQuietExec"
                   Execute="deferred" Impersonate="no" Return="ignore" />
 
-    <!-- Start Shield, the capture and the tray for the person who installed, so they need
-         not sign out. As SYSTEM (Intune, GPO) a first install leaves it to the next logon. Every
+    <!-- First install: start Shield, the capture and the tray for the person who installed, so
+         they need not sign out. As SYSTEM (Intune, GPO) a first install leaves it to the next logon. Every
          upgrade, NOLAUNCH or not, runs `relaunch` (as SYSTEM, like any deferred action here): it
          starts Shield again in each signed-in person's session, since it was ended to replace it
          and their proxy still points at its capture. -->
@@ -175,10 +175,10 @@
       <Custom Action="CA_AddClaudeHooks" After="CA_InstallCA" Condition="NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="CA_Relaunch" Before="InstallFinalize" Condition="(WIX_UPGRADE_DETECTED OR INNO_UNINSTALLER) AND NOT (REMOVE~=&quot;ALL&quot;)" />
       <Custom Action="CA_RemoveClaudeHooks" After="CA_RemoveCA" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
-      <Custom Action="CA_LaunchShield" After="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND UserSID&lt;&gt;&quot;S-1-5-18&quot;" />
-      <Custom Action="CA_LaunchCapture" After="CA_LaunchShield" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND UserSID&lt;&gt;&quot;S-1-5-18&quot;" />
+      <Custom Action="CA_LaunchShield" After="InstallFinalize" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND NOT (WIX_UPGRADE_DETECTED OR INNO_UNINSTALLER) AND UserSID&lt;&gt;&quot;S-1-5-18&quot;" />
+      <Custom Action="CA_LaunchCapture" After="CA_LaunchShield" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND NOT (WIX_UPGRADE_DETECTED OR INNO_UNINSTALLER) AND UserSID&lt;&gt;&quot;S-1-5-18&quot;" />
       <?ifdef TrayDir?>
-      <Custom Action="CA_LaunchTray" After="CA_LaunchCapture" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND UserSID&lt;&gt;&quot;S-1-5-18&quot;" />
+      <Custom Action="CA_LaunchTray" After="CA_LaunchCapture" Condition="NOT (REMOVE~=&quot;ALL&quot;) AND NOT NOLAUNCH AND NOT (WIX_UPGRADE_DETECTED OR INNO_UNINSTALLER) AND UserSID&lt;&gt;&quot;S-1-5-18&quot;" />
       <?endif?>
     </InstallExecuteSequence>
   </Package>

@@ -111,12 +111,39 @@ begin
   Result := Upgrading and IsSystemAccount;
 end;
 
-// An upgrade replaces byoai-shield.exe while the capture runs. Ending it by force would
-// leave the user's proxy pointing at a closed port (no internet), so stop it the clean
-// way first: `capture --stop` ends it and puts that user's proxy settings back.
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+function ShieldRunning: Boolean;
 var
   Code: Integer;
+begin
+  Result := Exec(ExpandConstant('{cmd}'), '/C tasklist /FI "IMAGENAME eq byoai-shield.exe" | find /I "byoai-shield.exe"',
+    '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+procedure EndShield;
+var
+  Code: Integer;
+begin
+  if IsSystemAccount then
+  begin
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM CoriqoShieldTray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM byoai-shield.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end
+  else
+  begin
+    // This person's only, by name: setup started from an elevated program has no "original user"
+    // with fewer rights, and someone else's proxy can't be put right from here.
+    ExecAsOriginalUser(ExpandConstant('{cmd}'), '/C taskkill /F /FI "USERNAME eq %USERNAME%" /IM CoriqoShieldTray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    ExecAsOriginalUser(ExpandConstant('{cmd}'), '/C taskkill /F /FI "USERNAME eq %USERNAME%" /IM byoai-shield.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
+end;
+
+// An upgrade replaces byoai-shield.exe while the capture runs. Ending it by force would
+// leave the user's proxy pointing at a closed port (no internet), so stop it the clean
+// way first: `capture --stop` ends it and puts that user's proxy settings back. As SYSTEM
+// (a silent upgrade) it can't reach theirs: `relaunch` starts their capture again instead.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Code, I: Integer;
   Exe, Old: String;
 begin
   Result := '';
@@ -126,25 +153,23 @@ begin
   // and run as SYSTEM.
   CanRelaunch := RegQueryStringValue(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F1C2B8E-3C1D-4E7A-9B2F-C0A1D5E3F4B7}_is1',
     'DisplayVersion', Old) and (Pos('0.1.', Old) <> 1);
-  if Upgrading then
+  if not Upgrading then
+    Exit;
+  if IsSystemAccount then
+    Exec(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code)
+  else
+    ExecAsOriginalUser(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  // Claude Code's hook and the browser's helper are this program too, and start at any moment.
+  for I := 1 to 10 do
   begin
-    if IsSystemAccount then
-    begin
-      // Setup can't close programs in another session, so a silent upgrade would stop here with
-      // its files in use. End them; `relaunch` starts them again once the files are replaced.
-      Exec(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM CoriqoShieldTray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-      Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM byoai-shield.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-    end
-    else
-    begin
-      // With the person's own rights: their Shield only, never that of someone else signed in,
-      // whose proxy nothing here could put right.
-      ExecAsOriginalUser(Exe, 'capture --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
-      ExecAsOriginalUser(ExpandConstant('{sys}\taskkill.exe'), '/F /IM CoriqoShieldTray.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-      ExecAsOriginalUser(ExpandConstant('{sys}\taskkill.exe'), '/F /IM byoai-shield.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-    end;
+    EndShield;
+    Sleep(300);
+    if not ShieldRunning then
+      Exit;
   end;
+  // Stop before any file is replaced: half an upgrade is worse than none.
+  Result := 'Coriqo Shield is still in use, perhaps by someone else signed in to this computer. '
+    + 'Ask them to sign out, then run this again.';
 end;
 
 // A silent upgrade that failed after ending everyone's Shield: start the one that is there again.
