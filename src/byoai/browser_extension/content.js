@@ -832,7 +832,15 @@
   // Chat routes of an app whose sends the page-world governor does not inspect (Gemini's batch RPC), named for the record.
   const BLOCK_CHAT_PATHS = [...CHAT_PATHS, /\/_\/BardChatUi\/data\//]
   // The path of a url with its origin, query and fragment removed: all that a record about a blocked write may hold.
-  const recordPath = (url) => String(url).replace(/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?\/\/[^/?#]*/, '').split(/[?#]/)[0].slice(0, 60)
+  // Derived from the parsed address, never the raw text: a data: URL, leading whitespace with userinfo or a backslash
+  // form cannot put text into a record. http(s) and ws(s) give the path only; any other scheme gives the scheme.
+  const recordPath = (url) => {
+    try {
+      if (url == null) return 'unparseable'
+      const u = new URL(String(url), document.baseURI)
+      return /^(https?|wss?):$/.test(u.protocol) ? u.pathname.slice(0, 60) : u.protocol
+    } catch { return 'unparseable' }
+  }
   /*
    * The one reading of a request's address. The url is parsed once, against the page's base, and the exemption looks
    * only at that pathname. It is refused (null) when the raw text holds a control character, a space, a fragment or a
@@ -866,6 +874,14 @@
   }
   const blockRowKind = (url, body) => (BLOCK_CHAT_PATHS.some((re) => re.test(recordPath(url))) || body == null || typeof body === 'string'
     ? 'browser.chat.request' : 'browser.chat.attachment')
+  // One record for a refused write: the app, the path and the verdict, never the message, the file or the query. It
+  // never throws, so a failing record cannot undo the refusal. `kind` forces the row kind (an upload is an attachment).
+  const blockedOn = () => config.consented === true && config.blocked_app === true
+  function emitBlocked(url, body, kind) {
+    try {
+      emit({ kind: kind || blockRowKind(url, body), app, wire: recordPath(url), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+    } catch { /* the refusal stands */ }
+  }
 
   // Files are checked only where the user agreed and Shield governs the app.
   const filesGoverned = () => config.consented && !config.paused.includes(app) && (config.apps === null || config.apps[app] === true)
@@ -1047,19 +1063,18 @@
       const method = String((init && init.method) || (isRequestObject ? input.method : 'POST')).toUpperCase()
       const isChat = isChatPath(path)
       const body = init && init.body
+      // A Request carries its body itself (init.body absent): its clone is read.
+      const inRequest = isRequestObject && !(init && init.body != null)
       if (config.consented && config.blocked_app) {
         // An administrator's order (default deny, see blockedWrite): refused before anything else looks at the request,
         // whatever the mode and whatever `apps` says. A person's pause does not lift it. A Request object's body is a
         // stream, so it counts as a body that is not text. The record names the app, never the message or the file.
-        const inReq = isRequestObject && !(init && init.body != null)
-        const wb = inReq ? (input.body != null ? input.body : null) : body
+        const wb = inRequest ? (input.body != null ? input.body : null) : body
         if (blockedWrite(method, url, wb)) {
-          emit({ kind: blockRowKind(url, wb), app, wire: recordPath(url), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+          emitBlocked(url, wb)
           return Promise.resolve(refusal(['blocked_app']))
         }
       }
-      // A Request carries its body itself (init.body absent): its clone is read.
-      const inRequest = isRequestObject && !(init && init.body != null)
       if (filesGoverned() && (method === 'POST' || method === 'PUT')) {
         const known = knownUploadEndpoint(method, url)
         if (!inRequest) {
@@ -1101,7 +1116,7 @@
       }
     } catch {
       // Capture must never break the chat, but a check that threw is not a pass while Shield governs the app.
-      if (strictNow()) return Promise.reject(new TypeError('Failed to fetch'))
+      if (strictNow() || blockedOn()) return Promise.reject(new TypeError('Failed to fetch'))
     }
     // Nothing to check, or checking is not required here: the snapshot goes, never the caller's live arguments.
     return orig.call(this, input, init)
@@ -1232,7 +1247,7 @@
         if (m && !m.held && config.consented && config.blocked_app && blockedWrite(m.method, m.url, body0)) {
           // An administrator's order, as for fetch and whatever the body is (text, FormData, Blob, bytes): the page's
           // request fails like a refused one, and nothing is sent. Only the inspection below needs a string body.
-          emit({ kind: blockRowKind(m.url, body0), app, wire: recordPath(m.url), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
+          emitBlocked(m.url, body0)
           if (!m.sync) return failLikeNetwork(this)
           syncRefused = true // refused below, outside the try that keeps the page working
         } else if (m && !m.held && m.method === 'POST' && body0 != null && isChatPath(p) && !hasFileEntry(body0)) {
@@ -1262,7 +1277,7 @@
             return
           }
         }
-      } catch { if (strictNow()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError') /* a check that threw is not a pass while governed */ }
+      } catch { if (strictNow() || blockedOn()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError') /* a check that threw is not a pass while governed or blocked */ }
       if (syncRefused) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
       if (m && m.held) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError')
       let up = null
@@ -1278,13 +1293,13 @@
         }
       } catch {
         // A check that threw is not a pass while governed.
-        if (config.mode !== 'observe' && (filesGoverned() || (config.consented && config.blocked_app))) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
+        // Blocked by an administrator: refused in every mode.
+        if ((config.mode !== 'observe' && filesGoverned()) || blockedOn()) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
         up = null
       }
       if (up && config.consented && config.blocked_app) {
         // The same order for a file the page uploads over XHR: nothing leaves, and the page's request fails.
-        emit({ kind: 'browser.chat.attachment', app, wire: recordPath(m.url), chars: null,
-          verdict: 'blocked', flags: ['flag:blocked_app'] })
+        emitBlocked(m.url, null, 'browser.chat.attachment')
         if (m.sync) throw new window.DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load", 'NetworkError')
         return failLikeNetwork(this)
       }
@@ -1405,15 +1420,18 @@
       nav.sendBeacon = function (url, data0) {
         let target = ''
         let data = data0
+        // An administrator's block is decided first, in its own guarded step: while it is set, anything that throws
+        // (reading the url, copying the body, parsing, recording) refuses the beacon, whatever the mode or any pause.
+        if (blockedOn()) {
+          try {
+            const t = String(url)
+            const d = snapshotBody(data0)
+            if (blockedWrite('POST', t, d)) { emitBlocked(t, d); return false }
+          } catch { emitBlocked(null, null); return false }
+        }
         try {
           target = String(url) // (a) read now: what is checked is where it goes
           data = snapshotBody(data0) // and what it carries
-          if (config.consented && config.blocked_app) {
-            if (blockedWrite('POST', target, data)) {
-              emit({ kind: blockRowKind(target, data), app, wire: recordPath(target), chars: null, verdict: 'blocked', flags: ['flag:blocked_app'] })
-              return false
-            }
-          }
           if (filesGoverned()) {
             const up = uploadOf(data, knownUploadEndpoint('POST', target))
             if (up) {
@@ -1428,7 +1446,7 @@
             const r = beaconChat(target, p, data)
             if (r !== undefined) return r
           }
-        } catch { if (strictNow()) return false /* a check that threw is not a pass while governed */ }
+        } catch { if (strictNow() || blockedOn()) return false /* a check that threw is not a pass while governed or blocked */ }
         return origBeacon.call(nav, target || url, data)
       }
     }

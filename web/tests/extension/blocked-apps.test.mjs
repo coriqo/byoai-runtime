@@ -70,7 +70,7 @@ function page(config, { host = 'claude.ai', policy = null } = {}) {
   let port = null
   if (!policy) port = connectPage(win, win.Event, { consented: true, mode: 'observe', apps: APPS, ...config }, captured)
   const update = (c) => port.postMessage({ t: 'config', consented: true, mode: 'observe', apps: APPS, ...c })
-  return { win, sent, xhrSent, beacons, sockets, update, captured, post: (raw = '{"prompt":"hello"}') => win.fetch(`https://${host}${PATH}`, { method: 'POST', body: raw }) }
+  return { win, ctx, sent, xhrSent, beacons, sockets, update, captured, post: (raw = '{"prompt":"hello"}') => win.fetch(`https://${host}${PATH}`, { method: 'POST', body: raw }) }
 }
 
 beforeEach(() => { vi.useFakeTimers() })
@@ -304,5 +304,72 @@ describe('content.js: default deny for a blocked app (fetch, XHR and sendBeacon 
       'https://CLAUDE.ai:443/oauth/token']) {
       expect((await p.win.fetch(url, { method: 'POST', body: 'x' })).status, url).toBe(200)
     }
+  })
+
+  it('a blocked row is derived from the parsed address: data: URL, userinfo, backslash, unparseable, query and fragment', async () => {
+    const p = page({ blocked_app: true })
+    const wires = async (url) => {
+      p.captured.length = 0
+      await p.win.fetch(url, { method: 'POST', body: 'x' }).catch(() => {})
+      return p.captured.filter((r) => r.verdict === 'blocked').map((r) => r.wire)
+    }
+    expect(await wires('data:text/plain,TOPSECRET-in-a-data-url')).toEqual(['data:'])
+    expect(await wires('  https://user:hunter2@claude.ai/oauth/token?x=TOPSECRET#TOPSECRET')).toEqual(['/oauth/token'])
+    expect(await wires('https://user:hunter2@claude.ai\\a\\b?q=TOPSECRET')).toEqual(['/a/b'])
+    expect(await wires('http://[bad TOPSECRET')).toEqual(['unparseable'])
+    expect(await wires('https://claude.ai/api/telemetry?note=TOPSECRET#frag')).toEqual(['/api/telemetry'])
+    expect(JSON.stringify(p.captured)).not.toMatch(/TOPSECRET|hunter2/)
+  })
+})
+
+describe('content.js: a throw anywhere in a blocked send path refuses, in every mode and with the app paused', () => {
+  const NETWORK = /Failed to load/
+  const cases = [['observe', {}], ['paused', { paused: ['claude'] }], ['observe and paused', { paused: ['claude'], mode: 'observe' }]]
+  const throwing = { toString() { throw new Error('unreadable url') } }
+  const brokenForm = { [Symbol.toStringTag]: 'FormData', entries() { throw new Error('unreadable body') } }
+  const breakRegex = (p) => {
+    const orig = vm.runInContext('RegExp.prototype.test', p.ctx)
+    vm.runInContext('RegExp.prototype.test = function () { throw new Error("check failed") }', p.ctx)
+    return () => { p.ctx.__orig = orig; vm.runInContext('RegExp.prototype.test = __orig', p.ctx) }
+  }
+
+  it.each(cases)('sendBeacon (%s): an unreadable url, an unreadable body and a failing check all return false', (_n, extra) => {
+    const p = page({ blocked_app: true, ...extra })
+    expect(p.win.navigator.sendBeacon(throwing, 'x')).toBe(false)
+    expect(p.win.navigator.sendBeacon('/oauth/token', brokenForm)).toBe(false)
+    const restore = breakRegex(p)
+    try { expect(p.win.navigator.sendBeacon('/oauth/token', 'x')).toBe(false) } finally { restore() }
+    expect(p.beacons).toEqual([])
+  })
+
+  it.each(cases)('XHR chat and sign-in sends (%s): a failing check throws and nothing is sent', (_n, extra) => {
+    const p = page({ blocked_app: true, ...extra })
+    const restore = breakRegex(p)
+    try {
+      for (const [method, url, body] of [['POST', 'https://claude.ai' + PATH, '{"prompt":"hello"}'], ['POST', 'https://claude.ai/oauth/token', 'x']]) {
+        const x = new p.win.XMLHttpRequest()
+        x.open(method, url)
+        expect(() => x.send(body)).toThrow(NETWORK)
+      }
+    } finally { restore() }
+    expect(p.xhrSent.filter((r) => !r.url.startsWith('blob:'))).toEqual([])
+  })
+
+  it.each(cases)('fetch (%s): a failing check is a refusal, never a pass', async (_n, extra) => {
+    const p = page({ blocked_app: true, ...extra })
+    const restore = breakRegex(p)
+    try {
+      await expect(p.win.fetch('https://claude.ai/oauth/token', { method: 'POST', body: 'x' })).rejects.toThrow()
+    } finally { restore() }
+    expect(p.sent).toEqual([])
+  })
+
+  it('an app that is not blocked keeps main\'s behaviour when a check throws (observe mode lets it through)', async () => {
+    const p = page({})
+    expect(p.win.navigator.sendBeacon('/log', 'x')).toBe(true)
+    const x = new p.win.XMLHttpRequest()
+    x.open('POST', 'https://claude.ai/log')
+    x.send('x')
+    expect(p.xhrSent).toHaveLength(1)
   })
 })
