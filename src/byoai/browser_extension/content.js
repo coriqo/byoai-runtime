@@ -135,8 +135,9 @@
 
   // Rewriting applies only where the user agreed, the app can be read, and
   // Shield governs it (an app turned off in Shield is left alone).
-  const governing = () => config.consented && covered && !config.paused.includes(app) &&
-    (config.apps === null || config.apps[app] === true || config.register_locked)
+  // A page of an app on the firm's register ignores a pause and `apps` (fail closed); the relay sends register_locked.
+  const governing = () => config.consented && covered && (config.register_locked ||
+    (!config.paused.includes(app) && (config.apps === null || config.apps[app] === true)))
 
   // --- the same logic as byoai.integrations.shield, in the same order ---
 
@@ -901,7 +902,8 @@
   }
 
   // Files are checked only where the user agreed and Shield governs the app.
-  const filesGoverned = () => config.consented && !config.paused.includes(app) && (config.apps === null || config.apps[app] === true || config.register_locked)
+  const filesGoverned = () => config.consented && (config.register_locked ||
+    (!config.paused.includes(app) && (config.apps === null || config.apps[app] === true)))
 
   /*
    * Which tools the AI ran for this reply, read from a copy of the reply

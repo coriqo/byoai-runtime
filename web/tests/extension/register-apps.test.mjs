@@ -103,10 +103,10 @@ describe('files to a registered app', () => {
 })
 
 describe('register lock and exception in the extension', () => {
-  it('cleanException needs observe_allowed (or enabled) true; anything else is no exception', () => {
+  it('cleanException needs observe_allowed === true; anything else is no exception', () => {
     expect(R.cleanException({ observe_allowed: true, reason: ' Pilot  until   January ' })).toEqual({ reason: 'Pilot until January' })
-    expect(R.cleanException({ enabled: true })).toEqual({ reason: '' })
-    for (const bad of [null, undefined, 'x', [], {}, { observe_allowed: false }, { observe_allowed: 'true' }]) expect(R.cleanException(bad)).toBeNull()
+    expect(R.cleanException({ observe_allowed: true })).toEqual({ reason: '' })
+    for (const bad of [null, undefined, 'x', [], {}, { observe_allowed: false }, { observe_allowed: 'true' }, { enabled: true }, { enabled: true, reason: 'x' }]) expect(R.cleanException(bad)).toBeNull()
     expect(R.cleanException({ observe_allowed: true, reason: 'r'.repeat(900) }).reason).toHaveLength(500)
   })
 
@@ -125,5 +125,14 @@ describe('register lock and exception in the extension', () => {
     expect(R.registerLocked({}, hit)).toBe(true)
     expect(R.registerLocked({}, null)).toBe(false)
     expect(R.registerLocked({ register_exception: { observe_allowed: true } }, hit)).toBe(false)
+    expect(R.registerLocked({ register_exception: { enabled: true } }, hit)).toBe(true)
+  })
+
+  it('registerLockedFor (popup and worker): on the register with no signed exception', () => {
+    const reg = { register_apps: { Claude: { action: 'warn' } } }
+    expect(R.registerLockedFor(reg, 'claude', '')).toBe(true)
+    expect(R.registerLockedFor(reg, 'chatgpt', '')).toBe(false)
+    expect(R.registerLockedFor({ ...reg, register_exception: { observe_allowed: true } }, 'claude', '')).toBe(false)
+    expect(R.registerLockedFor(null, 'claude', '')).toBe(false)
   })
 })

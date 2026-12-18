@@ -167,7 +167,7 @@
   var EXCEPTION_REASON_MAX = 500
   function cleanException(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-    if (raw.observe_allowed !== true && raw.enabled !== true) return null
+    if (raw.observe_allowed !== true) return null
     return { reason: text(raw.reason, EXCEPTION_REASON_MAX) }
   }
   function exceptionNotice(policy) {
@@ -182,7 +182,13 @@
     return !!registered && !cleanException(policy && policy.register_exception)
   }
 
-  var api = { cleanException: cleanException, exceptionNotice: exceptionNotice, registerLocked: registerLocked, cleanBlocked: cleanBlocked, blockedCard: blockedCard, cleanScope: cleanScope, appNames: appNames, scopeFor: scopeFor, RETENTION: RETENTION, MAX_ENTRIES: MAX_ENTRIES, normalise: normalise, hostNames: hostNames, clean: clean, match: match, decide: decide }
+  // The same answer for a surface with no page (the popup, the worker): this app is on the register and no exception is
+  // signed. A pause is refused there and ignored on the page.
+  function registerLockedFor(policy, app, host) {
+    try { return registerLocked(policy, decide({ consented: true, policy: policy, app: app || '', host: host || '' })) } catch (e) { return false }
+  }
+
+  var api = { registerLockedFor: registerLockedFor, cleanException: cleanException, exceptionNotice: exceptionNotice, registerLocked: registerLocked, cleanBlocked: cleanBlocked, blockedCard: blockedCard, cleanScope: cleanScope, appNames: appNames, scopeFor: scopeFor, RETENTION: RETENTION, MAX_ENTRIES: MAX_ENTRIES, normalise: normalise, hostNames: hostNames, clean: clean, match: match, decide: decide }
   if (typeof module !== 'undefined' && module.exports) module.exports = api
   else root.ShieldRegister = api
 })(typeof self !== 'undefined' ? self : globalThis)

@@ -163,10 +163,12 @@
   }
   let blocked = null // blockedNow() and registerNow(), worked out once per syncCfg and shared with tellPage
   let registered = null
+  let locked = false // registerLockedNow(), worked out on every sync even when there is no engine
   function syncCfg() {
     applyExtra()
     blocked = blockedNow()
     registered = registerNow()
+    locked = registerLockedNow()
     if (!eng) return
     cfg = {
       consented: consented === true,
@@ -178,7 +180,7 @@
       firm_rules: policy && policy.firm_rules && typeof policy.firm_rules === 'object' ? policy.firm_rules : null,
       register_app: registered ? { action: registered.action } : null,
       // A page of an app on the register is governed whatever `apps` says, unless the signed policy carries the exception.
-      register_locked: registerLockedNow(),
+      register_locked: locked,
       blocked_app: !!blocked,
     }
   }
@@ -187,12 +189,12 @@
     syncCfg()
     if (!toPage) return
     toPage.postMessage({ t: 'config', consented: consented === true, mode: policy?.mode,
-      apps: policy?.apps ?? null, paused: activePaused(), chat_paths: isExtra ? [] : profileFor(site.app).chat_paths, actions: policy?.actions ?? null, files: policy?.files ?? null,
+      apps: policy?.apps ?? null, paused: locked ? [] : activePaused(), chat_paths: isExtra ? [] : profileFor(site.app).chat_paths, actions: policy?.actions ?? null, files: policy?.files ?? null,
       // Only that firm rules exist. The rules themselves (key, names, reasons, terms) stay in this world: the page
       // asks over the private port for a verdict (onFirm) and never holds the digests.
       firm: firmActive(),
       register_app: registered ? { action: registered.action } : null,
-      register_locked: cfg ? cfg.register_locked === true : false,
+      register_locked: locked,
       blocked_app: !!blocked })
   }
   /*
@@ -729,7 +731,9 @@
    * network wrapper uses (shield-core.js), and that wrapper stays as the
    * backstop.
    */
-  const governing = () => !disabled && eng && cfg.consented && !cfg.paused.includes(gateApp) && (cfg.apps === null || cfg.apps[gateApp] === true || cfg.register_locked === true || (isExtra && cfg.apps[gateApp] === undefined))
+  // A register-matched page (no signed exception) ignores a pause and `apps`: fail closed.
+  const governing = () => !disabled && eng && cfg.consented && (cfg.register_locked === true ||
+    (!cfg.paused.includes(gateApp) && (cfg.apps === null || cfg.apps[gateApp] === true || (isExtra && cfg.apps[gateApp] === undefined))))
   const newId = () => (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID()
     : Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join(''))
 

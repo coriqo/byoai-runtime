@@ -43,7 +43,7 @@ describe('shield-register.js: cleanBlocked', () => {
   })
 })
 
-function page(config, { host = 'claude.ai', policy = null } = {}) {
+function page(config, { host = 'claude.ai', policy = null, pausedApps = null, relayNoRules = false } = {}) {
   const dom = new JSDOM('<!doctype html><body></body>', { url: `https://${host}/` })
   const win = dom.window
   const sent = []
@@ -68,9 +68,10 @@ function page(config, { host = 'claude.ai', policy = null } = {}) {
     MessageChannel: function () { return fakeChannel(captured) },
     setTimeout: (f, ms) => setTimeout(f, ms), clearTimeout: (t) => clearTimeout(t), Date: { now: () => Date.now() },
     chrome: viaWorker({ runtime: { lastError: undefined, sendMessage: (_m, cb) => cb?.() },
-      storage: { local: { get: (_k, cb) => cb({ consent: { version: CONSENT_VERSION }, shield_policy: policy }) }, onChanged: { addListener() {} } } }) })
+      storage: { local: { get: (_k, cb) => cb({ consent: { version: CONSENT_VERSION }, shield_policy: policy, paused_apps: pausedApps }) }, onChanged: { addListener() {} } } }) })
   win.postMessage = (data, _origin, transfer) => postPort(win, win.Event, transfer[0], data)
   for (const f of ['consent.js', 'shield-register.js', 'shield-sites.js', 'shield-core.js', 'content.js']) vm.runInContext(read(f), ctx)
+  if (relayNoRules) win.__shieldRules = undefined // the relay has no engine, so syncCfg returns early
   if (policy) vm.runInContext(read('content-relay.js'), ctx)   // the relay reads the stored policy and tells the page
   let port = null
   if (!policy) port = connectPage(win, win.Event, { consented: true, mode: 'observe', apps: APPS, ...config }, captured)
@@ -161,6 +162,38 @@ describe('content-relay.js: from the stored policy to the page', () => {
       register_exception: { observe_allowed: true, reason: 'Pilot' } }) })
     await vi.advanceTimersByTimeAsync(50)
     expect((await open.post()).status).toBe(200)
+  })
+
+  it('a user pause never skips a register-matched page, but still pauses an app that is not on the register', async () => {
+    const reg = { register_apps: { Claude: { action: 'block', reason: 'No.', decided_by: 'Dana Okafor' } } }
+    const pausedApps = { claude: Date.now() + 3_600_000 }
+    const locked = page({}, { policy: stored({ mode: 'redact', apps: APPS, ...reg }), pausedApps })
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await locked.post()).status).toBe(403)
+    const other = page({}, { policy: stored({ mode: 'redact', apps: APPS, register_apps: { Perplexity: { action: 'block' } } }), pausedApps })
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await other.post()).status).toBe(200)
+    const signed = page({}, { policy: stored({ mode: 'redact', apps: APPS, ...reg, register_exception: { observe_allowed: true } }), pausedApps })
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await signed.post()).status).toBe(200)
+  })
+
+  it('a register page with a pause in the page-world config is still governed, for a send and for a file upload', async () => {
+    const form = () => { const f = new FormData(); f.set('file', new Blob(['quarterly numbers'], { type: 'text/plain' }), 'q.txt'); return f }
+    const reg = { register_app: { action: 'block' } }
+    for (const [extra, status] of [[{ register_locked: true }, 403], [{ register_locked: false }, 200]]) {
+      const p = page({ mode: 'redact', paused: ['claude'], apps: { ...APPS, claude: false }, ...reg, ...extra })
+      expect((await p.post()).status).toBe(status)
+      const up = await p.win.fetch('https://claude.ai/api/organizations/o/upload', { method: 'POST', body: form() })
+      expect(up.status).toBe(status)
+    }
+  })
+
+  it('the relay tells the page the register lock from the current policy even with no engine of its own', async () => {
+    const reg = { register_apps: { Claude: { action: 'block', reason: 'No.', decided_by: 'Dana Okafor' } } }
+    const p = page({}, { policy: stored({ mode: 'redact', apps: { ...APPS, claude: false }, ...reg }), relayNoRules: true })
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await p.post()).status).toBe(403)
   })
 
   it('a policy that blocks another app, none, [] or garbage leaves this app alone', async () => {

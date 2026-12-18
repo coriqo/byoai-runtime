@@ -165,7 +165,7 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
         register_apps: globalThis.ShieldRegister.clean(p?.register_apps),
         // Not locked: only a notice that the register is not enforced in observe mode (absent: no notice).
         // Read only from Shield's `managed` block, which is built from the signed document; a top-level key (the
-        // local file's) is never read, so nothing local can relax the register lock.
+        // local file's) is never read, so nothing local can relax the register lock on the device gates.
         register_exception: globalThis.ShieldRegister.cleanException(p?.managed?.register_exception ? { observe_allowed: true, reason: p.managed.register_exception.reason } : null),
         // An administrator's block (ESP-5): app names, cleaned against the same policy's apps. Absent or garbage: none,
         // so a newer answer without the field lifts a block this browser held.
@@ -606,6 +606,10 @@ async function pauseApp(app, minutes) {
   await restore()
   if (!consentOn) return { error: 'capture is off' }
   if (minutes > 0 && !(await pauseAllowed())) return { error: 'set by your administrator' }
+  // An app on the firm's tool register stays checked: the page ignores a pause there, so none is recorded.
+  if (minutes > 0 && globalThis.ShieldRegister.registerLockedFor((await chrome.storage.local.get('shield_policy').catch(() => ({}))).shield_policy, app, '')) {
+    return { error: "your firm's tool register lists this app" }
+  }
   const { paused } = await pauseState()
   if (minutes > 0) paused[app] = Date.now() + minutes * 60_000
   else delete paused[app]
