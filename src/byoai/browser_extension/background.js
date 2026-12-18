@@ -163,6 +163,10 @@ async function refreshPolicy(endpoint, { verified = false } = {}) {
         discovery_mode: WORK.cleanDiscoveryMode(p?.discovery_mode), on_personal_account: WORK.cleanOnPersonal(p?.on_personal_account),
         nudge: WORK.cleanNudge(p?.nudge), firm_rules: cleanFirmRules(p?.firm_rules),
         register_apps: globalThis.ShieldRegister.clean(p?.register_apps),
+        // Not locked: only a notice that the register is not enforced in observe mode (absent: no notice).
+        // Read only from Shield's `managed` block, which is built from the signed document; a top-level key (the
+        // local file's) is never read, so nothing local can relax the register lock.
+        register_exception: globalThis.ShieldRegister.cleanException(p?.managed?.register_exception ? { observe_allowed: true, reason: p.managed.register_exception.reason } : null),
         // An administrator's block (ESP-5): app names, cleaned against the same policy's apps. Absent or garbage: none,
         // so a newer answer without the field lifts a block this browser held.
         blocked_apps: globalThis.ShieldRegister.cleanBlocked(p?.blocked_apps, p?.apps),

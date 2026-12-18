@@ -194,6 +194,8 @@ export const ShieldManaged = z.object({
   locked: z.array(z.string()),
   fetched_at: z.string().nullable(),
   error: z.string().nullable(),
+  /** The signed policy says the firm's tool register is not enforced in observe mode (shown, never applied). */
+  register_exception: z.object({ title: z.string(), reason: z.string() }).optional(),
 })
 export type ShieldManaged = z.infer<typeof ShieldManaged>
 

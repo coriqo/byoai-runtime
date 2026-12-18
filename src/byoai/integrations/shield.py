@@ -1580,6 +1580,10 @@ def merge_policy(disc: dict) -> dict:
     p.pop(_register.KEY, None)  # likewise the register's decisions
     p.pop(_blocked.KEY, None)  # and an administrator's block: only a signed, locked policy can set or lift it
     p.pop(_scope.KEY, None)  # and the records decisions: a local file cannot set or weaken them
+    # The observe-mode exception relaxes the register lock, so a local file never carries it: it is reported only from
+    # the signed document (managed_summary -> /api/policy managed.register_exception), and apply_policy_update, which
+    # starts from merge_policy, drops any copy a file or a settings write holds.
+    p.pop(_register.EXCEPTION_KEY, None)
     return p
 
 
@@ -1592,6 +1596,16 @@ def managed_register_apps(path: Path | None = None) -> dict | None:
     if not isinstance(policy, dict) or _register.KEY not in (doc.get("locked") or []):
         return None
     return _register.clean_register_apps(policy.get(_register.KEY))
+
+
+POLICY_MODES = ("observe", "redact", "block")
+
+
+def clean_managed_mode(value: object) -> str:
+    """A signed ``mode`` as it is read: observe, redact or block, anything else redact (never weaker, never raises).
+    ``_validate_managed_policy`` refuses a bad mode when the document arrives; this is the same rule again at read
+    time, for a stored document that predates it or was edited on disk."""
+    return value if isinstance(value, str) and value in POLICY_MODES else "redact"
 
 
 def load_effective_policy(policy_path: Path | None, managed_policy_path: Path | None = None) -> dict:
@@ -1666,6 +1680,8 @@ def load_policy(cfg: ShieldConfig) -> dict:
                 out[key] = block
             else:
                 out.pop(key, None)
+        elif key == "mode" and "mode" in policy:
+            out[key] = clean_managed_mode(policy[key])
         elif key == "discovery_mode" and "discovery_mode" in policy:
             # A lock that names no value leaves the device's own setting alone, so it cannot switch discovery on.
             out[key] = clean_discovery_mode(policy[key])
@@ -1719,12 +1735,17 @@ def managed_summary(managed: dict | None) -> dict | None:
         return None
     doc = managed["envelope"]["document"]
     active = doc.get("policy") is not None
-    return {
+    out = {
         "by": doc.get("managed_by") if active else None,
         "version": doc.get("version"),
         "locked": list(doc.get("locked") or []) if active else [],
         "fetched_at": managed.get("fetched_at"),
     }
+    # The firm's tool register is not enforced in observe mode (signed, not locked): shown, never applied.
+    exception = _register.clean_register_exception(doc["policy"].get(_register.EXCEPTION_KEY)) if active and isinstance(doc["policy"], dict) else None
+    if exception is not None:
+        out[_register.EXCEPTION_KEY] = exception
+    return out
 
 
 def _validate_managed_policy(policy: dict) -> None:

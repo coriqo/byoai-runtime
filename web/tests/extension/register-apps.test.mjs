@@ -101,3 +101,29 @@ describe('files to a registered app', () => {
     expect((await engine(cfg({ register_app: { action: 'block' } })).assessFiles('claude', bad)).top).toBe(2)
   })
 })
+
+describe('register lock and exception in the extension', () => {
+  it('cleanException needs observe_allowed (or enabled) true; anything else is no exception', () => {
+    expect(R.cleanException({ observe_allowed: true, reason: ' Pilot  until   January ' })).toEqual({ reason: 'Pilot until January' })
+    expect(R.cleanException({ enabled: true })).toEqual({ reason: '' })
+    for (const bad of [null, undefined, 'x', [], {}, { observe_allowed: false }, { observe_allowed: 'true' }]) expect(R.cleanException(bad)).toBeNull()
+    expect(R.cleanException({ observe_allowed: true, reason: 'r'.repeat(900) }).reason).toHaveLength(500)
+  })
+
+  it('the notice names the exception and the reason; an absent key shows none', () => {
+    const n = R.exceptionNotice({ register_exception: { observe_allowed: true, reason: 'Pilot with the desk' } })
+    expect(n.title).toBe('Tool register is not enforced on computers in observe mode')
+    expect(n.text).toContain('Pilot with the desk')
+    expect(R.exceptionNotice({ register_exception: { observe_allowed: true } }).text).toContain('not recorded a reason')
+    expect(R.exceptionNotice({})).toBeNull()
+    expect(R.exceptionNotice(null)).toBeNull()
+    expect(R.exceptionNotice({ register_exception: { observe_allowed: false } })).toBeNull()
+  })
+
+  it('registerLocked: a registered page is locked unless the exception is signed', () => {
+    const hit = { action: 'block' }
+    expect(R.registerLocked({}, hit)).toBe(true)
+    expect(R.registerLocked({}, null)).toBe(false)
+    expect(R.registerLocked({ register_exception: { observe_allowed: true } }, hit)).toBe(false)
+  })
+})

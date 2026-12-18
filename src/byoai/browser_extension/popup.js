@@ -161,6 +161,20 @@ async function renderCoriqo() {
   } catch { /* the popup works without it */ }
 }
 
+// The signed policy says the firm's tool register is not enforced in observe mode: say so, with the reason the
+// administrator recorded. No such key in the policy: no line.
+async function renderRegisterException() {
+  try {
+    const line = el('register-exception-line')
+    const s = await chrome.storage.local.get('shield_policy')
+    const n = globalThis.ShieldRegister.exceptionNotice(s.shield_policy)
+    line.hidden = !n
+    if (!n) return
+    el('register-exception-title').textContent = n.title + '.'
+    el('register-exception-text').textContent = n.text
+  } catch { /* the popup works without it */ }
+}
+
 // Whether Coriqo monitors this computer (a licensed seat). Not monitored is a neutral line, never a warning: the
 // computer is protected here with its own settings and reports nothing. Opening the popup while not monitored
 // asks Coriqo again once (the worker keeps that to once a minute); the answer comes back through storage.
@@ -242,6 +256,7 @@ async function renderPause(probed, app) {
 
 async function refresh() {
   renderCoriqo().then(renderMonitoring)
+  renderRegisterException()
   renderShare()
   renderExtraSites()
   // A cold worker can miss the timeout; fall back to what is stored rather than
@@ -610,6 +625,7 @@ function wire() {
     if (area !== 'local') return
     if (['coriqo_session', 'coriqo_link', 'coriqo_link_pending', globalThis.CoriqoLinkJob.JOB_KEY].some((k) => k in changes)) renderCoriqo()
     if (['coriqo_link', globalThis.CoriqoLink.MONITORING_KEY].some((k) => k in changes)) renderMonitoring()
+    if ('shield_policy' in changes) renderRegisterException()
   })
   el('share-counts').addEventListener('change', async () => {
     await send({ type: 'agent.browserSetShare', on: el('share-counts').checked })

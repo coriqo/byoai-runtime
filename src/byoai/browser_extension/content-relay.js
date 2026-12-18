@@ -158,6 +158,9 @@
   function blockedNow() {
     try { return consented === true && globalThis.ShieldRegister ? globalThis.ShieldRegister.blockedCard(policy, site.app || '') : null } catch { return null }
   }
+  function registerLockedNow() {
+    try { return !!globalThis.ShieldRegister && globalThis.ShieldRegister.registerLocked(policy, registered) } catch { return !!registered }
+  }
   let blocked = null // blockedNow() and registerNow(), worked out once per syncCfg and shared with tellPage
   let registered = null
   function syncCfg() {
@@ -174,6 +177,8 @@
       files: eng.cleanFiles(policy && policy.files),
       firm_rules: policy && policy.firm_rules && typeof policy.firm_rules === 'object' ? policy.firm_rules : null,
       register_app: registered ? { action: registered.action } : null,
+      // A page of an app on the register is governed whatever `apps` says, unless the signed policy carries the exception.
+      register_locked: registerLockedNow(),
       blocked_app: !!blocked,
     }
   }
@@ -187,6 +192,7 @@
       // asks over the private port for a verdict (onFirm) and never holds the digests.
       firm: firmActive(),
       register_app: registered ? { action: registered.action } : null,
+      register_locked: cfg ? cfg.register_locked === true : false,
       blocked_app: !!blocked })
   }
   /*
@@ -723,7 +729,7 @@
    * network wrapper uses (shield-core.js), and that wrapper stays as the
    * backstop.
    */
-  const governing = () => !disabled && eng && cfg.consented && !cfg.paused.includes(gateApp) && (cfg.apps === null || cfg.apps[gateApp] === true || (isExtra && cfg.apps[gateApp] === undefined))
+  const governing = () => !disabled && eng && cfg.consented && !cfg.paused.includes(gateApp) && (cfg.apps === null || cfg.apps[gateApp] === true || cfg.register_locked === true || (isExtra && cfg.apps[gateApp] === undefined))
   const newId = () => (globalThis.crypto && crypto.randomUUID ? crypto.randomUUID()
     : Array.from({ length: 32 }, () => Math.floor(Math.random() * 16).toString(16)).join(''))
 

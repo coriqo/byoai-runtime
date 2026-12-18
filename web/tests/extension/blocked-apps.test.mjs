@@ -152,6 +152,17 @@ describe('content-relay.js: from the stored policy to the page', () => {
     expect(p.sent).toEqual([])
   })
 
+  it('a register block on this app is enforced on the page even with apps[app]=false, unless the exception is signed', async () => {
+    const reg = { register_apps: { Claude: { action: 'block', reason: 'No.', decided_by: 'Dana Okafor' } } }
+    const locked = page({}, { policy: stored({ mode: 'redact', apps: { ...APPS, claude: false }, ...reg }) })
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await locked.post()).status).toBe(403)
+    const open = page({}, { policy: stored({ mode: 'redact', apps: { ...APPS, claude: false }, ...reg,
+      register_exception: { observe_allowed: true, reason: 'Pilot' } }) })
+    await vi.advanceTimersByTimeAsync(50)
+    expect((await open.post()).status).toBe(200)
+  })
+
   it('a policy that blocks another app, none, [] or garbage leaves this app alone', async () => {
     for (const blocked_apps of [['chatgpt'], undefined, [], 'claude', ['nope'], { claude: true }]) {
       const p = page({}, { policy: stored({ blocked_apps }) })

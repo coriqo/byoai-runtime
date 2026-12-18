@@ -69,7 +69,8 @@ function gate({ host = 'claude.ai', config = {}, html, consent = { version: CONS
   win.DataTransfer = DT
   const policy = { mode: config.mode ?? 'redact', apps: config.apps ?? null, ...(config.blocked_apps ? { blocked_apps: config.blocked_apps } : {}), actions: config.actions ?? null, files: config.files ?? null,
     ...(config.firm_rules ? { firm_rules: config.firm_rules } : {}),
-    ...(config.register_apps ? { register_apps: config.register_apps } : {}) }
+    ...(config.register_apps ? { register_apps: config.register_apps } : {}),
+    ...(config.register_exception ? { register_exception: config.register_exception } : {}) }
   const ctx = vm.createContext({ window: win, document: win.document, location: win.location, CustomEvent: win.CustomEvent,
     JSON, crypto, TextDecoder, TextEncoder, Uint8Array, ArrayBuffer,
     MessageChannel: function () { return fakeChannel() },
@@ -161,6 +162,31 @@ describe('input gate: an app on the firm register (P-4b)', () => {
     w.type('an ordinary question')
     expect(w.key().defaultPrevented).toBe(false)
     expect(w.noticeText()).not.toContain('Dana Okafor')
+  })
+})
+
+describe('input gate: a registered app is governed whatever `apps` says (register lock)', () => {
+  const ENTRY = { action: 'warn', reason: 'Not yet reviewed.', decided_by: 'Dana Okafor' }
+  const OFF = { claude: false, chatgpt: true }
+  it('apps[app]=false on a register-matched page: the send is still judged and a key stops', () => {
+    const w = gate({ config: { mode: 'redact', apps: OFF, register_apps: { Claude: ENTRY } } })
+    w.type(`my key is ${AWS}`)
+    expect(w.key().defaultPrevented).toBe(true)
+  })
+  it('a register-matched page with the exception signed keeps the admin choice: apps false is not governed', () => {
+    const w = gate({ config: { mode: 'observe', apps: OFF, register_apps: { Claude: ENTRY }, register_exception: { observe_allowed: true, reason: 'Pilot' } } })
+    w.type(`my key is ${AWS}`)
+    expect(w.key().defaultPrevented).toBe(false)
+  })
+  it('an app that is not on the register and apps false stays not governed', () => {
+    const w = gate({ config: { mode: 'redact', apps: OFF, register_apps: { ChatGPT: ENTRY } } })
+    w.type(`my key is ${AWS}`)
+    expect(w.key().defaultPrevented).toBe(false)
+  })
+  it('a blocked app is refused in every mode, with or without the register', () => {
+    const w = gate({ config: { mode: 'observe', apps: OFF, register_apps: { Claude: ENTRY }, blocked_apps: ['claude'] } })
+    w.type('an ordinary question')
+    expect(w.key().defaultPrevented).toBe(true)
   })
 })
 

@@ -96,6 +96,16 @@ export function Settings() {
             <span>Managed by {p.managed?.by || 'your administrator'}. Locked settings can only be changed there.</span>
           </Banner>
         )}
+        {p.managed?.register_exception && (
+          <Banner tone="warn" role="status" testId="register-exception-banner">
+            <span>
+              {p.managed.register_exception.title}.{' '}
+              {p.managed.register_exception.reason
+                ? `Reason recorded by your administrator: ${p.managed.register_exception.reason}`
+                : 'Your administrator has not recorded a reason.'}
+            </span>
+          </Banner>
+        )}
         {p.sharing && (
           <Banner tone={p.sharing.level === 'seal' ? 'info' : 'warn'} role="status" testId="sharing-banner">
             <span>
