@@ -58,7 +58,7 @@ EXCEPTION_NOTICE = "Tool register is not enforced on computers in observe mode"
 def clean_register_exception(raw: object) -> dict[str, str] | None:
     """The signed ``register_exception`` (``{"observe_allowed": true, "reason": "<=500 chars"}``, not locked) as a
     notice: ``{"title", "reason"}``, or None when absent or not switched on. Raises nothing. Shown, never applied."""
-    if not isinstance(raw, dict) or not (raw.get("observe_allowed") is True or raw.get("enabled") is True):
+    if not isinstance(raw, dict) or raw.get("observe_allowed") is not True:
         return None
     return {"title": EXCEPTION_NOTICE, "reason": _text(raw.get("reason"), EXCEPTION_REASON_MAX)}
 

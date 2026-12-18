@@ -1620,6 +1620,26 @@ def load_policy(cfg: ShieldConfig) -> dict:
     overridden by the signed policy from Coriqo. Both the proxy's own checks
     and the console read this, not the local file directly, so managed mode
     can't be bypassed by only patching one caller."""
+    return _register_mode_floor(_load_policy_layers(cfg), load_managed_policy(cfg.managed_policy_path))
+
+
+def _register_mode_floor(out: dict, managed: dict | None) -> dict:
+    """Defence in depth for the firm's tool register lock: when the effective policy lists register apps, no valid signed
+    ``register_exception`` (``observe_allowed`` true) is present and the mode reads ``observe``, the mode is ``redact``,
+    even if the signed document did not lock ``mode``. Never raises."""
+    try:
+        if out.get("mode") != "observe" or not _register.clean_register_apps(out.get(_register.KEY)):
+            return out
+        doc = (managed or {}).get("envelope", {}).get("document", {})
+        policy = doc.get("policy")
+        if _register.clean_register_exception(policy.get(_register.EXCEPTION_KEY) if isinstance(policy, dict) else None):
+            return out
+        return {**out, "mode": "redact"}
+    except Exception:  # noqa: BLE001
+        return out
+
+
+def _load_policy_layers(cfg: ShieldConfig) -> dict:
     local = read_policy(cfg.policy_path)
     # Only a signed managed policy moves how much activity leaves the device:
     # a value in the local file (hand-edited, or left over from a policy that

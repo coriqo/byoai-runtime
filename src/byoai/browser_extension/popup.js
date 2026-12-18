@@ -232,6 +232,16 @@ async function renderPause(probed, app) {
   const st = await withTimeout(send({ type: 'agent.pauseState' }), 1500).catch(() => null)
   if (!st) return
   const until = st.paused?.[appKey]
+  // On the firm's tool register with no exception signed: the page ignores a pause, so say that instead of offering one.
+  const policy = (await chrome.storage.local.get('shield_policy').catch(() => ({}))).shield_policy
+  if (globalThis.ShieldRegister.registerLockedFor(policy, appKey, '')) {
+    el('pause-text').textContent = `Checks stay on for ${app.name}. Your firm's tool register lists it, so it cannot be paused.`
+    el('pause-btn').hidden = true
+    box.classList.remove('on')
+    box.hidden = false
+    return
+  }
+  el('pause-btn').hidden = false
   // A browser linked to a Coriqo workspace follows its organisation: no new pause there.
   const linked = !!(await chrome.storage.local.get('coriqo_link').catch(() => ({}))).coriqo_link
   if (!until && (!st.allowed || linked)) return
