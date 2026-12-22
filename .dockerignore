@@ -1,0 +1,11 @@
+.git
+.venv
+.claude
+.pytest_cache
+.ruff_cache
+dist
+desktop
+web/node_modules
+**/node_modules
+**/__pycache__
+sealchain.json
