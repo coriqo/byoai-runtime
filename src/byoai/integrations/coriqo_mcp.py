@@ -60,6 +60,7 @@ from dataclasses import replace
 from typing import Any, cast
 from urllib.parse import urlsplit
 
+from .. import _json_depth
 from ..recorder.canonical import canonicalize, sha256_hex
 from ..recorder.mandate import MODEL_MESSAGE, MandateError, MandateGate
 from ..recorder.proxy_gate import ProxyDecision, ProxyEnforcer
@@ -142,7 +143,7 @@ def _reject_constant(name: str) -> Any:
 def parse_message(raw: bytes | str) -> Any:
     """A JSON-RPC message (object) or batch (array). Raises ``ValueError``."""
     try:
-        value = json.loads(raw, parse_constant=_reject_constant)
+        value = _json_depth.loads(raw, parse_constant=_reject_constant)
     except (_BadJson, ValueError, RecursionError) as exc:
         raise ValueError(str(exc)) from exc
     if not isinstance(value, (dict, list)):
