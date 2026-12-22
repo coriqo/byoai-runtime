@@ -175,6 +175,10 @@ def test_non_json_bodies_only_block_on_secrets_and_are_never_rewritten(tmp_path)
     assert res.rewritten is None
     assert check_raw(multipart + AWS.encode(), None, key_path=k).decision.action == "block"
     assert check_raw(b"\x89PNG\x00\x01binary", None, key_path=k).decision.action == "allow"
+    # Many unmatched brackets do not make text unreadable JSON.
+    for text in (b"log: " + b"[" * 600, multipart.replace(b"mail", b"([" * 600 + b" mail")):
+        res = check_raw(text, None, key_path=k)
+        assert res.decision.action == "allow" and res.rewritten is None, text[:20]
 
 
 @pytest.mark.parametrize("n", [600, 100_000])

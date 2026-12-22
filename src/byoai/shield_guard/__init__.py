@@ -330,6 +330,16 @@ def _text_secrets(raw: bytes, policy: dict, key: Path | None, app: str | None = 
         records=_scope.stamp(_shield.records_for(policy, app)))
 
 
+def _looks_like_json(raw: bytes) -> bool:
+    """Does the body start like a JSON array or object (after a BOM and whitespace)?"""
+    head = bytes(raw[:256])
+    try:
+        text = head.decode(json.detect_encoding(head), "ignore")
+    except LookupError:
+        return False
+    return text.lstrip(" \t\r\n\ufeff")[:1] in ("[", "{")
+
+
 def check_raw(raw: bytes, content_encoding: str | None = None, *,
               policy: dict | None = None, on_warn: str = "block",
               key_path: Path | None = None, app: str | None = None) -> RawResult:
@@ -358,8 +368,11 @@ def check_raw(raw: bytes, content_encoding: str | None = None, *,
         parsed = _json_depth.loads(raw, object_pairs_hook=_pairs(dropped))
     except (_json_depth.JsonTooDeep, RecursionError):
         # JSON too deep to walk: as text it could only be checked for secrets,
-        # and its personal details would go out unredacted, so it blocks.
-        return stop()
+        # and its personal details would go out unredacted, so it blocks. Plain
+        # text or multipart that merely holds many brackets is read as text.
+        if _looks_like_json(raw):
+            return stop()
+        parsed = None
     except ValueError:
         parsed = None
     if not isinstance(parsed, (dict, list)):
