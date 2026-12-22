@@ -10,6 +10,14 @@
 
 ByoAI Runtime is an infrastructure-agnostic AI agent engine and workflow execution layer for Python. It connects directly to your existing Redis clusters, vector databases (pgvector, Pinecone, Qdrant), LLMs, and telemetry pipelines **without requiring data migrations, vector re-indexing, database schema alterations, or vendor lock-in.**
 
+## coriqo-mcp: audit trail and policy checks for MCP tool calls
+
+coriqo-mcp sits between your MCP host and server, checks each tool call
+against a mandate file, and records every decision in a device-signed ledger.
+It runs in shadow mode by default and blocks calls only in enforce mode.
+
+[Documentation](https://coriqo.io/developers/coriqo-mcp)
+
 ---
 
 ## 🖥️ Console (web UI) — in development
