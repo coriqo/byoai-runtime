@@ -585,7 +585,7 @@ async def _check_anthropic_route(request: Request, norm: str) -> RequestCheck | 
     """The request check for an Anthropic route outside ``/v1/messages`` (a batch, a legacy completion). A body
     that is not JSON is recorded as not evaluated and follows the agent's posture, as on the OpenAI routes."""
     try:
-        body = json.loads(await request.body())
+        body = _json_depth.loads(await request.body())
     except (ValueError, RecursionError):
         body = None
     return await _check_request(

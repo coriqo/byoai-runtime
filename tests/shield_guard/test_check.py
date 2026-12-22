@@ -5,6 +5,8 @@ import copy
 import gzip
 import json
 
+import pytest
+
 from byoai.integrations import shield
 from byoai.shield_guard import blocked_payload, check, check_raw
 
@@ -175,10 +177,23 @@ def test_non_json_bodies_only_block_on_secrets_and_are_never_rewritten(tmp_path)
     assert check_raw(b"\x89PNG\x00\x01binary", None, key_path=k).decision.action == "allow"
 
 
-def test_check_raw_too_deep_is_read_as_text_on_every_python(tmp_path):
-    # Python 3.14+ parses this without a RecursionError; the depth cap must still
-    # stop it before the walk, and the secret inside is still found as text.
-    deep = b"[" * 100_000 + json.dumps(f"my key {KEY}").encode() + b"]" * 100_000
-    res = check_raw(deep, key_path=kp(tmp_path))
-    assert res.decision.action == "block" and "anthropic_key" in res.decision.rules
+@pytest.mark.parametrize("n", [600, 100_000])
+def test_check_raw_too_deep_blocks_on_every_python(tmp_path, n):
+    # Python 3.14+ parses 100,000 levels without a RecursionError. Read as text,
+    # a deep body could only be checked for secrets and its personal details
+    # would go out unredacted, so anything past the cap blocks as unreadable.
+    b = body("mail bob@example.com")
+    nest = b"[" * n + b"1" + b"]" * n
+    raw = json.dumps(b).encode()[:-1] + b', "metadata": ' + nest + b"}"
+    res = check_raw(raw, key_path=kp(tmp_path))
+    assert res.decision.action == "block" and res.decision.rules == ["unreadable"]
     assert res.rewritten is None
+
+
+def test_check_raw_at_the_cap_is_still_redacted(tmp_path):
+    from byoai._json_depth import MAX_JSON_DEPTH
+    n = MAX_JSON_DEPTH - 2  # the body object and the metadata list make two more
+    b = body("mail bob@example.com")
+    raw = json.dumps(b).encode()[:-1] + b', "metadata": ' + b"[" * n + b"1" + b"]" * n + b"}"
+    res = check_raw(raw, key_path=kp(tmp_path))
+    assert res.decision.action == "redact" and res.rewritten is not None

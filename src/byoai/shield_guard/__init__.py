@@ -339,7 +339,8 @@ def check_raw(raw: bytes, content_encoding: str | None = None, *,
     :class:`RawResult`. ``decoded`` is the readable body; ``rewritten`` is the
     JSON to send instead when the decision redacted something or a key was
     repeated (the caller then drops ``Content-Encoding`` and re-sizes). A body
-    that cannot be decoded blocks. A body that is not JSON is scanned for
+    that cannot be decoded, or JSON nested deeper than
+    ``_json_depth.MAX_JSON_DEPTH``, blocks. A body that is not JSON is scanned for
     secrets as text and never rewritten."""
     policy = policy if policy is not None else _shield.default_policy()
 
@@ -354,8 +355,12 @@ def check_raw(raw: bytes, content_encoding: str | None = None, *,
         return stop()
     dropped: list = []
     try:
-        parsed = _json_depth.loads(raw, object_pairs_hook=_pairs(dropped))  # too deep: read as text
-    except (ValueError, RecursionError):
+        parsed = _json_depth.loads(raw, object_pairs_hook=_pairs(dropped))
+    except (_json_depth.JsonTooDeep, RecursionError):
+        # JSON too deep to walk: as text it could only be checked for secrets,
+        # and its personal details would go out unredacted, so it blocks.
+        return stop()
+    except ValueError:
         parsed = None
     if not isinstance(parsed, (dict, list)):
         return RawResult(raw, _text_secrets(raw, policy, key_path, app), None)

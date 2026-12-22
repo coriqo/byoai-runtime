@@ -43,7 +43,7 @@ def test_depth_matches_the_parsed_document():
     ('["[[[[[["]', 1, False),
     ('["\\"[[[["]', 1, False),
     ('["\\\\", [[]]]', 2, True),
-    ('{"a\\\\\\"[[": [{}]}', 2, False),
+    ('{"a\\\\\\"[[": [{}]}', 3, False),
 ])
 def test_brackets_in_strings_do_not_count(text, cap, deep):
     assert exceeds_depth(text, cap) is deep
