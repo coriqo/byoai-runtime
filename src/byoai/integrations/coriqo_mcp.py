@@ -400,6 +400,7 @@ class Interposer:
         decision = enforcer.decide(
             tool,
             arguments=raw_args if isinstance(raw_args, dict) else None,
+            unreadable=raw_args is not None and not isinstance(raw_args, dict),
             step_index=self._next_step(run_id),
             arguments_sha256=digest,
             pin=self._pin_check(tool, inventory, settled),
