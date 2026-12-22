@@ -194,6 +194,19 @@ def test_check_raw_too_deep_blocks_on_every_python(tmp_path, n):
     assert res.rewritten is None
 
 
+@pytest.mark.parametrize("encode", [
+    lambda s: b" " * 300 + s.encode(),
+    lambda s: b"\r\n" * 150 + s.encode(),
+    lambda s: ("\t" * 200 + s).encode("utf-16"),
+    lambda s: (" " * 300 + s).encode("utf-32-be"),
+])
+def test_check_raw_too_deep_blocks_after_any_leading_whitespace(tmp_path, encode):
+    b = body("mail bob@example.com")
+    text = json.dumps(b)[:-1] + ', "metadata": ' + "[" * 600 + "1" + "]" * 600 + "}"
+    res = check_raw(encode(text), key_path=kp(tmp_path))
+    assert res.decision.action == "block" and res.decision.rules == ["unreadable"]
+
+
 def test_check_raw_at_the_cap_is_still_redacted(tmp_path):
     from byoai._json_depth import MAX_JSON_DEPTH
     n = MAX_JSON_DEPTH - 2  # the body object and the metadata list make two more

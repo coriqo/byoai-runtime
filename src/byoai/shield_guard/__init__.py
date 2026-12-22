@@ -330,14 +330,18 @@ def _text_secrets(raw: bytes, policy: dict, key: Path | None, app: str | None = 
         records=_scope.stamp(_shield.records_for(policy, app)))
 
 
+_JSON_START = re.compile(r"[ \t\r\n\ufeff]*[\[{]")
+
+
 def _looks_like_json(raw: bytes) -> bool:
-    """Does the body start like a JSON array or object (after a BOM and whitespace)?"""
-    head = bytes(raw[:256])
+    """Does the body start like a JSON array or object (after a BOM and any
+    amount of whitespace, as a JSON parser allows)? Only called on the rare
+    too-deep path; the body is already capped by ``MAX_RAW``."""
     try:
-        text = head.decode(json.detect_encoding(head), "ignore")
+        text = bytes(raw).decode(json.detect_encoding(raw), "ignore")
     except LookupError:
         return False
-    return text.lstrip(" \t\r\n\ufeff")[:1] in ("[", "{")
+    return _JSON_START.match(text) is not None
 
 
 def check_raw(raw: bytes, content_encoding: str | None = None, *,
