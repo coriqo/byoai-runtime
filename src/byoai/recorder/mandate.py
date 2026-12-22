@@ -1102,7 +1102,10 @@ def _opt_amount(value: Any) -> float | None:
     added to the daily total) if unusable. Negative, NaN and infinite amounts
     are unusable: a negative one would otherwise shrink the rolling-24h total
     and let later calls past the daily limit."""
-    amount = _opt_limit(value)
+    try:
+        amount = _opt_limit(value)
+    except OverflowError:  # an integer too large for a float
+        return None
     if amount is None or not math.isfinite(amount) or amount < 0:
         return None
     return amount
@@ -1509,6 +1512,22 @@ class MandateGate:
                 "refused until a fresh mandate snapshot confirms this agent may run"
             ),
             uncontrolled=True,
+        )
+
+    def limits_payments(self) -> bool:
+        """Whether a call decided here can be refused for how much it moves."""
+        snapshot = self.snapshot
+        return snapshot is not None and (
+            snapshot.max_transaction_usd is not None
+            or snapshot.max_transaction_usd_per_day is not None
+        )
+
+    def limits_assets(self) -> bool:
+        """Whether it can be refused for what it moves, or how much."""
+        snapshot = self.snapshot
+        return self.limits_payments() or (
+            snapshot is not None
+            and (snapshot.asset_classes is not None or snapshot.venues is not None)
         )
 
     def decide(self, action: ProposedAction | str) -> Verdict:

@@ -7,11 +7,14 @@ the same thing with its ``asset=`` mapping.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from tests.recorder.test_proxy_gate import gate_with
 
+from byoai.recorder.delegation import delegated_gate
 from byoai.recorder.denial_latch import DenialLatch, use_denial_latch
-from byoai.recorder.proxy_gate import ProxyEnforcer, enforce_response_body
+from byoai.recorder.proxy_gate import ProxyEnforcer, SseEnforcer, enforce_response_body
 
 
 @pytest.fixture(autouse=True)
@@ -87,3 +90,57 @@ def test_other_arguments_are_not_treated_as_payments():
     assert run({"query": "x"}, max_transaction_usd=100).allowed
     assert run({"asset": "BTC"}, max_transaction_usd=100).allowed
     assert run({"asset": {"symbol": "BTC"}}, max_transaction_usd=100).allowed
+
+
+def test_a_huge_amount_is_refused_even_when_the_agent_fails_open():
+    decision = run({"amount_usd": 10**400}, max_transaction_usd=100)
+    assert not decision.allowed
+
+
+@pytest.mark.parametrize("tool_input", ["not json", [1], "{\"amount_usd\": 5000}", None])
+def test_unreadable_tool_input_is_refused_under_a_limit(tool_input):
+    gate = gate_with(allowed_tools=["pay"], max_transaction_usd=100)
+    body = {
+        "stop_reason": "tool_use",
+        "content": [{"type": "tool_use", "id": "t1", "name": "pay", "input": tool_input}],
+    }
+    _, changed = enforce_response_body(body, ProxyEnforcer(gate, run_id="r1"))
+    assert changed
+
+
+def stream(start_input, *deltas):
+    def frame(data):
+        return f"event: {data['type']}\ndata: {json.dumps(data)}\n\n".encode()
+
+    block = {"type": "tool_use", "id": "t1", "name": "pay", "input": start_input}
+    frames = [frame({"type": "content_block_start", "index": 0, "content_block": block})]
+    frames += [
+        frame({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "input_json_delta", "partial_json": part}})
+        for part in deltas
+    ]
+    frames.append(frame({"type": "content_block_stop", "index": 0}))
+    gate = gate_with(allowed_tools=["pay"], max_transaction_usd=100)
+    sse = SseEnforcer(ProxyEnforcer(gate, run_id="r1"))
+    return sse.feed(b"".join(frames)) + sse.close()
+
+
+def test_streamed_input_that_does_not_parse_is_refused_under_a_limit():
+    assert b'"amount_usd' not in stream({}, '{"amount_usd": 5000')
+
+
+def test_streamed_input_carried_on_the_start_frame_is_checked():
+    assert b"amount_usd" not in stream({"amount_usd": 5000})
+
+
+def test_a_streamed_call_with_no_arguments_is_still_allowed():
+    assert b'"name": "pay"' in stream({})
+
+
+def test_the_delegators_limit_applies_when_the_child_has_none():
+    parent = gate_with(agent_id="parent", allowed_tools=["pay"], max_transaction_usd=100,
+                       delegation_policy="attenuated")
+    child = gate_with(agent_id="child", allowed_tools=["pay"])
+    enforcer = ProxyEnforcer(delegated_gate(parent, child), run_id="r1")
+    decision = enforcer.decide("pay", arguments={"amount_usd": 5000})
+    assert decision.verdict.reason == "transaction_limit_exceeded"

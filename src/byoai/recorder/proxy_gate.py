@@ -49,7 +49,6 @@ from .mandate import (
     Deny,
     Flag,
     MandateGate,
-    MandateSnapshot,
     Posture,
     ProposedAction,
     Reason,
@@ -240,27 +239,29 @@ class ProxyDecision:
 
 
 def _asset_from_arguments(
-    arguments: Mapping[str, Any] | None, snapshot: MandateSnapshot | None
+    arguments: Mapping[str, Any] | None, gate: MandateGate, *, unreadable: bool = False
 ) -> dict[str, Any] | None:
     """What a tool call says it moves, read from its own arguments.
 
     The proxy and ``coriqo-mcp`` see only a name and arguments, so this is how
     the mandate's asset scope and payment limits reach them. An ``asset`` object
     naming ``asset_class``, ``venue`` or ``amount_usd`` always declares one. A
-    top-level ``amount_usd`` declares one when the mandate sets a payment limit.
-    Two different amounts in one call give no amount, which a limit refuses.
+    top-level ``amount_usd`` declares one when a payment limit applies. Two
+    different amounts in one call give no amount, which a limit refuses.
+
+    ``unreadable`` arguments could hold any amount, so where the mandate limits
+    assets or payments they declare an asset with nothing known about it.
     """
-    if not arguments or snapshot is None:
+    if unreadable:
+        unknown = {"asset_class": None, "venue": None, "amount_usd": None}
+        return unknown if gate.limits_assets() else None
+    if not arguments:
         return None
     nested = arguments.get("asset")
     asset: dict[str, Any] | None = None
     if isinstance(nested, Mapping) and {"asset_class", "venue", "amount_usd"} & nested.keys():
         asset = dict(nested)
-    limited = (
-        snapshot.max_transaction_usd is not None
-        or snapshot.max_transaction_usd_per_day is not None
-    )
-    if limited and "amount_usd" in arguments:
+    if "amount_usd" in arguments and gate.limits_payments():
         if asset is None:
             asset = {k: arguments.get(k) for k in ("asset_class", "venue")}
         elif "amount_usd" in asset and asset["amount_usd"] != arguments["amount_usd"]:
@@ -328,6 +329,7 @@ class ProxyEnforcer:
         step_index: int | None = None,
         arguments_sha256: str | None = None,
         pin: PinCheck | None = None,
+        unreadable: bool = False,
     ) -> ProxyDecision:
         """Allow, flag or deny one ``tool_use`` block. Never raises.
 
@@ -346,6 +348,7 @@ class ProxyEnforcer:
                 step_index=step_index,
                 arguments_sha256=arguments_sha256,
                 pin=pin,
+                unreadable=unreadable,
             )
         except Exception:  # noqa: BLE001 - enforcement must not break the proxy
             log.exception("coriqo: proxy enforcement failed deciding %r", tool)
@@ -363,6 +366,7 @@ class ProxyEnforcer:
         step_index: int | None,
         arguments_sha256: str | None = None,
         pin: PinCheck | None = None,
+        unreadable: bool = False,
     ) -> ProxyDecision:
         if self._gate is None:
             return self._unresolved(tool, step_index, self._unresolved_detail)
@@ -372,7 +376,7 @@ class ProxyEnforcer:
             trajectory_id=self._run_id,
             step_index=step_index,
             arguments=arguments,
-            asset=_asset_from_arguments(arguments, self._gate.snapshot),
+            asset=_asset_from_arguments(arguments, self._gate, unreadable=unreadable),
         )
         latch = denial_latch()
         principal = str(self._gate.agent_id or "unidentified-agent")
@@ -535,9 +539,13 @@ def enforce_response_body(
         if not isinstance(block, dict) or block.get("type") != "tool_use":
             out.append(block)
             continue
-        arguments = block.get("input") if isinstance(block.get("input"), dict) else None
+        raw = block.get("input", {})
+        arguments = raw if isinstance(raw, dict) else None
         decision = enforcer.decide(
-            str(block.get("name") or ""), arguments=arguments, step_index=step
+            str(block.get("name") or ""),
+            arguments=arguments,
+            step_index=step,
+            unreadable=arguments is None,
         )
         if decision.allowed:
             out.append(block)
@@ -571,6 +579,7 @@ class _Held:
     index: int
     tool_use_id: str | None
     name: str | None
+    start_input: Any
     frames: list[bytes]
     json_parts: list[str]
 
@@ -665,6 +674,7 @@ class SseEnforcer:
                 index=idx,
                 tool_use_id=block.get("id"),
                 name=block.get("name"),
+                start_input=block.get("input", {}),
                 frames=[frame],
                 json_parts=[],
             )
@@ -695,11 +705,16 @@ class SseEnforcer:
 
     def _resolve(self, held: _Held, stop_frame: bytes) -> bytes:
         del self._held[held.index]
-        arguments = _parse_input("".join(held.json_parts))
+        raw = "".join(held.json_parts)
+        # With no deltas, the start frame's input is what the agent receives.
+        arguments = _parse_input(raw) if raw.strip() else held.start_input
         step = self._step
         self._step += 1
         decision = self._enforcer.decide(
-            held.name or "", arguments=arguments, step_index=step
+            held.name or "",
+            arguments=arguments if isinstance(arguments, dict) else None,
+            step_index=step,
+            unreadable=not isinstance(arguments, dict),
         )
         if decision.allowed:
             self._survivors += 1

@@ -352,6 +352,15 @@ class DelegatedGate(MandateGate):
         upstream = None if self._parent is None else self._parent.latch_version
         return f"{upstream}|{self._scope.mandate_version_id}|{self._inner.latch_version}"
 
+    def limits_payments(self) -> bool:
+        # The delegator decides too, so its limits count.
+        parent = self._parent is not None and self._parent.limits_payments()
+        return parent or self._inner.limits_payments()
+
+    def limits_assets(self) -> bool:
+        parent = self._parent is not None and self._parent.limits_assets()
+        return parent or self._inner.limits_assets()
+
     def decide(self, action: ProposedAction | str) -> Verdict:
         if isinstance(action, str):
             action = ProposedAction(tool=action)

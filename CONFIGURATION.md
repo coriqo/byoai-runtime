@@ -1975,7 +1975,9 @@ defaults described under "Tool pinning" there.
 and arguments, so the asset scope and payment limits are read from the arguments:
 an `asset` object naming `asset_class`, `venue` or `amount_usd`, or a top-level
 `amount_usd` when the mandate sets a payment limit. An amount that cannot be
-read, or two different amounts in one call, is refused under a limit. A tool that
+read, or two different amounts in one call, is refused under a limit, and so is a
+tool call whose input is not a JSON object where the mandate limits assets or
+payments. A delegated run is held to the delegator's limits too. A tool that
 names its amount any other way (`amount`, `notional`, `value`) is **not** checked
 on these paths: wrap it with `@governed_tool(asset=...)`. The daily total counts
 allowed calls, whether or not the call then succeeds, and is kept in one process.
