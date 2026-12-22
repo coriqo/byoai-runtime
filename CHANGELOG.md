@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The mandate's payment limits and asset scope now apply to tool calls gated at the proxy and by `coriqo-mcp`. Before, only `@governed_tool(asset=...)` declared what a call moves, so a payment over an approved limit was allowed on the other two paths. The amount is read from the call's arguments: `amount_usd` or an `asset` object. A tool that names its amount differently is still not checked there.
+
 ### Changed
 - Tool register lock, checked again on the computer (follow-up to Coriqo's signed register lock). A page whose app is on the firm's `register_apps` is governed even when `apps` says false for it or the person paused the app, at the extension's device gates (isolated relay and page world: send, file input, drop and paste), unless the signed policy carries the observe-mode exception; a blocked app is still refused in every mode. A locked `mode` is re-checked when the policy is read, in `load_policy` and so in both `shield_guard` loaders: anything other than `observe`, `redact` or `block` reads as `redact`, and a policy with register entries and no signed exception reads `observe` as `redact` even when `mode` was not locked. The popup refuses to pause a register-matched app and says why. This is not a promise that nothing local can skip the page: the page-world config is page-controlled (a page could already forge `consented`, `apps` and `paused` there), so the network backstop and the isolated-world relay still apply, and the Python capture proxy and `shield_claude_hook` rely on the signed `apps` lock and the mode floor. The relay recomputes the lock on every sync.
 

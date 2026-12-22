@@ -1971,6 +1971,15 @@ snapshot. `tool_pins` (v1.4) reach the snapshot with `required_fields:
 ["tool_pins"]` and no `tool_pin_policy`; `coriqo-mcp` enforces them with the
 defaults described under "Tool pinning" there.
 
+**Payment limits at the proxy and `coriqo-mcp`.** Both see only a tool's name
+and arguments, so the asset scope and payment limits are read from the arguments:
+an `asset` object naming `asset_class`, `venue` or `amount_usd`, or a top-level
+`amount_usd` when the mandate sets a payment limit. An amount that cannot be
+read, or two different amounts in one call, is refused under a limit. A tool that
+names its amount any other way (`amount`, `notional`, `value`) is **not** checked
+on these paths: wrap it with `@governed_tool(asset=...)`. The daily total counts
+allowed calls, whether or not the call then succeeds, and is kept in one process.
+
 #### `@governed_tool` — enforcing at the call site (`byoai.recorder.governed_tool`)
 
 `MandateGate` decides; `@governed_tool` is where the decision stops something.

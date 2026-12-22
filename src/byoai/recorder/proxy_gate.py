@@ -38,6 +38,7 @@ import json
 import logging
 import os
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,6 +49,7 @@ from .mandate import (
     Deny,
     Flag,
     MandateGate,
+    MandateSnapshot,
     Posture,
     ProposedAction,
     Reason,
@@ -237,6 +239,37 @@ class ProxyDecision:
         return not self.allowed
 
 
+def _asset_from_arguments(
+    arguments: Mapping[str, Any] | None, snapshot: MandateSnapshot | None
+) -> dict[str, Any] | None:
+    """What a tool call says it moves, read from its own arguments.
+
+    The proxy and ``coriqo-mcp`` see only a name and arguments, so this is how
+    the mandate's asset scope and payment limits reach them. An ``asset`` object
+    naming ``asset_class``, ``venue`` or ``amount_usd`` always declares one. A
+    top-level ``amount_usd`` declares one when the mandate sets a payment limit.
+    Two different amounts in one call give no amount, which a limit refuses.
+    """
+    if not arguments or snapshot is None:
+        return None
+    nested = arguments.get("asset")
+    asset: dict[str, Any] | None = None
+    if isinstance(nested, Mapping) and {"asset_class", "venue", "amount_usd"} & nested.keys():
+        asset = dict(nested)
+    limited = (
+        snapshot.max_transaction_usd is not None
+        or snapshot.max_transaction_usd_per_day is not None
+    )
+    if limited and "amount_usd" in arguments:
+        if asset is None:
+            asset = {k: arguments.get(k) for k in ("asset_class", "venue")}
+        elif "amount_usd" in asset and asset["amount_usd"] != arguments["amount_usd"]:
+            asset["amount_usd"] = None
+            return asset
+        asset["amount_usd"] = arguments["amount_usd"]
+    return asset
+
+
 class ProxyEnforcer:
     """Decides ``tool_use`` blocks for one request, against one agent's gate.
 
@@ -339,6 +372,7 @@ class ProxyEnforcer:
             trajectory_id=self._run_id,
             step_index=step_index,
             arguments=arguments,
+            asset=_asset_from_arguments(arguments, self._gate.snapshot),
         )
         latch = denial_latch()
         principal = str(self._gate.agent_id or "unidentified-agent")
