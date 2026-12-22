@@ -173,3 +173,12 @@ def test_non_json_bodies_only_block_on_secrets_and_are_never_rewritten(tmp_path)
     assert res.rewritten is None
     assert check_raw(multipart + AWS.encode(), None, key_path=k).decision.action == "block"
     assert check_raw(b"\x89PNG\x00\x01binary", None, key_path=k).decision.action == "allow"
+
+
+def test_check_raw_too_deep_is_read_as_text_on_every_python(tmp_path):
+    # Python 3.14+ parses this without a RecursionError; the depth cap must still
+    # stop it before the walk, and the secret inside is still found as text.
+    deep = b"[" * 100_000 + json.dumps(f"my key {KEY}").encode() + b"]" * 100_000
+    res = check_raw(deep, key_path=kp(tmp_path))
+    assert res.decision.action == "block" and "anthropic_key" in res.decision.rules
+    assert res.rewritten is None

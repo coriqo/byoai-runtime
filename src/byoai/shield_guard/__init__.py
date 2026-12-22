@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from byoai import _json_depth
 from byoai.integrations import shield as _shield
 from byoai.integrations import shield_blocked_apps as _blocked
 from byoai.integrations import shield_scope_records as _scope
@@ -353,7 +354,7 @@ def check_raw(raw: bytes, content_encoding: str | None = None, *,
         return stop()
     dropped: list = []
     try:
-        parsed = json.loads(raw, object_pairs_hook=_pairs(dropped))
+        parsed = _json_depth.loads(raw, object_pairs_hook=_pairs(dropped))  # too deep: read as text
     except (ValueError, RecursionError):
         parsed = None
     if not isinstance(parsed, (dict, list)):

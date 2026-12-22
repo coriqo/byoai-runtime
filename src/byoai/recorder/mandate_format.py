@@ -24,6 +24,8 @@ import sys
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from .. import _json_depth
+
 SPEC_NAME = "coriqo.mandate"
 SPEC_MAJOR = 1
 SPEC_MINOR = 4  # the newest v1 revision this reader knows
@@ -101,8 +103,8 @@ def parse_text(text: str) -> Any:
         raise MandateFileError("the file is empty")
     if stripped[0] in "{[":
         try:
-            return json.loads(stripped)
-        except RecursionError as exc:
+            return _json_depth.loads(stripped)
+        except (_json_depth.JsonTooDeep, RecursionError) as exc:
             raise MandateFileError("the file is nested too deeply") from exc
         except ValueError:
             pass  # YAML flow style also starts with "{"; let YAML try

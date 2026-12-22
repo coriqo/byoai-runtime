@@ -22,6 +22,7 @@ from fastapi.responses import (
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from .. import _json_depth
 from ..recorder.integration import get_recorder
 from ..recorder.ledger import LedgerWriteError
 from ..recorder.proxy_gate import (
@@ -569,7 +570,7 @@ async def _check_openai_chat(request: Request, body_bytes: bytes, path: str) -> 
     if not body_bytes:
         return None
     try:
-        body = json.loads(body_bytes)
+        body = _json_depth.loads(body_bytes)
     except (ValueError, RecursionError):
         body = None
     # A body that is not JSON, or not an object, cannot be scored. It is not skipped: it is recorded as not
@@ -633,7 +634,7 @@ async def proxy_count_tokens(request: Request):
 
     if gate.parse:
         try:
-            raw_body = json.loads(gate.parse)
+            raw_body = _json_depth.loads(gate.parse)
         except (ValueError, RecursionError):
             raw_body = None
         if isinstance(raw_body, dict) and raw_body.get("model") in OPENAI_COMPAT_MODELS:
@@ -919,7 +920,7 @@ async def proxy_claude_messages(request: Request):
         )
 
     try:
-        raw_body = json.loads(body_bytes)
+        raw_body = _json_depth.loads(body_bytes)
         if not isinstance(raw_body, dict):
             raise ValueError
     except (ValueError, RecursionError):
