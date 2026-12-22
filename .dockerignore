@@ -1,11 +1,11 @@
-.git
-.venv
-.claude
-.pytest_cache
-.ruff_cache
-dist
-desktop
-web/node_modules
-**/node_modules
+# The Dockerfile copies only pyproject.toml, README.md, LICENSE and src/.
+# This list is a second line of defence for anything under src/.
 **/__pycache__
-sealchain.json
+**/*.pyc
+**/.env*
+**/*.pem
+**/*.key
+**/sealchain.json
+**/policy.json
+**/.DS_Store
+src/byoai/console_static
