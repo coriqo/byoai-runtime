@@ -10,11 +10,17 @@ from byoai._json_depth import MAX_JSON_DEPTH, JsonTooDeep, exceeds_depth, loads
 
 
 def _depth(o) -> int:
-    if isinstance(o, dict):
-        return 1 + max(map(_depth, o.values()), default=0)
-    if isinstance(o, list):
-        return 1 + max(map(_depth, o), default=0)
-    return 0
+    # Iterative: a recursive walk of a 512-deep document exceeds Python 3.10
+    # and 3.11's recursion limit under pytest.
+    deepest, stack = 0, [(o, 0)]
+    while stack:
+        node, d = stack.pop()
+        if isinstance(node, dict):
+            node = list(node.values())
+        if isinstance(node, list):
+            deepest = max(deepest, d + 1)
+            stack.extend((child, d + 1) for child in node)
+    return deepest
 
 
 def _gen(rng: random.Random, d: int):
