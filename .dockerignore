@@ -1,0 +1,11 @@
+# The Dockerfile copies only pyproject.toml, README.md, LICENSE and src/.
+# This list is a second line of defence for anything under src/.
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.pem
+**/*.key
+**/sealchain.json
+**/policy.json
+**/.DS_Store
+src/byoai/console_static
