@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Verdicts from `@governed_tool`, the proxy and `coriqo-mcp` carry `policy_sha256`, `amount_usd`, `approval_request_id` and `arguments_sha256` where known. Note that the declared amount of a call that is not an approved one is now sent under the `redacted` payload mode; `hash-only` leaves it out.
 
 ### Fixed
+- A mandate flagged for reassessment no longer lets an agent running `fail_open` call tools outside its scope, on its prohibited list or waiting for approval. Those calls are now refused or held as they are without the flag; calls the mandate allows still run and are flagged.
 - The mandate's payment limits and asset scope now apply to tool calls gated at the proxy and by `coriqo-mcp`. Before, only `@governed_tool(asset=...)` declared what a call moves, so a payment over an approved limit was allowed on the other two paths. The amount is read from the call's arguments: `amount_usd` or an `asset` object. A tool that names its amount differently is still not checked there.
 
 ### Changed

@@ -1723,39 +1723,12 @@ class MandateGate:
             )
 
         # W-7 TODO: this is deliberately coarse. `reassessment_required` is a
-        # single boolean on the snapshot, not a list of which tools drifted
-        # — Coriqo's schema for naming the specific drift-introduced tools
-        # was not visible when this was written (see capability_digest.py's
-        # cross-repo-parity warning). Once Coriqo's response can name them,
-        # narrow this to deny/flag only those tools rather than the whole
-        # snapshot; until then, "reassess before anything else runs" is the
-        # closest sound reading of a mandate flagged for reassessment under
-        # fail_closed, and "flag everything, block nothing" mirrors how
-        # SNAPSHOT_STALE is handled under fail_open/observe.
-        if snapshot.reassessment_required:
-            if snapshot.enforcement_posture == Posture.FAIL_CLOSED:
-                return Deny(
-                    reason=Reason.REASSESSMENT_REQUIRED,
-                    mandate_version_id=snapshot.mandate_version_id,
-                    snapshot_age_s=age,
-                    tool=action.tool,
-                    posture=snapshot.enforcement_posture,
-                    enforcement=snapshot.mandate_enforcement,
-                    trajectory_id=action.trajectory_id,
-                    step_index=action.step_index,
-                    detail=(
-                        "Coriqo flagged this agent's capabilities for "
-                        "reassessment (attested tools/prompt drifted from "
-                        "the last-reviewed mandate)"
-                    ),
-                )
-            # fail_open/observe: don't stop the agent, but every verdict from
-            # here on is worth an operator's attention, same shape as a Flag
-            # from a stale snapshot.
-            budget_verdict = self._check_budgets(action, snapshot, age, now)
-            if budget_verdict is not None:
-                return budget_verdict
-            return Flag(
+        # single boolean on the snapshot, not a list of which tools drifted.
+        # Once Coriqo's response can name them, narrow this to those tools.
+        if not snapshot.reassessment_required:
+            return self._by_scope(action, snapshot, age, now)
+        if snapshot.enforcement_posture == Posture.FAIL_CLOSED:
+            return Deny(
                 reason=Reason.REASSESSMENT_REQUIRED,
                 mandate_version_id=snapshot.mandate_version_id,
                 snapshot_age_s=age,
@@ -1766,11 +1739,37 @@ class MandateGate:
                 step_index=action.step_index,
                 detail=(
                     "Coriqo flagged this agent's capabilities for "
-                    "reassessment; running under fail_open, so allowed and "
-                    "flagged rather than blocked"
+                    "reassessment (attested tools/prompt drifted from "
+                    "the last-reviewed mandate)"
                 ),
             )
+        # fail_open: don't stop the agent, but flag what it is still allowed to
+        # do. The flag never permits more than the mandate does, so refusals and
+        # approvals stand. A granted approval keeps its reason: the record reads
+        # the approval from it.
+        verdict = self._by_scope(action, snapshot, age, now)
+        if type(verdict) is not Allow or verdict.reason == Reason.APPROVAL_GRANTED:
+            return verdict
+        return Flag(
+            reason=Reason.REASSESSMENT_REQUIRED,
+            mandate_version_id=snapshot.mandate_version_id,
+            snapshot_age_s=age,
+            tool=action.tool,
+            posture=snapshot.enforcement_posture,
+            enforcement=snapshot.mandate_enforcement,
+            trajectory_id=action.trajectory_id,
+            step_index=action.step_index,
+            detail=(
+                "Coriqo flagged this agent's capabilities for "
+                "reassessment; running under fail_open, so allowed and "
+                "flagged rather than blocked"
+            ),
+        )
 
+    def _by_scope(
+        self, action: ProposedAction, snapshot: MandateSnapshot, age: float, now: float
+    ) -> Verdict:
+        """Staleness, approval, scope and budgets."""
         if snapshot.is_stale(now):
             return self._unevaluable(
                 action,

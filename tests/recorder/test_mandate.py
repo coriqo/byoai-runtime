@@ -877,6 +877,24 @@ def test_reassessment_required_only_flags_under_fail_open():
     assert verdict.reason == Reason.REASSESSMENT_REQUIRED
 
 
+@pytest.mark.parametrize(
+    ("tool", "expected"),
+    [("drop_table", Deny), ("wire", Deny), ("pay", RequireApproval)],
+)
+def test_reassessment_under_fail_open_permits_nothing_the_mandate_does_not(tool, expected):
+    gate = MandateGate(
+        _source_returning(
+            snapshot_payload(
+                enforcement_posture=Posture.FAIL_OPEN, reassessment_required=True,
+                allowed_tools=["search", "wire"], prohibited_tools=["wire"],
+                approval_required_tools=["pay"],
+            )
+        )
+    )
+    asyncio.run(gate.refresh())
+    assert type(gate.decide(tool)) is expected
+
+
 def test_reassessment_required_absent_is_false_by_default():
     gate = MandateGate(_source_returning(snapshot_payload()))
     asyncio.run(gate.refresh())
