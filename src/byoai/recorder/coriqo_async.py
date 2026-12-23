@@ -56,6 +56,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import functools
 import gzip
 import hashlib
 import json
@@ -69,10 +70,12 @@ import warnings
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import httpx
 
+from byoai._version import __version__
 from byoai.errors import ByoAIError, ProviderError
 
 from .canonical import canonicalize
@@ -86,7 +89,8 @@ from .coriqo_agents import (
     trace_body,
     wire_mandate_version_id,
 )
-from .identity import CoriqoIdentity, IdentitySource, Signer
+from .identity import CoriqoIdentity, IdentitySource, Signer, default_key_dir
+from .policy_signature import PINS_FILENAME, PolicyCheck, PolicyVerifier, SignedPolicy
 from .redact import PayloadMode, payload_mode_headers
 
 __all__ = [
@@ -110,6 +114,8 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT = 10.0
+#: Overall bound on a policy key fetch or acknowledgement, retries included.
+_POLICY_CALL_TIMEOUT_S = 20.0
 _LIST_PAGE_SIZE = 200  # Coriqo caps `limit` at 200 on GET /api/v1/agents.
 
 #: Path prefix Coriqo serves with device-signed auth. Requests below it are
@@ -365,6 +371,7 @@ class AsyncCoriqoAgentsClient:
         timeout: float = _DEFAULT_TIMEOUT,
         retry: RetryPolicy | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        policy_pins_path: Path | str | None = None,
     ) -> None:
         """``http_client`` supplies your own transport or a test double, and
         is never closed by :meth:`close` — closing something shared out from
@@ -382,6 +389,14 @@ class AsyncCoriqoAgentsClient:
         self._retry = retry or RetryPolicy()
         self._sleep = sleep
         self._tenant_slug = tenant_slug or _default_tenant_slug(identity)
+        # The pins sit beside the device key the identity signs with.
+        key_dir = getattr(identity.signer, "_key_dir", None) or default_key_dir()
+        self._policy = PolicyVerifier(
+            policy_pins_path or Path(key_dir) / PINS_FILENAME,
+            f"{identity.base_url}|{self._tenant_slug or ''}",
+            self.fetch_policy_keys,
+        )
+        self._policy_acked: set[tuple[str, str]] = set()
 
         if http_client is not None:
             self._client = http_client
@@ -799,7 +814,63 @@ class AsyncCoriqoAgentsClient:
             return None, new_etag
         if not isinstance(body, dict):
             raise CoriqoAgentsError(status, "mandate response was not an object")
-        return body, new_etag
+        check = await self._policy.check(coriqo_agent_id, body, headers)
+        if check == PolicyCheck():
+            return body, new_etag
+        acknowledge = None
+        if check.sha256 is not None:
+            acknowledge = functools.partial(
+                self._acknowledge_policy, coriqo_agent_id, check.sha256, check.verified
+            )
+        # An unverified answer is not cached: a 304 would keep it unverified.
+        return SignedPolicy(body, check, acknowledge), new_etag if check.verified else None
+
+    async def fetch_policy_keys(self) -> list[dict[str, Any]]:
+        """The public keys Coriqo signs policies with."""
+        body = await asyncio.wait_for(
+            self._request(
+                "GET", f"{ENFORCEMENT_PREFIX}/policy-keys", signed=True, idempotent=True
+            ),
+            _POLICY_CALL_TIMEOUT_S,
+        )
+        keys = body.get("keys") if isinstance(body, dict) else None
+        return [k for k in keys if isinstance(k, dict)] if isinstance(keys, list) else []
+
+    async def acknowledge_policy(
+        self, coriqo_agent_id: str, *, sha256: str, signature_verified: bool
+    ) -> dict[str, Any]:
+        """Report that this host applied a policy. Safe to retry: Coriqo keeps one
+        row per agent, device and hash."""
+        return await self._request(
+            "POST",
+            f"{ENFORCEMENT_PREFIX}/agents/{coriqo_agent_id}/policy-applied",
+            json_body={
+                "sha256": sha256,
+                "runtime_version": __version__,
+                "signature_verified": signature_verified,
+            },
+            signed=True,
+            idempotent=True,
+        )
+
+    async def _acknowledge_policy(self, agent_id: str, sha256: str, verified: bool) -> None:
+        """:meth:`acknowledge_policy`, once per applied hash and never raising."""
+        key = (agent_id, sha256)
+        if key in self._policy_acked:
+            return
+        self._policy_acked.add(key)
+        try:
+            await asyncio.wait_for(
+                self.acknowledge_policy(agent_id, sha256=sha256, signature_verified=verified),
+                _POLICY_CALL_TIMEOUT_S,
+            )
+        except CoriqoAgentsError as exc:
+            if exc.status_code != 404:  # 404: an older server, or a hash it never served
+                self._policy_acked.discard(key)
+            log.debug("coriqo: policy acknowledgement not recorded: %s", exc)
+        except Exception as exc:  # noqa: BLE001 - tried again at the next refresh
+            self._policy_acked.discard(key)
+            log.debug("coriqo: policy acknowledgement not sent: %s", exc)
 
     async def open_control_stream(
         self, *, last_event_id: str | None = None, read_timeout_s: float = 60.0

@@ -600,6 +600,7 @@ async def test_captured_arguments_are_counted_and_never_shipped(tmp_path, record
     assert "DE89370400440532013000" not in wire_blob
     assert "sk-live-secret" not in wire_blob
     assert set(sent[0]["verdicts"][0]) == {
+        "arguments_sha256",  # a digest only, sent when arguments are captured
         "tool",
         "verdict",
         "reason",

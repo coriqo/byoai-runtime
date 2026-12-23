@@ -1891,6 +1891,40 @@ leaves the process. **With the flag off, an approval cannot sign off an
 above-limit action in Coriqo**: Coriqo has no approved amount to compare
 against, and the sign-off check reports it as a miss.
 
+**Signed policy (`coriqo.policy.v1`).** A Coriqo that signs mandates sends
+three headers with each one: the SHA-256 of the RFC 8785 form of the response
+body (without `served_at`), a signature over that hash and the agent id
+(Ed25519 or ES256), and the signing key id. The runtime recomputes the hash,
+verifies the signature, and pins the public key on first use in
+`policy_key_pins.json` beside the device key (normally `BYOAI_RECORDER_DIR`).
+It then acknowledges the hash to Coriqo, with its version and whether the
+signature verified. There is nothing to switch on.
+
+- A server that never sends the headers behaves as before.
+- Once a signature from a server has verified, a missing or bad one refuses
+  calls that declare an asset, where the policy limits assets or payments
+  (reason `policy_unverified`, under `observe` and `fail_open` too). The limits
+  of the last verified policy still count. Other calls are not affected, the
+  refusal is not latched, and it lifts at the next refresh that verifies.
+- A pinned `key_id` is never replaced. A different key offered under it is not
+  accepted and is listed under `changes` in the pin file, as is a new key id.
+  If Coriqo's key really was replaced under the same id, check that with your
+  Coriqo administrator, then delete the pin file.
+- A pin file that exists and cannot be read is left alone and counts as a
+  failed verification.
+- A failure to fetch keys or to acknowledge never delays or blocks a decision.
+  Each call is retried within the client's retry policy and bounded to 20 s.
+
+**What a verdict records.** Where there is something to say, a verdict also
+carries `policy_sha256` (the policy it was decided against), `amount_usd` (the
+declared amount, as a decimal string), `approval_request_id` and
+`arguments_sha256` (SHA-256 of the canonical JSON arguments, never the
+arguments). `@governed_tool` hashes arguments only with
+`capture_arguments=True`; the proxy and `coriqo-mcp` hash the tool call's
+input. `amount_usd` is left out under `hash-only`, and on an approved call it
+is sent only under `full`, as described above. An older Coriqo ignores all
+four.
+
 **Enforced budgets: cost, call-rate, and step ceilings.** Three more mandate
 fields — `max_run_cost_usd`, `max_calls_per_minute`, `max_run_steps` — are
 checked entirely locally, no I/O, right alongside suspension: a breach

@@ -409,6 +409,11 @@ class ProxyEnforcer:
                 return ProxyDecision(verdict, allowed=False)
             return ProxyDecision(verdict, allowed=True)
 
+        if verdict.reason == Reason.POLICY_UNVERIFIED:
+            self._record(verdict, action, principal, digest=digest, pin=pin)
+            log.warning("coriqo: withheld a tool call at the proxy - %s", _operator_detail(verdict))
+            return ProxyDecision(verdict, allowed=False)
+
         recorded = latch.record(self._run_id, principal, verdict, version)
         self._record(verdict, action, principal, latched=recorded, digest=digest, pin=pin)
         log.warning(
@@ -431,6 +436,7 @@ class ProxyEnforcer:
         common: dict[str, Any] = {
             "mandate_version_id": verdict.mandate_version_id,
             "snapshot_age_s": verdict.snapshot_age_s,
+            "policy_sha256": verdict.policy_sha256,
             "tool": verdict.tool,
             "posture": verdict.posture,
             "enforcement": verdict.enforcement,
@@ -496,6 +502,7 @@ class ProxyEnforcer:
             principal=principal,
             argument_count=None if action.arguments is None else len(action.arguments),
             arguments=action.arguments,
+            asset=action.asset,
             arguments_sha256=digest,
             pin_status=None if pin is None else pin.status,
             definition_sha256=None if pin is None else pin.definition_sha256,

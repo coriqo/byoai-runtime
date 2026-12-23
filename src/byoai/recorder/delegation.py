@@ -371,6 +371,8 @@ class DelegatedGate(MandateGate):
             if not upstream.allowed:
                 return replace(
                     upstream,
+                    # The delegator's policy, not one this agent was sent.
+                    policy_sha256=None,
                     detail=(
                         f"{upstream.detail}; refused for "
                         f"{self._scope.agent_id or '?'} acting under delegation "
@@ -394,6 +396,7 @@ class DelegatedGate(MandateGate):
         fields = {
             "mandate_version_id": self._scope.mandate_version_id,
             "snapshot_age_s": base.snapshot_age_s,
+            "policy_sha256": base.policy_sha256,
             "tool": action.tool,
             "posture": base.posture,
             "enforcement": self._scope.enforcement,
