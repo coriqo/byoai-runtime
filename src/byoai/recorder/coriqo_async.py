@@ -114,8 +114,10 @@ __all__ = [
 log = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT = 10.0
-#: Overall bound on a policy key fetch or acknowledgement, retries included.
-_POLICY_CALL_TIMEOUT_S = 20.0
+#: Overall bounds, retries included. A key fetch holds up the refresh it belongs
+#: to (a suspension may be in it), so it gets less than the acknowledgement.
+_POLICY_KEYS_TIMEOUT_S = 5.0
+_POLICY_ACK_TIMEOUT_S = 20.0
 _LIST_PAGE_SIZE = 200  # Coriqo caps `limit` at 200 on GET /api/v1/agents.
 
 #: Path prefix Coriqo serves with device-signed auth. Requests below it are
@@ -397,6 +399,8 @@ class AsyncCoriqoAgentsClient:
             self.fetch_policy_keys,
         )
         self._policy_acked: set[tuple[str, str]] = set()
+        #: Hash of the last verified policy per agent, to compare a 304 against.
+        self._policy_held: dict[str, str] = {}
 
         if http_client is not None:
             self._client = http_client
@@ -811,14 +815,26 @@ class AsyncCoriqoAgentsClient:
         )
         new_etag = headers.get("etag") or etag
         if status == 304:
+            named = headers.get("x-coriqo-policy-sha256")
+            if etag and named and named != self._policy_held.get(coriqo_agent_id):
+                # The ETag does not cover every byte of the body, and a server may
+                # start signing: the policy in hand is not the one named here.
+                try:
+                    return await self.fetch_mandate_conditional(coriqo_agent_id)
+                except Exception as exc:  # noqa: BLE001 - the 304 itself still stands
+                    log.debug("coriqo: could not fetch the policy a 304 named: %s", exc)
             return None, new_etag
         if not isinstance(body, dict):
             raise CoriqoAgentsError(status, "mandate response was not an object")
         check = await self._policy.check(coriqo_agent_id, body, headers)
         if check == PolicyCheck():
             return body, new_etag
+        if check.verified and check.sha256 is not None:
+            self._policy_held[coriqo_agent_id] = check.sha256
         acknowledge = None
-        if check.sha256 is not None:
+        # Coriqo keeps the first acknowledgement of a hash for good, so none is
+        # sent while the key that would settle the signature cannot be fetched.
+        if check.sha256 is not None and not check.undecided:
             acknowledge = functools.partial(
                 self._acknowledge_policy, coriqo_agent_id, check.sha256, check.verified
             )
@@ -831,7 +847,7 @@ class AsyncCoriqoAgentsClient:
             self._request(
                 "GET", f"{ENFORCEMENT_PREFIX}/policy-keys", signed=True, idempotent=True
             ),
-            _POLICY_CALL_TIMEOUT_S,
+            _POLICY_KEYS_TIMEOUT_S,
         )
         keys = body.get("keys") if isinstance(body, dict) else None
         return [k for k in keys if isinstance(k, dict)] if isinstance(keys, list) else []
@@ -862,7 +878,7 @@ class AsyncCoriqoAgentsClient:
         try:
             await asyncio.wait_for(
                 self.acknowledge_policy(agent_id, sha256=sha256, signature_verified=verified),
-                _POLICY_CALL_TIMEOUT_S,
+                _POLICY_ACK_TIMEOUT_S,
             )
         except CoriqoAgentsError as exc:
             if exc.status_code != 404:  # 404: an older server, or a hash it never served

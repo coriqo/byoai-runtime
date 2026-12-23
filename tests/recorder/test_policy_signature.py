@@ -244,3 +244,123 @@ def test_an_unreadable_pin_file_is_not_replaced_and_refuses_payments(tmp_path):
     refresh(gate)
     assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
     assert (tmp_path / "pins.json").read_text() == "{not json"
+
+
+def test_a_first_signature_on_a_304_is_fetched_verified_and_acknowledged(tmp_path):
+    """The server starts signing while this host holds an unsigned, unchanged mandate."""
+    server = Server()
+    server.signing = False
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.signing = server.not_modified = True
+    refresh(gate)
+    refresh(gate)
+    assert gate.decide(PAY).policy_sha256 == ps.policy_sha256(server.body)
+    assert [a["signature_verified"] for a in server.acks] == [True]
+
+
+def test_a_304_naming_another_policy_than_the_one_held_fetches_it(tmp_path):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.not_modified = True
+    server.body["new_field"] = 1  # changes the body, not the ETag
+    refresh(gate)
+    assert gate.decide(PAY).policy_sha256 == ps.policy_sha256(server.body)
+    assert len(server.acks) == 2
+
+
+def test_an_agent_never_verified_here_is_refused_payments_even_with_no_limits(tmp_path):
+    server = Server()
+    refresh(_gate(server, tmp_path))
+    scope = json.loads((tmp_path / "pins.json").read_text())
+    scope[f"{BASE}|acme"]["limits"] = {}
+    (tmp_path / "pins.json").write_text(json.dumps(scope))
+    server.signing = False
+    del server.body["max_transaction_usd"]
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
+    assert isinstance(gate.decide("search"), Allow)
+
+
+def test_a_policy_verified_as_unlimited_still_lets_assets_move_when_unsigned(tmp_path):
+    server = Server()
+    del server.body["max_transaction_usd"]
+    refresh(_gate(server, tmp_path))
+    server.signing = False
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    assert isinstance(gate.decide(PAY), Allow)
+
+
+def _signed_headers(key, body) -> dict[str, str]:
+    sha = ps.policy_sha256(body)
+    return {
+        "x-coriqo-policy-sha256": sha,
+        "x-coriqo-policy-signature": base64.b64encode(
+            key.sign(ps.signed_message(body["agent_id"], sha))).decode(),
+        "x-coriqo-policy-key": "ed25519;k1",
+    }
+
+
+def test_agents_checked_at_once_share_one_key_fetch_and_all_verify(tmp_path):
+    key = Ed25519PrivateKey.generate()
+    fetches = []
+
+    async def fetch():
+        fetches.append(1)
+        await asyncio.sleep(0.01)
+        return [{"key_id": "k1", "algorithm": "ed25519", "public_key_pem": _pem(key)}]
+
+    async def go():
+        verifier = ps.PolicyVerifier(tmp_path / "pins.json", "s", fetch)
+        bodies = [{"agent_id": a} for a in ("a", "b", "c")]
+        return await asyncio.gather(
+            *(verifier.check(b["agent_id"], b, _signed_headers(key, b)) for b in bodies))
+
+    assert [c.verified for c in asyncio.run(go())] == [True] * 3
+    assert len(fetches) == 1
+
+
+def test_a_failed_key_fetch_is_not_acknowledged_as_a_bad_signature(tmp_path):
+    """Coriqo keeps the first acknowledgement of a hash for good."""
+    server = Server()
+    server.keys_status = 503
+    client = _client(server, tmp_path)
+    now = [0.0]
+    client._policy._clock = lambda: now[0]
+    gate = MandateGate(coriqo_mandate_source(client, AGENT), agent_id=AGENT)
+    refresh(gate)
+    now[0] = 30.0  # inside the refetch pause: still not known
+    refresh(gate)
+    assert server.acks == []
+    server.keys_status = 200
+    now[0] = 100.0
+    refresh(gate)
+    assert [a["signature_verified"] for a in server.acks] == [True]
+
+
+def test_pins_that_cannot_be_saved_still_hold_in_this_process(tmp_path, monkeypatch):
+    (tmp_path / "pins.json").write_text("{}")
+
+    def refuse(*_a):
+        raise OSError("read-only")
+
+    server = Server()
+    gate = _gate(server, tmp_path)
+    monkeypatch.setattr(ps.os, "replace", refuse)
+    refresh(gate)
+    server.signing = False
+    refresh(gate)
+    assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
+
+
+def test_a_body_that_cannot_be_hashed_changes_nothing_before_a_first_signature(tmp_path):
+    async def none():
+        return []
+
+    verifier = ps.PolicyVerifier(tmp_path / "pins.json", "s", none)
+    headers = {"x-coriqo-policy-sha256": "0" * 64}
+    check = asyncio.run(verifier.check("a", {"agent_id": "a", "n": float("nan")}, headers))
+    assert check.problem is None

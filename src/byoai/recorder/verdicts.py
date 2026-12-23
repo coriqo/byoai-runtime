@@ -239,7 +239,7 @@ def provenance_fields(
     elif asset is not None and approval_payload_mode() is not PayloadMode.HASH_ONLY:
         amount = _opt_amount(asset.get("amount_usd"))
     if amount is not None and amount >= 0:
-        text = str(Decimal(str(amount)))
+        text = str(Decimal(str(amount)).copy_abs())  # Coriqo refuses "-0.0"
         if len(text) <= _MAX_AMOUNT_CHARS:
             out["amount_usd"] = text
     if isinstance(verdict, RequireApproval):

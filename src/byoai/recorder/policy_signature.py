@@ -14,19 +14,23 @@ The rules:
 * Once a valid signature has been seen for a server, a missing or bad one is a
   ``problem``: the gate then refuses calls that move an asset. The payment and
   asset limits of the last verified policy still count, so stripping them from
-  an unsigned answer lifts nothing.
+  an unsigned answer lifts nothing. An agent with no verified policy on record
+  is treated as limited.
 
 No method here raises into a refresh.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import time
+import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -75,6 +79,8 @@ class PolicyCheck:
     #: Limits of the last verified policy, held while ``problem`` is set.
     held_payments: bool = False
     held_assets: bool = False
+    #: The signing key could not be fetched, so the signature is not judged yet.
+    undecided: bool = False
 
 
 class SignedPolicy(dict):
@@ -147,18 +153,24 @@ class PolicyVerifier:
         self._fetch_keys = fetch_keys
         self._clock = clock
         self._asked: dict[str, float] = {}
-        #: Used when the pin file cannot be written, so the process still pins.
-        self._memory: dict[str, Any] = {}
+        #: Set while the pin file cannot be written, so the process still pins.
+        self._unsaved: dict[str, Any] | None = None
+        #: Key ids whose last fetch failed.
+        self._unfetched: set[str] = set()
+        #: Agents checked at once share one key fetch.
+        self._fetching = asyncio.Lock()
 
     # -- the pin file ------------------------------------------------------
 
     def _load(self) -> tuple[dict[str, Any], bool]:
         """``(document, readable)``. A file that exists and cannot be read is
         left alone: overwriting it would silently pin again."""
+        if self._unsaved is not None:
+            return self._unsaved, True
         try:
             raw = self._path.read_text(encoding="utf-8")
         except FileNotFoundError:
-            return dict(self._memory), True
+            return {}, True
         except (OSError, UnicodeError):
             return {}, False
         try:
@@ -168,13 +180,16 @@ class PolicyVerifier:
         return (doc, True) if isinstance(doc, dict) else ({}, False)
 
     def _save(self, doc: dict[str, Any]) -> None:
-        self._memory = doc
-        tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
+        tmp = self._path.with_name(f"{self._path.name}.{uuid.uuid4().hex}.tmp")
         try:
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp.write_text(json.dumps(doc, indent=2, sort_keys=True), encoding="utf-8")
             os.replace(tmp, self._path)
+            self._unsaved = None
         except OSError as exc:
+            self._unsaved = doc
+            with contextlib.suppress(OSError):
+                tmp.unlink()
             log.warning("coriqo: could not save the policy key pins to %s: %s", self._path, exc)
 
     # -- checking ----------------------------------------------------------
@@ -202,7 +217,12 @@ class PolicyVerifier:
         if not sent and not seen:
             return PolicyCheck()
 
-        sha = policy_sha256(body) if sent else None
+        sha = None
+        if sent:
+            try:
+                sha = policy_sha256(body)
+            except (ValueError, OverflowError) as exc:
+                log.warning("coriqo: could not hash the policy for agent %s: %s", agent_id, exc)
         served = sha is not None and sha == claimed
         problem = None
         verified = False
@@ -231,7 +251,9 @@ class PolicyVerifier:
             problem = None  # nothing was ever verified here: behave as before
         if problem:
             log.warning("coriqo: policy not verified for agent %s: %s", agent_id, problem)
-        held = entry.get("limits", {}).get(agent_id, {}) if problem else {}
+        # Nothing on record for this agent: its real limits are unknown, so held.
+        unknown = {"payments": True, "assets": True}
+        held = entry.get("limits", {}).get(agent_id, unknown) if problem else {}
         return PolicyCheck(
             sha256=sha,
             served=served,
@@ -239,17 +261,30 @@ class PolicyVerifier:
             problem=problem,
             held_payments=bool(held.get("payments")),
             held_assets=bool(held.get("assets")),
+            undecided=not verified and key_id in self._unfetched,
         )
 
+    def _pin(self, key_id: str) -> Mapping[str, Any] | None:
+        doc, _ = self._load()
+        return (doc.get(self._scope) or {}).get("keys", {}).get(key_id)
+
     async def _verify(self, algorithm: str, key_id: str, signature: str, message: bytes) -> bool:
-        doc, readable = self._load()
-        if not readable:
-            return False
-        pin = (doc.get(self._scope) or {}).get("keys", {}).get(key_id)
-        if pin and pin["algorithm"] == algorithm and verify_signature(
-            algorithm, pin["public_key_pem"], signature, message
-        ):
+        def by_pin() -> bool:
+            pin = self._pin(key_id)
+            return bool(pin) and pin["algorithm"] == algorithm and verify_signature(
+                algorithm, pin["public_key_pem"], signature, message
+            )
+
+        if by_pin():
             return True
+        async with self._fetching:
+            # Another agent's check may have pinned the key while this one waited.
+            return by_pin() or await self._verify_offered(algorithm, key_id, signature, message)
+
+    async def _verify_offered(
+        self, algorithm: str, key_id: str, signature: str, message: bytes
+    ) -> bool:
+        pin = self._pin(key_id)
         offered = await self._offered(key_id)
         if offered is None:
             return False
@@ -280,8 +315,10 @@ class PolicyVerifier:
         self._asked[key_id] = now
         try:
             keys = await self._fetch_keys()
+            self._unfetched.discard(key_id)
             return next((k for k in keys if k.get("key_id") == key_id), None)
         except Exception as exc:  # noqa: BLE001 - an older server has no key route
+            self._unfetched.add(key_id)
             log.warning("coriqo: could not fetch the policy signing keys: %s", exc)
             return None
 

@@ -127,3 +127,10 @@ def test_arguments_that_cannot_be_hashed_canonically_are_left_out(outbox):
     Interposer(gate_with()).decide_call(
         {"params": {"name": "search", "arguments": {"n": float("nan")}}})
     assert "arguments_sha256" not in _bodies(outbox)[0]
+
+
+def test_negative_zero_is_sent_as_an_amount_coriqo_accepts(outbox):
+    """"-0.0" fails Coriqo's pattern and would refuse the whole batch."""
+    gate = _signed(max_transaction_usd=100)
+    ProxyEnforcer(gate, run_id="r1").decide("search", arguments={"amount_usd": -0.0})
+    assert _bodies(outbox)[0]["amount_usd"] == "0.0"

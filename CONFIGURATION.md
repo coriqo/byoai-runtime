@@ -1904,7 +1904,8 @@ signature verified. There is nothing to switch on.
 - Once a signature from a server has verified, a missing or bad one refuses
   calls that declare an asset, where the policy limits assets or payments
   (reason `policy_unverified`, under `observe` and `fail_open` too). The limits
-  of the last verified policy still count. Other calls are not affected, the
+  of the last verified policy still count, and an agent with no verified policy
+  on this host is treated as limited. Other calls are not affected, the
   refusal is not latched, and it lifts at the next refresh that verifies.
 - A pinned `key_id` is never replaced. A different key offered under it is not
   accepted and is listed under `changes` in the pin file, as is a new key id.
@@ -1912,8 +1913,11 @@ signature verified. There is nothing to switch on.
   Coriqo administrator, then delete the pin file.
 - A pin file that exists and cannot be read is left alone and counts as a
   failed verification.
-- A failure to fetch keys or to acknowledge never delays or blocks a decision.
-  Each call is retried within the client's retry policy and bounded to 20 s.
+- A failure to fetch keys or to acknowledge never fails a refresh. Both are
+  retried within the client's retry policy. A key fetch happens inside the
+  refresh, takes at most 5 s and is tried at most once a minute per key; the
+  acknowledgement runs in the background, for at most 20 s. While the key
+  cannot be fetched, nothing is acknowledged.
 
 **What a verdict records.** Where there is something to say, a verdict also
 carries `policy_sha256` (the policy it was decided against), `amount_usd` (the
