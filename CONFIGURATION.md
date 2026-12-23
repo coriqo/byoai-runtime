@@ -1914,8 +1914,8 @@ on.
 - A verified policy with a lower sequence number than one already verified
   here, or the same number with another hash, is never applied. A newer
   verified policy already in memory stays in use, and the refresh counts as
-  failed. With none in memory (after a restart), calls that declare an asset
-  are refused as above.
+  failed. With none in memory (after a restart), every call that declares an
+  asset is refused, whether or not the policy limits assets.
 
 **Approving a new signing key.** Once one key is pinned, a policy signed under
 another `key_id` is not trusted. The offered key is written under `pending` in
@@ -1932,6 +1932,11 @@ numbers Coriqo sends, and this host then refuses them as older. Once your
 Coriqo administrator confirms the restore, remove the agent's entry under `seq`
 in the pin file. The next refresh records the number Coriqo now sends. Leave
 `keys` and `limits` in place.
+
+Processes that share a pin file take turns through `policy_key_pins.json.lock`
+(not on Windows: give each process its own `BYOAI_RECORDER_DIR` there). If the
+log says the pins could not be saved, that process keeps them in memory and
+reads your edits to the file only after a restart.
 
 A failure to fetch keys or to acknowledge never fails a refresh. Both are
 retried within the client's retry policy. A key fetch happens inside the

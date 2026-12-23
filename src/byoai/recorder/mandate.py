@@ -1128,6 +1128,16 @@ MandateSource = Callable[
 ]
 
 
+def _newer(held: PolicyCheck, offered: PolicyCheck) -> bool:
+    """Whether the verified policy in hand outranks the stale one offered. It may
+    not: another process on this host can have verified a later one than either."""
+    if held.sequence is None or offered.sequence is None:
+        return False
+    return held.sequence > offered.sequence or (
+        held.sequence == offered.sequence and held.sha256 != offered.sha256
+    )
+
+
 def coriqo_mandate_source(client: Any, coriqo_agent_id: str) -> MandateSource:
     """Adapt an :class:`AsyncCoriqoAgentsClient` to :data:`MandateSource`."""
 
@@ -2284,6 +2294,7 @@ class MandateGate:
             and held is not None
             and held.policy is not None
             and held.policy.verified
+            and _newer(held.policy, check)
         ):
             # A failed refresh: the newer policy stays, and is not made fresher.
             raise MandateError(check.problem)

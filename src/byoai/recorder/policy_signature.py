@@ -40,13 +40,18 @@ import os
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from .canonical import canonicalize
+
+try:  # POSIX only; elsewhere two processes sharing one pin file are not kept apart.
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None  # type: ignore[assignment]
 
 __all__ = [
     "CONTRACT",
@@ -199,6 +204,23 @@ class PolicyVerifier:
             return {}, False
         return (doc, True) if well_formed else ({}, False)
 
+    @contextlib.contextmanager
+    def _locked(self) -> Iterator[None]:
+        """Holds the pin file from reading it to saving it, so that processes
+        sharing it do not undo each other's changes. Not reentrant, and never
+        held across an await. A folder that cannot be written to has no lock."""
+        handle = None
+        if fcntl is not None:
+            with contextlib.suppress(OSError):
+                self._path.parent.mkdir(parents=True, exist_ok=True)
+                handle = open(self._path.with_name(self._path.name + ".lock"), "a")  # noqa: SIM115
+                fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            if handle is not None:
+                handle.close()  # releases the lock
+
     def _save(self, doc: dict[str, Any]) -> None:
         tmp = self._path.with_name(f"{self._path.name}.{uuid.uuid4().hex}.tmp")
         try:
@@ -277,26 +299,28 @@ class PolicyVerifier:
             if not verified:
                 problem = self._why_not(key_id)
 
-        doc, readable = self._load()  # _verify may have pinned a key
-        entry = doc.get(self._scope) or {}
-        if not readable:
-            verified, seen, problem = False, True, unreadable
-        elif verified:
-            last = entry.get("seq", {}).get(agent_id)
-            if last and (seq < last["seq"] or (seq == last["seq"] and sha != last["sha256"])):
-                verified, stale, seen = False, True, True
-                problem = (
-                    f"the policy has sequence number {seq} and is not applied: this computer "
-                    f"has verified number {last['seq']} for this agent (see {self._path})"
-                )
-            else:
-                entry = doc.setdefault(self._scope, {})
-                limits, record = _limits(body), {"seq": seq, "sha256": sha}
-                known = entry.setdefault("limits", {})
-                numbers = entry.setdefault("seq", {})
-                if known.get(agent_id) != limits or numbers.get(agent_id) != record:
-                    known[agent_id], numbers[agent_id] = limits, record
-                    self._save(doc)
+        with self._locked():
+            doc, readable = self._load()  # _verify, or another process, may have pinned a key
+            entry = doc.get(self._scope) or {}
+            seen = seen or _seen(entry)
+            if not readable:
+                verified, seen, problem = False, True, unreadable
+            elif verified:
+                last = entry.get("seq", {}).get(agent_id)
+                if last and (seq < last["seq"] or (seq == last["seq"] and sha != last["sha256"])):
+                    verified, stale, seen = False, True, True
+                    problem = (
+                        f"the policy has sequence number {seq} and is not applied: this computer "
+                        f"has verified number {last['seq']} for this agent (see {self._path})"
+                    )
+                else:
+                    entry = doc.setdefault(self._scope, {})
+                    limits, record = _limits(body), {"seq": seq, "sha256": sha}
+                    known = entry.setdefault("limits", {})
+                    numbers = entry.setdefault("seq", {})
+                    if known.get(agent_id) != limits or numbers.get(agent_id) != record:
+                        known[agent_id], numbers[agent_id] = limits, record
+                        self._save(doc)
         if not seen or verified:
             problem = None  # nothing was ever verified here: behave as before
         if problem:
@@ -304,6 +328,8 @@ class PolicyVerifier:
         # Nothing on record for this agent: its real limits are unknown, so held.
         unknown = {"payments": True, "assets": True}
         held = entry.get("limits", {}).get(agent_id, unknown) if problem else {}
+        if stale:
+            held = unknown  # never applied, so nothing it or an older record allows counts
         return PolicyCheck(
             sha256=sha,
             served=served,
@@ -349,6 +375,18 @@ class PolicyVerifier:
         offered = await self._offered(key_id)
         if offered is None:
             return False
+        with self._locked():
+            return self._settle(algorithm, key_id, signature, message, offered)
+
+    def _settle(
+        self,
+        algorithm: str,
+        key_id: str,
+        signature: str,
+        message: bytes,
+        offered: Mapping[str, Any],
+    ) -> bool:
+        """Pin, refuse or set aside the offered key. Called under the file lock."""
         offered_algorithm = str(offered.get("algorithm"))
         pem = str(offered.get("public_key_pem"))
         # Read after the fetch: another process may have pinned a key meanwhile.

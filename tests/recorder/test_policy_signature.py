@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import httpx
@@ -470,6 +471,7 @@ def test_a_key_pinned_during_a_fetch_is_not_overwritten(tmp_path):
     body = {"agent_id": "a"}
     check = asyncio.run(verifier.check("a", body, _signed_headers(key, body)))
     assert not check.verified
+    assert check.problem and check.held_payments  # this server is now known to sign
     assert json.loads((tmp_path / "pins.json").read_text())["s"]["keys"]["k1"] == pinned
 
 
@@ -577,3 +579,54 @@ def test_a_missing_or_altered_sequence_does_not_verify(tmp_path, value):
     refresh(gate)
     assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
     assert _pins(tmp_path)["seq"][AGENT]["seq"] == 1
+
+
+def test_an_older_policy_is_refused_payments_even_when_the_newest_had_no_limits(tmp_path):
+    server = Server()
+    del server.body["max_transaction_usd"]
+    server.seq = 4
+    refresh(_gate(server, tmp_path))
+    server.replay_seq = 3
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    _assert_payments_refused(gate)
+
+
+def test_a_held_policy_older_than_the_one_offered_is_not_kept_as_the_newer(tmp_path):
+    """Another process on this host verified number 9; this one holds 1 and is sent 2."""
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    _edit_pins(tmp_path, lambda s: s["seq"].update({AGENT: {"seq": 9, "sha256": "0" * 64}}))
+    server.body["allowed_tools"] = ["pay", "search", "new"]
+    refresh(gate)
+    _assert_payments_refused(gate)
+    assert _pins(tmp_path)["seq"][AGENT]["seq"] == 9
+
+
+def test_two_writers_of_one_pin_file_do_not_lose_each_others_numbers(tmp_path):
+    key = Ed25519PrivateKey.generate()
+    path = tmp_path / "pins.json"
+    agents = [f"agent-{n}" for n in range(8)]
+
+    async def fetch():
+        return [{"key_id": "k1", "algorithm": "ed25519", "public_key_pem": _pem(key)}]
+
+    def work(agent):  # its own verifier, as another process would have
+        verifier = ps.PolicyVerifier(path, "s", fetch)
+        for seq in range(1, 16):
+            body = {"agent_id": agent, "n": seq}
+            sha = ps.policy_sha256(body)
+            signature = key.sign(ps.signed_message(agent, seq, sha))
+            check = asyncio.run(verifier.check(agent, body, {
+                "x-coriqo-policy-sha256": sha,
+                "x-coriqo-policy-signature": base64.b64encode(signature).decode(),
+                "x-coriqo-policy-key": "ed25519;k1",
+                "x-coriqo-policy-sequence": str(seq),
+            }))
+            assert check.verified
+
+    with ThreadPoolExecutor(len(agents)) as pool:
+        list(pool.map(work, agents))
+    recorded = json.loads(path.read_text())["s"]["seq"]
+    assert {a: r["seq"] for a, r in recorded.items()} == dict.fromkeys(agents, 15)
