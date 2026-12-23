@@ -1138,6 +1138,82 @@ def _newer(held: PolicyCheck, offered: PolicyCheck) -> bool:
     )
 
 
+def _both(held: Any, offered: Any, pick: Callable[[Any, Any], Any]) -> Any:
+    """``pick`` of two optional restrictions, where ``None`` restricts nothing."""
+    if held is None or offered is None:
+        return offered if held is None else held
+    return pick(held, offered)
+
+
+def _common(held: tuple[str, ...], offered: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(item for item in held if item in offered)
+
+
+_ON_VIOLATION_STRICTNESS = (
+    ViolationAction.ALERT_ONLY, ViolationAction.DENY, ViolationAction.DENY_AND_HALT_RUN,
+)
+
+
+def _tightened(held: MandateSnapshot, offered: MandateSnapshot) -> MandateSnapshot:
+    """``held`` with the restrictions of ``offered``, a policy that could not be
+    verified, and none of its permissions.
+
+    Every field not named here stays as held. That includes ``environment`` and
+    ``unreadable_keys``, which under ``fail_open`` let calls through, and the raw
+    payload. ``reassessment_required`` and a shorter ``max_staleness_s`` are taken
+    only under ``fail_closed``: under ``fail_open`` each makes :meth:`MandateGate.decide`
+    allow a call before it looks at the scope.
+    """
+    closed = Posture.FAIL_CLOSED in (held.enforcement_posture, offered.enforcement_posture)
+    attenuated = all(
+        (s.delegation_policy or "").lower() == DelegationPolicy.ATTENUATED for s in (held, offered)
+    )
+    # A held depth that could not be read means no delegation, so no offered number replaces it.
+    unreadable_depth = held.max_delegation_depth is None and held.raw.get("max_delegation_depth") is not None
+    denied = {k: v for k, v in offered.resolved_approvals.items() if v == "denied"}
+    return replace(
+        held,
+        received_at=offered.received_at,
+        policy=offered.policy and replace(offered.policy, served=False),
+        status=offered.status if offered.suspended and not held.suspended else held.status,
+        allowed_tools=_both(held.allowed_tools, offered.allowed_tools, _common),
+        prohibited_tools=tuple(dict.fromkeys(held.prohibited_tools + offered.prohibited_tools)),
+        # Only for a tool already permitted: naming another would open a path to it.
+        approval_required_tools=tuple(dict.fromkeys(
+            held.approval_required_tools
+            + tuple(t for t in offered.approval_required_tools if held.permits(t))
+        )),
+        resolved_approvals={**held.resolved_approvals, **denied},
+        max_run_cost_usd=_both(held.max_run_cost_usd, offered.max_run_cost_usd, min),
+        max_calls_per_minute=_both(held.max_calls_per_minute, offered.max_calls_per_minute, min),
+        max_run_steps=_both(held.max_run_steps, offered.max_run_steps, min),
+        max_transaction_usd=_both(held.max_transaction_usd, offered.max_transaction_usd, min),
+        max_transaction_usd_per_day=_both(
+            held.max_transaction_usd_per_day, offered.max_transaction_usd_per_day, min
+        ),
+        delegation_policy=held.delegation_policy if attenuated else DelegationPolicy.NONE,
+        max_delegation_depth=None if unreadable_depth else _both(
+            held.max_delegation_depth, offered.max_delegation_depth, min
+        ),
+        max_staleness_s=(
+            min(held.max_staleness_s, offered.max_staleness_s) if closed else held.max_staleness_s
+        ),
+        stop_grace_s=_both(held.stop_grace_s, offered.stop_grace_s, min),
+        asset_classes=_both(held.asset_classes, offered.asset_classes, _common),
+        venues=_both(held.venues, offered.venues, _common),
+        mandate_enforcement=(
+            offered.mandate_enforcement if held.observing else held.mandate_enforcement
+        ),
+        enforcement_posture=Posture.FAIL_CLOSED if closed else held.enforcement_posture,
+        on_violation=max(
+            (held.on_violation, offered.on_violation), key=_ON_VIOLATION_STRICTNESS.index
+        ),
+        reassessment_required=held.reassessment_required or (closed and offered.reassessment_required),
+        tool_pins=offered.tool_pins if held.tool_pins is None else held.tool_pins,
+        tool_pin_policy=offered.tool_pin_policy if held.tool_pins is None else held.tool_pin_policy,
+    )
+
+
 def coriqo_mandate_source(client: Any, coriqo_agent_id: str) -> MandateSource:
     """Adapt an :class:`AsyncCoriqoAgentsClient` to :data:`MandateSource`."""
 
@@ -1421,6 +1497,11 @@ class MandateGate:
             )
         with self._lock:
             previous = self._snapshot
+            if previous is not None and check is not None and check.problem:
+                # It may restrict what the policy in hand allows, never widen it.
+                # No ETag: the next fetch must bring the whole policy again.
+                snapshot = _tightened(previous, snapshot)
+                etag = None
             self._snapshot = snapshot
             self._etag = etag
             self._last_refresh_error = None

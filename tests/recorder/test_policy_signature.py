@@ -657,3 +657,69 @@ def test_after_a_replay_payments_are_refused_once_the_held_policy_ages_out(tmp_p
     refresh(gate)
     gate._clock = clock
     assert isinstance(gate.decide(PAY), Allow)
+
+
+def test_an_unverifiable_policy_cannot_widen_what_the_held_one_allows(tmp_path):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.signing = False
+    server.body |= {
+        "allowed_tools": ["pay", "search", "delete_account"], "approval_required_tools": ["wire"],
+        "resolved_approvals": {"x": "approved"}, "mandate_enforcement": "observe",
+        "max_transaction_usd": 1_000_000.0, "max_staleness_s": 86400, "mandate_version_id": "mv-9",
+    }
+    refresh(gate)
+    held = gate.snapshot
+    assert held.allowed_tools == ("pay", "search")
+    assert held.approval_required_tools == () and held.resolved_approvals == {}
+    assert (held.mandate_enforcement, held.max_transaction_usd, held.max_staleness_s) == ("enforce", 100.0, 60)
+    assert held.mandate_version_id == "mv-1"
+    assert isinstance(gate.decide("delete_account"), Deny)
+    assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
+
+
+def test_an_unverifiable_policy_can_still_restrict(tmp_path):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.signing = False
+    server.body |= {"status": "suspended", "allowed_tools": ["search"], "prohibited_tools": ["pay"]}
+    refresh(gate)
+    assert gate.decide("search").reason == Reason.AGENT_SUSPENDED
+    assert gate.snapshot.allowed_tools == ("search",) and gate.snapshot.prohibits("pay")
+
+
+def test_the_next_verified_policy_replaces_a_tightened_one(tmp_path):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.signing, server.not_modified = False, True
+    server.body |= {"status": "suspended"}
+    refresh(gate)
+    server.signing = True
+    server.body |= {"status": "active", "allowed_tools": ["pay", "search", "wire"]}
+    refresh(gate)
+    assert isinstance(gate.decide("wire"), Allow) and isinstance(gate.decide(PAY), Allow)
+
+
+@pytest.mark.parametrize("forged", [{"reassessment_required": True}, {"max_staleness_s": 0.000001}])
+def test_an_unverifiable_policy_cannot_switch_off_the_scope_check(tmp_path, forged):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.signing = False
+    server.body |= forged
+    refresh(gate)
+    assert isinstance(gate.decide("delete_account"), Deny)
+
+
+def test_an_unverifiable_policy_can_take_delegation_away(tmp_path):
+    server = Server()
+    server.body |= {"delegation_policy": "attenuated", "max_delegation_depth": 3}
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.signing = False
+    server.body |= {"delegation_policy": "none", "max_delegation_depth": 9}
+    refresh(gate)
+    assert (gate.snapshot.delegation_policy, gate.snapshot.max_delegation_depth) == ("none", 3)
