@@ -1160,8 +1160,16 @@ def _tightened(held: MandateSnapshot, offered: MandateSnapshot) -> MandateSnapsh
 
     Every field not named here stays as held. That includes ``environment`` and
     ``unreadable_keys``, which under ``fail_open`` let calls through, and the raw
-    payload.
+    payload. ``reassessment_required`` and a shorter ``max_staleness_s`` are taken
+    only under ``fail_closed``: under ``fail_open`` each makes :meth:`MandateGate.decide`
+    allow a call before it looks at the scope.
     """
+    closed = Posture.FAIL_CLOSED in (held.enforcement_posture, offered.enforcement_posture)
+    attenuated = all(
+        (s.delegation_policy or "").lower() == DelegationPolicy.ATTENUATED for s in (held, offered)
+    )
+    # A held depth that could not be read means no delegation, so no offered number replaces it.
+    unreadable_depth = held.max_delegation_depth is None and held.raw.get("max_delegation_depth") is not None
     denied = {k: v for k, v in offered.resolved_approvals.items() if v == "denied"}
     return replace(
         held,
@@ -1183,23 +1191,24 @@ def _tightened(held: MandateSnapshot, offered: MandateSnapshot) -> MandateSnapsh
         max_transaction_usd_per_day=_both(
             held.max_transaction_usd_per_day, offered.max_transaction_usd_per_day, min
         ),
-        max_delegation_depth=_both(held.max_delegation_depth, offered.max_delegation_depth, min),
-        max_staleness_s=min(held.max_staleness_s, offered.max_staleness_s),
+        delegation_policy=held.delegation_policy if attenuated else DelegationPolicy.NONE,
+        max_delegation_depth=None if unreadable_depth else _both(
+            held.max_delegation_depth, offered.max_delegation_depth, min
+        ),
+        max_staleness_s=(
+            min(held.max_staleness_s, offered.max_staleness_s) if closed else held.max_staleness_s
+        ),
         stop_grace_s=_both(held.stop_grace_s, offered.stop_grace_s, min),
         asset_classes=_both(held.asset_classes, offered.asset_classes, _common),
         venues=_both(held.venues, offered.venues, _common),
         mandate_enforcement=(
             offered.mandate_enforcement if held.observing else held.mandate_enforcement
         ),
-        enforcement_posture=(
-            Posture.FAIL_CLOSED
-            if Posture.FAIL_CLOSED in (held.enforcement_posture, offered.enforcement_posture)
-            else held.enforcement_posture
-        ),
+        enforcement_posture=Posture.FAIL_CLOSED if closed else held.enforcement_posture,
         on_violation=max(
             (held.on_violation, offered.on_violation), key=_ON_VIOLATION_STRICTNESS.index
         ),
-        reassessment_required=held.reassessment_required or offered.reassessment_required,
+        reassessment_required=held.reassessment_required or (closed and offered.reassessment_required),
         tool_pins=offered.tool_pins if held.tool_pins is None else held.tool_pins,
         tool_pin_policy=offered.tool_pin_policy if held.tool_pins is None else held.tool_pin_policy,
     )

@@ -701,3 +701,25 @@ def test_the_next_verified_policy_replaces_a_tightened_one(tmp_path):
     server.body |= {"status": "active", "allowed_tools": ["pay", "search", "wire"]}
     refresh(gate)
     assert isinstance(gate.decide("wire"), Allow) and isinstance(gate.decide(PAY), Allow)
+
+
+@pytest.mark.parametrize("forged", [{"reassessment_required": True}, {"max_staleness_s": 0.000001}])
+def test_an_unverifiable_policy_cannot_switch_off_the_scope_check(tmp_path, forged):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.signing = False
+    server.body |= forged
+    refresh(gate)
+    assert isinstance(gate.decide("delete_account"), Deny)
+
+
+def test_an_unverifiable_policy_can_take_delegation_away(tmp_path):
+    server = Server()
+    server.body |= {"delegation_policy": "attenuated", "max_delegation_depth": 3}
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.signing = False
+    server.body |= {"delegation_policy": "none", "max_delegation_depth": 9}
+    refresh(gate)
+    assert (gate.snapshot.delegation_policy, gate.snapshot.max_delegation_depth) == ("none", 3)
