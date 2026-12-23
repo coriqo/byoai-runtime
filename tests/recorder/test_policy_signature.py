@@ -630,3 +630,24 @@ def test_two_writers_of_one_pin_file_do_not_lose_each_others_numbers(tmp_path):
         list(pool.map(work, agents))
     recorded = json.loads(path.read_text())["s"]["seq"]
     assert {a: r["seq"] for a, r in recorded.items()} == dict.fromkeys(agents, 15)
+
+
+def test_after_a_replay_payments_are_refused_once_the_held_policy_ages_out(tmp_path):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.body["allowed_tools"] = ["pay", "search"]
+    refresh(gate)
+    server.body["allowed_tools"] = ["pay", "search", "delete"]
+    server.replay_seq = 1
+    assert asyncio.run(gate.refresh_safely()) is False
+    assert isinstance(gate.decide(PAY), Allow)  # still inside its budget
+
+    clock = gate._clock
+    gate._clock = lambda: clock() + 10_000
+    assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
+
+    server.replay_seq = None
+    refresh(gate)
+    gate._clock = clock
+    assert isinstance(gate.decide(PAY), Allow)

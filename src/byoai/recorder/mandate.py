@@ -1235,6 +1235,7 @@ class MandateGate:
         self._reported_approval_requests: OrderedDict[str, None] = OrderedDict()
         # Acknowledges the signed policy in hand; a no-op once it has landed.
         self._policy_ack: Callable[[], Awaitable[None]] | None = None
+        self._replayed: str | None = None
         self._ack_tasks: set[asyncio.Task[None]] = set()
         # AD-11: enforced budgets — local bookkeeping only, no I/O. A sliding
         # window of call timestamps for the rate ceiling; per-trajectory step
@@ -1656,13 +1657,12 @@ class MandateGate:
             )
 
         # A host that has verified a signature does not move money on a policy
-        # it cannot verify, under either posture or enforcement mode.
-        if (
-            snapshot.policy is not None
-            and snapshot.policy.problem
-            and action.asset is not None
-            and self.limits_assets()
-        ):
+        # it cannot verify, under either posture or enforcement mode. After a
+        # replayed older policy, the held one must not age into fail_open.
+        problem = None if snapshot.policy is None else snapshot.policy.problem
+        if problem is None and self._replayed and snapshot.is_stale(now):
+            problem = self._replayed
+        if problem and action.asset is not None and self.limits_assets():
             return Deny(
                 reason=Reason.POLICY_UNVERIFIED,
                 mandate_version_id=snapshot.mandate_version_id,
@@ -1672,7 +1672,7 @@ class MandateGate:
                 enforcement=snapshot.mandate_enforcement,
                 trajectory_id=action.trajectory_id,
                 step_index=action.step_index,
-                detail=snapshot.policy.problem,
+                detail=problem,
             )
 
         # TI-20: a mandate written for another environment is not a mandate
@@ -2282,6 +2282,7 @@ class MandateGate:
             else:
                 held = None
         if payload is None:
+            self._replayed = None
             self._lease_renewed_by_fetch()
             self._send_policy_ack()
             return held
@@ -2297,9 +2298,11 @@ class MandateGate:
             and _newer(held.policy, check)
         ):
             # A failed refresh: the newer policy stays, and is not made fresher.
+            self._replayed = check.problem
             raise MandateError(check.problem)
 
         snapshot = self.apply_snapshot(payload, etag=new_etag)
+        self._replayed = None
         self._lease_renewed_by_fetch()
         self._policy_ack = getattr(payload, "acknowledge", None)
         self._send_policy_ack()
