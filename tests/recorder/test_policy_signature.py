@@ -43,7 +43,8 @@ PAY = ProposedAction(tool="pay", asset={"amount_usd": 5})
 def test_vectors_verify(vector):
     body = json.loads(vector["response_body"])
     assert ps.policy_sha256(body) == vector["sha256"]
-    message = ps.signed_message(body["agent_id"], vector["sha256"])
+    message = ps.signed_message(body["agent_id"], vector["seq"], vector["sha256"])
+    assert message == vector["signed_message"].encode()
     for algorithm, signature in vector["signatures"].items():
         pem = VECTORS["public_keys"][algorithm]
         assert ps.verify_signature(algorithm, pem, signature, message)
@@ -69,6 +70,9 @@ class Server:
         self.acks: list[dict] = []
         self.key_fetches = 0
         self.not_modified = False
+        self.seq = 0
+        self.last_sha = None
+        self.replay_seq: int | None = None
         self.body: dict = {
             "agent_id": AGENT,
             "status": "active",
@@ -95,13 +99,17 @@ class Server:
         headers = {"etag": '"v1"'}
         if self.signing:
             sha = ps.policy_sha256(self.body)
-            signature = self.key.sign(ps.signed_message(AGENT, sha))
+            if sha != self.last_sha:  # as Coriqo does: a new number when the policy changes
+                self.seq, self.last_sha = self.seq + 1, sha
+            seq = self.seq if self.replay_seq is None else self.replay_seq
+            signature = self.key.sign(ps.signed_message(AGENT, seq, sha))
             if self.corrupt:
                 signature = bytes(64)
             headers |= {
                 "X-Coriqo-Policy-SHA256": sha,
                 "X-Coriqo-Policy-Signature": base64.b64encode(signature).decode(),
                 "X-Coriqo-Policy-Key": f"ed25519;{self.key_id}",
+                "X-Coriqo-Policy-Sequence": str(seq),
             }
         if self.not_modified and request.headers.get("if-none-match"):
             return httpx.Response(304, headers=headers)
@@ -299,8 +307,9 @@ def _signed_headers(key, body) -> dict[str, str]:
     return {
         "x-coriqo-policy-sha256": sha,
         "x-coriqo-policy-signature": base64.b64encode(
-            key.sign(ps.signed_message(body["agent_id"], sha))).decode(),
+            key.sign(ps.signed_message(body["agent_id"], 1, sha))).decode(),
         "x-coriqo-policy-key": "ed25519;k1",
+        "x-coriqo-policy-sequence": "1",
     }
 
 
@@ -364,3 +373,207 @@ def test_a_body_that_cannot_be_hashed_changes_nothing_before_a_first_signature(t
     headers = {"x-coriqo-policy-sha256": "0" * 64}
     check = asyncio.run(verifier.check("a", {"agent_id": "a", "n": float("nan")}, headers))
     assert check.problem is None
+
+
+def _pins(tmp_path) -> dict:
+    return json.loads((tmp_path / "pins.json").read_text())[f"{BASE}|acme"]
+
+
+def _edit_pins(tmp_path, change) -> None:
+    doc = json.loads((tmp_path / "pins.json").read_text())
+    change(doc[f"{BASE}|acme"])
+    (tmp_path / "pins.json").write_text(json.dumps(doc))
+
+
+def _verified_then_stripped(tmp_path) -> Server:
+    """A verified, limited policy on record, then a server that stops limiting."""
+    server = Server()
+    refresh(_gate(server, tmp_path))
+    del server.body["max_transaction_usd"]
+    return server
+
+
+def _assert_payments_refused(gate) -> None:
+    assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
+    assert gate.limits_payments()
+    assert isinstance(gate.decide("search"), Allow)
+
+
+def test_a_deeply_nested_body_refuses_payments(tmp_path):
+    server = _verified_then_stripped(tmp_path)
+    body = json.dumps({"agent_id": AGENT, "status": "active"})[:-1]
+    deep = body + ', "deep": ' + "[" * 3000 + "]" * 3000 + "}"
+
+    def nested(request):
+        answer = server(request)
+        if request.url.path.endswith("/mandate"):
+            return httpx.Response(200, headers=answer.headers, content=deep.encode())
+        return answer
+
+    gate = _gate(nested, tmp_path)
+    refresh(gate)
+    _assert_payments_refused(gate)
+
+
+@pytest.mark.parametrize("error", [RecursionError, KeyError, RuntimeError])
+def test_any_error_in_the_check_refuses_payments(tmp_path, monkeypatch, error):
+    server = _verified_then_stripped(tmp_path)
+
+    async def broken(*_args):
+        raise error("boom")
+
+    monkeypatch.setattr(ps.PolicyVerifier, "_verify", broken)
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    _assert_payments_refused(gate)
+
+
+@pytest.mark.parametrize("damage", [
+    "[" * 100_000,
+    json.dumps({f"{BASE}|acme": []}),
+    json.dumps({f"{BASE}|acme": {"keys": []}}),
+    "[]",
+], ids=["too_deep", "scope_not_an_object", "keys_not_an_object", "not_an_object"])
+def test_a_damaged_pin_file_refuses_payments_and_is_left_alone(tmp_path, damage):
+    (tmp_path / "pins.json").write_text(damage)
+    server = Server()
+    del server.body["max_transaction_usd"]
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    _assert_payments_refused(gate)
+    assert (tmp_path / "pins.json").read_text() == damage
+
+
+def test_a_pin_file_that_turns_unreadable_during_a_key_fetch_is_not_written_over(tmp_path):
+    key = Ed25519PrivateKey.generate()
+
+    async def fetch():
+        (tmp_path / "pins.json").write_text("{broken")
+        return [{"key_id": "k1", "algorithm": "ed25519", "public_key_pem": _pem(key)}]
+
+    verifier = ps.PolicyVerifier(tmp_path / "pins.json", "s", fetch)
+    body = {"agent_id": "a"}
+    check = asyncio.run(verifier.check("a", body, _signed_headers(key, body)))
+    assert not check.verified and check.held_payments
+    assert (tmp_path / "pins.json").read_text() == "{broken"
+
+
+def test_a_key_pinned_during_a_fetch_is_not_overwritten(tmp_path):
+    key, other = Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate()
+    pinned = {"algorithm": "ed25519", "public_key_pem": _pem(other)}
+
+    async def fetch():  # another process pins k1 while this one is asking
+        (tmp_path / "pins.json").write_text(json.dumps({"s": {"keys": {"k1": pinned}}}))
+        return [{"key_id": "k1", "algorithm": "ed25519", "public_key_pem": _pem(key)}]
+
+    verifier = ps.PolicyVerifier(tmp_path / "pins.json", "s", fetch)
+    body = {"agent_id": "a"}
+    check = asyncio.run(verifier.check("a", body, _signed_headers(key, body)))
+    assert not check.verified
+    assert json.loads((tmp_path / "pins.json").read_text())["s"]["keys"]["k1"] == pinned
+
+
+def test_a_new_key_id_is_pending_until_an_operator_approves_it(tmp_path, caplog):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.key, server.key_id = Ed25519PrivateKey.generate(), "k2"
+    server.body["allowed_tools"] = ["pay", "search", "new"]
+    refresh(gate)
+
+    assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
+    assert list(_pins(tmp_path)["keys"]) == ["k1"]
+    assert _pins(tmp_path)["pending"]["k2"]["public_key_pem"] == _pem(server.key)
+    assert server.acks[-1]["signature_verified"] is False
+    assert 'move it from "pending" to "keys"' in caplog.text
+
+    _edit_pins(tmp_path, lambda s: s["keys"].update(k2=s["pending"].pop("k2")))
+    refresh(gate)
+    assert isinstance(gate.decide(PAY), Allow)
+    assert server.acks[-1]["signature_verified"] is True
+    assert server.acks[-1]["seq"] == server.acks[-2]["seq"] == 2
+
+
+def test_removing_the_pinned_keys_keeps_the_limits_until_a_key_verifies(tmp_path):
+    server = _verified_then_stripped(tmp_path)
+    _edit_pins(tmp_path, lambda s: s.pop("keys"))
+    server.signing = False
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    _assert_payments_refused(gate)
+
+
+def test_the_sequence_is_persisted_and_acknowledged(tmp_path):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.body["allowed_tools"] = ["pay"]
+    refresh(gate)
+    assert [a["seq"] for a in server.acks] == [1, 2]
+    assert _pins(tmp_path)["seq"][AGENT] == {"seq": 2, "sha256": ps.policy_sha256(server.body)}
+
+
+@pytest.mark.parametrize("replayed", [1, 2], ids=["older", "same_number_other_policy"])
+def test_an_older_or_conflicting_policy_never_replaces_the_newer_one(tmp_path, replayed):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.body["allowed_tools"] = ["search"]
+    refresh(gate)
+    held = gate.snapshot
+    server.body["allowed_tools"] = ["pay", "search", "delete"]
+    server.replay_seq = replayed
+
+    async def go():
+        return await gate.refresh_safely()
+
+    assert asyncio.run(go()) is False
+    assert gate.snapshot is held  # not replaced, and not counted as fresh
+    assert "sequence" in str(gate.last_refresh_error)
+    assert len(server.acks) == 2
+    assert _pins(tmp_path)["seq"][AGENT]["seq"] == 2
+
+
+def test_an_older_policy_with_no_newer_one_held_refuses_payments(tmp_path):
+    server = Server()
+    server.seq = 4
+    refresh(_gate(server, tmp_path))
+    server.replay_seq = 3
+    del server.body["max_transaction_usd"]
+    gate = _gate(server, tmp_path)  # a restart: nothing held, the number is on disk
+    refresh(gate)
+    _assert_payments_refused(gate)
+    assert len(server.acks) == 1
+
+    # Coriqo restored from a backup: the operator removes the recorded number.
+    _edit_pins(tmp_path, lambda s: s["seq"].pop(AGENT))
+    refresh(gate)
+    assert isinstance(gate.decide(PAY), Allow)
+
+
+def test_a_304_with_a_new_number_for_the_held_policy_records_it(tmp_path):
+    server = Server()
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    server.seq, server.not_modified = 3, True  # changed and changed back, unseen here
+    refresh(gate)
+    assert _pins(tmp_path)["seq"][AGENT]["seq"] == 3
+
+
+@pytest.mark.parametrize("value", [None, "0", "-1", "1.0", "01", "9" * 5000, "2"])
+def test_a_missing_or_altered_sequence_does_not_verify(tmp_path, value):
+    server = Server()
+    refresh(_gate(server, tmp_path))
+
+    def altered(request):
+        answer = server(request)
+        if value is None:
+            answer.headers.pop("x-coriqo-policy-sequence", None)
+        elif "x-coriqo-policy-sequence" in answer.headers:
+            answer.headers["x-coriqo-policy-sequence"] = value
+        return answer
+
+    gate = _gate(altered, tmp_path)
+    refresh(gate)
+    assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
+    assert _pins(tmp_path)["seq"][AGENT]["seq"] == 1

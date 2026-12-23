@@ -2276,6 +2276,18 @@ class MandateGate:
             self._send_policy_ack()
             return held
 
+        check = getattr(payload, "policy_check", None)
+        held = self.snapshot
+        if (
+            check is not None
+            and check.stale
+            and held is not None
+            and held.policy is not None
+            and held.policy.verified
+        ):
+            # A failed refresh: the newer policy stays, and is not made fresher.
+            raise MandateError(check.problem)
+
         snapshot = self.apply_snapshot(payload, etag=new_etag)
         self._lease_renewed_by_fetch()
         self._policy_ack = getattr(payload, "acknowledge", None)

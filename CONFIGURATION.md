@@ -1892,13 +1892,15 @@ above-limit action in Coriqo**: Coriqo has no approved amount to compare
 against, and the sign-off check reports it as a miss.
 
 **Signed policy (`coriqo.policy.v1`).** A Coriqo that signs mandates sends
-three headers with each one: the SHA-256 of the RFC 8785 form of the response
-body (without `served_at`), a signature over that hash and the agent id
-(Ed25519 or ES256), and the signing key id. The runtime recomputes the hash,
-verifies the signature, and pins the public key on first use in
-`policy_key_pins.json` beside the device key (normally `BYOAI_RECORDER_DIR`).
-It then acknowledges the hash to Coriqo, with its version and whether the
-signature verified. There is nothing to switch on.
+four headers with each one: the SHA-256 of the RFC 8785 form of the response
+body (without `served_at`), a sequence number for this agent's policy, a
+signature over both and the agent id (Ed25519 or ES256), and the signing key
+id. The runtime recomputes the hash, verifies the signature, pins the first
+public key on first use in `policy_key_pins.json` beside the device key
+(normally `BYOAI_RECORDER_DIR`), and keeps the highest verified sequence number
+per agent in the same file. It then acknowledges the hash and number to Coriqo,
+with its version and whether the signature verified. There is nothing to switch
+on.
 
 - A server that never sends the headers behaves as before.
 - Once a signature from a server has verified, a missing or bad one refuses
@@ -1907,17 +1909,35 @@ signature verified. There is nothing to switch on.
   of the last verified policy still count, and an agent with no verified policy
   on this host is treated as limited. Other calls are not affected, the
   refusal is not latched, and it lifts at the next refresh that verifies.
-- A pinned `key_id` is never replaced. A different key offered under it is not
-  accepted and is listed under `changes` in the pin file, as is a new key id.
-  If Coriqo's key really was replaced under the same id, check that with your
-  Coriqo administrator, then delete the pin file.
-- A pin file that exists and cannot be read is left alone and counts as a
-  failed verification.
-- A failure to fetch keys or to acknowledge never fails a refresh. Both are
-  retried within the client's retry policy. A key fetch happens inside the
-  refresh, takes at most 5 s and is tried at most once a minute per key; the
-  acknowledgement runs in the background, for at most 20 s. While the key
-  cannot be fetched, nothing is acknowledged.
+- A check that fails for any reason, and a pin file that cannot be read,
+  refuse the same calls. An unreadable pin file is never written over.
+- A verified policy with a lower sequence number than one already verified
+  here, or the same number with another hash, is never applied. A newer
+  verified policy already in memory stays in use, and the refresh counts as
+  failed. With none in memory (after a restart), calls that declare an asset
+  are refused as above.
+
+**Approving a new signing key.** Once one key is pinned, a policy signed under
+another `key_id` is not trusted. The offered key is written under `pending` in
+the pin file and the log says so, with the SHA-256 of its PEM. **Every key
+rotation in Coriqo needs this step on each host:** confirm the fingerprint with
+your Coriqo administrator, then move that entry from `pending` to `keys` under
+the same server entry. The next refresh uses it. A pinned `key_id` is never
+replaced: if Coriqo's key really was replaced under the same id, check that
+with your administrator, then remove that id from `keys`. Every key change is
+also listed under `changes`.
+
+**After Coriqo is restored from a backup.** A restore can lower the sequence
+numbers Coriqo sends, and this host then refuses them as older. Once your
+Coriqo administrator confirms the restore, remove the agent's entry under `seq`
+in the pin file. The next refresh records the number Coriqo now sends. Leave
+`keys` and `limits` in place.
+
+A failure to fetch keys or to acknowledge never fails a refresh. Both are
+retried within the client's retry policy. A key fetch happens inside the
+refresh, takes at most 5 s and is tried at most once a minute per key; the
+acknowledgement runs in the background, for at most 20 s. While the key cannot
+be fetched, nothing is acknowledged.
 
 **What a verdict records.** Where there is something to say, a verdict also
 carries `policy_sha256` (the policy it was decided against), `amount_usd` (the

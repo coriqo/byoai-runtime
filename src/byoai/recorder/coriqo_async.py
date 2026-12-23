@@ -398,9 +398,9 @@ class AsyncCoriqoAgentsClient:
             f"{identity.base_url}|{self._tenant_slug or ''}",
             self.fetch_policy_keys,
         )
-        self._policy_acked: set[tuple[str, str]] = set()
-        #: Hash of the last verified policy per agent, to compare a 304 against.
-        self._policy_held: dict[str, str] = {}
+        self._policy_acked: set[tuple[str, str, int, bool]] = set()
+        #: Hash and number of the last verified policy per agent, to compare a 304 against.
+        self._policy_held: dict[str, tuple[str, str]] = {}
 
         if http_client is not None:
             self._client = http_client
@@ -816,7 +816,8 @@ class AsyncCoriqoAgentsClient:
         new_etag = headers.get("etag") or etag
         if status == 304:
             named = headers.get("x-coriqo-policy-sha256")
-            if etag and named and named != self._policy_held.get(coriqo_agent_id):
+            number = headers.get("x-coriqo-policy-sequence") or ""
+            if etag and named and (named, number) != self._policy_held.get(coriqo_agent_id):
                 # The ETag does not cover every byte of the body, and a server may
                 # start signing: the policy in hand is not the one named here.
                 try:
@@ -830,13 +831,17 @@ class AsyncCoriqoAgentsClient:
         if check == PolicyCheck():
             return body, new_etag
         if check.verified and check.sha256 is not None:
-            self._policy_held[coriqo_agent_id] = check.sha256
+            self._policy_held[coriqo_agent_id] = (check.sha256, str(check.sequence))
         acknowledge = None
-        # Coriqo keeps the first acknowledgement of a hash for good, so none is
-        # sent while the key that would settle the signature cannot be fetched.
-        if check.sha256 is not None and not check.undecided:
+        # A stale policy is not applied, so it is not acknowledged. Neither is one
+        # whose key cannot be fetched: its signature is not judged yet.
+        if check.sha256 is not None and check.sequence and not (check.undecided or check.stale):
             acknowledge = functools.partial(
-                self._acknowledge_policy, coriqo_agent_id, check.sha256, check.verified
+                self._acknowledge_policy,
+                coriqo_agent_id,
+                check.sha256,
+                check.sequence,
+                check.verified,
             )
         # An unverified answer is not cached: a 304 would keep it unverified.
         return SignedPolicy(body, check, acknowledge), new_etag if check.verified else None
@@ -853,15 +858,16 @@ class AsyncCoriqoAgentsClient:
         return [k for k in keys if isinstance(k, dict)] if isinstance(keys, list) else []
 
     async def acknowledge_policy(
-        self, coriqo_agent_id: str, *, sha256: str, signature_verified: bool
+        self, coriqo_agent_id: str, *, sha256: str, seq: int, signature_verified: bool
     ) -> dict[str, Any]:
         """Report that this host applied a policy. Safe to retry: Coriqo keeps one
-        row per agent, device and hash."""
+        row per agent, device, sequence number and outcome."""
         return await self._request(
             "POST",
             f"{ENFORCEMENT_PREFIX}/agents/{coriqo_agent_id}/policy-applied",
             json_body={
                 "sha256": sha256,
+                "seq": seq,
                 "runtime_version": __version__,
                 "signature_verified": signature_verified,
             },
@@ -869,15 +875,19 @@ class AsyncCoriqoAgentsClient:
             idempotent=True,
         )
 
-    async def _acknowledge_policy(self, agent_id: str, sha256: str, verified: bool) -> None:
-        """:meth:`acknowledge_policy`, once per applied hash and never raising."""
-        key = (agent_id, sha256)
+    async def _acknowledge_policy(
+        self, agent_id: str, sha256: str, seq: int, verified: bool
+    ) -> None:
+        """:meth:`acknowledge_policy`, once per applied policy and never raising."""
+        key = (agent_id, sha256, seq, verified)
         if key in self._policy_acked:
             return
         self._policy_acked.add(key)
         try:
             await asyncio.wait_for(
-                self.acknowledge_policy(agent_id, sha256=sha256, signature_verified=verified),
+                self.acknowledge_policy(
+                    agent_id, sha256=sha256, seq=seq, signature_verified=verified
+                ),
                 _POLICY_ACK_TIMEOUT_S,
             )
         except CoriqoAgentsError as exc:
