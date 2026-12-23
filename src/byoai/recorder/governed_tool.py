@@ -85,7 +85,7 @@ from .denial_latch import (
     resolve_principal,
     resolve_run_id,
 )
-from .mandate import Deny, MandateGate, ProposedAction, RequireApproval, Verdict
+from .mandate import Deny, MandateGate, ProposedAction, Reason, RequireApproval, Verdict
 from .verdicts import verdict_recorder
 
 __all__ = [
@@ -239,6 +239,12 @@ def _check(gate: MandateGate | None, action: ProposedAction) -> Verdict | None:
     if verdict.allowed or not isinstance(verdict, Deny):
         _record(gate, verdict, action, run_id, principal)
         return verdict
+    if verdict.reason == Reason.POLICY_UNVERIFIED:
+        # Not latched: it lifts when the signature verifies again, and it must
+        # not refuse a later call that moves nothing.
+        _record(gate, verdict, action, run_id, principal)
+        log.warning("coriqo: blocked tool call - %s run_id=%s", verdict.detail, run_id)
+        raise MandateDeniedError(verdict)
     recorded = latch.record(run_id, principal, verdict, version)
     _record(gate, verdict, action, run_id, principal, latched=recorded)
     raise _denial(verdict, run_id=run_id, latched=recorded)
@@ -287,6 +293,7 @@ def _record(
         principal=principal,
         argument_count=None if action.arguments is None else len(action.arguments),
         arguments=action.arguments,
+        asset=action.asset,
         effective_scope=scope,
     )
 

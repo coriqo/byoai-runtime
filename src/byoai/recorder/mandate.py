@@ -109,13 +109,14 @@ import re
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from byoai.errors import ByoAIError
 
 from .identity import CoriqoIdentity, resolve_identity
+from .policy_signature import PolicyCheck
 from .suspend import DEFAULT_HOOK_TIMEOUT_S, SuspendHook, SuspendHooks, SuspendNotice
 from .suspend import utc_now as suspend_utc_now
 
@@ -257,6 +258,8 @@ class Reason:
     VENUE_NOT_ALLOWED = "venue_not_allowed"
     TRANSACTION_LIMIT_EXCEEDED = "transaction_limit_exceeded"
     DAILY_TRANSACTION_LIMIT_EXCEEDED = "daily_transaction_limit_exceeded"
+    #: An asset call under a policy whose signature could not be verified.
+    POLICY_UNVERIFIED = "policy_unverified"
     #: TI-20: the snapshot names an ``environment`` and this gate was told it
     #: runs somewhere else. That mandate is not for here, so the gate has
     #: nothing it can stand behind and the posture decides, as for
@@ -353,6 +356,8 @@ class Verdict:
     enforcement: str | None = None
     trajectory_id: str | None = None
     step_index: int | None = None
+    #: Hash of the policy this was decided against, when Coriqo sent one.
+    policy_sha256: str | None = None
     #: Operator-facing only. Never put this in a string bound for the model.
     detail: str | None = None
     #: TI-20: set on a scope denial under ``on_violation: deny_and_halt_run``.
@@ -774,6 +779,8 @@ class MandateSnapshot:
     #: an ordinary snapshot.
     unreadable_keys: tuple[str, ...] = ()
     raw: Mapping[str, Any] = field(default_factory=dict)
+    #: What was verified about the signature this snapshot came with.
+    policy: PolicyCheck | None = None
 
     @classmethod
     def from_payload(
@@ -1121,6 +1128,16 @@ MandateSource = Callable[
 ]
 
 
+def _newer(held: PolicyCheck, offered: PolicyCheck) -> bool:
+    """Whether the verified policy in hand outranks the stale one offered. It may
+    not: another process on this host can have verified a later one than either."""
+    if held.sequence is None or offered.sequence is None:
+        return False
+    return held.sequence > offered.sequence or (
+        held.sequence == offered.sequence and held.sha256 != offered.sha256
+    )
+
+
 def coriqo_mandate_source(client: Any, coriqo_agent_id: str) -> MandateSource:
     """Adapt an :class:`AsyncCoriqoAgentsClient` to :data:`MandateSource`."""
 
@@ -1216,6 +1233,10 @@ class MandateGate:
         # start within one process, not across processes or restarts.
         self._last_capability_digest: str | None = None
         self._reported_approval_requests: OrderedDict[str, None] = OrderedDict()
+        # Acknowledges the signed policy in hand; a no-op once it has landed.
+        self._policy_ack: Callable[[], Coroutine[Any, Any, None]] | None = None
+        self._replayed: str | None = None
+        self._ack_tasks: set[asyncio.Task[None]] = set()
         # AD-11: enforced budgets — local bookkeeping only, no I/O. A sliding
         # window of call timestamps for the rate ceiling; per-trajectory step
         # counts and accumulated cost for the other two. All under self._lock,
@@ -1373,6 +1394,9 @@ class MandateGate:
             )
         if payload.get("enforcement_posture") is None:
             snapshot = replace(snapshot, enforcement_posture=self._default_posture)
+        check = getattr(payload, "policy_check", None)
+        if check is not None:
+            snapshot = replace(snapshot, policy=check)
         ignored = _ignored_keys(payload)
         with self._lock:
             fresh_unreadable = bool(snapshot.unreadable_keys) and (
@@ -1520,6 +1544,7 @@ class MandateGate:
         return snapshot is not None and (
             snapshot.max_transaction_usd is not None
             or snapshot.max_transaction_usd_per_day is not None
+            or (snapshot.policy is not None and snapshot.policy.held_payments)
         )
 
     def limits_assets(self) -> bool:
@@ -1527,7 +1552,11 @@ class MandateGate:
         snapshot = self.snapshot
         return self.limits_payments() or (
             snapshot is not None
-            and (snapshot.asset_classes is not None or snapshot.venues is not None)
+            and (
+                snapshot.asset_classes is not None
+                or snapshot.venues is not None
+                or (snapshot.policy is not None and snapshot.policy.held_assets)
+            )
         )
 
     def decide(self, action: ProposedAction | str) -> Verdict:
@@ -1569,6 +1598,16 @@ class MandateGate:
         evaluation, no awaiting — so it is safe to call from a worker thread
         while the refresh loop is mid-flight on the event loop.
         """
+        # Read before judging: a refresh landing afterwards must not lend this
+        # verdict the newer policy's hash.
+        held = self.snapshot
+        verdict = self._judge(action)
+        check = None if held is None else held.policy
+        if held is None or check is None or not check.served or verdict.mandate_version_id != held.mandate_version_id:
+            return verdict
+        return replace(verdict, policy_sha256=check.sha256)
+
+    def _judge(self, action: ProposedAction | str) -> Verdict:
         if isinstance(action, str):
             action = ProposedAction(tool=action)
 
@@ -1615,6 +1654,25 @@ class MandateGate:
                 trajectory_id=action.trajectory_id,
                 step_index=action.step_index,
                 detail=f"agent status is {snapshot.status!r}",
+            )
+
+        # A host that has verified a signature does not move money on a policy
+        # it cannot verify, under either posture or enforcement mode. After a
+        # replayed older policy, the held one must not age into fail_open.
+        problem = None if snapshot.policy is None else snapshot.policy.problem
+        if problem is None and self._replayed and snapshot.is_stale(now):
+            problem = self._replayed
+        if problem and action.asset is not None and self.limits_assets():
+            return Deny(
+                reason=Reason.POLICY_UNVERIFIED,
+                mandate_version_id=snapshot.mandate_version_id,
+                snapshot_age_s=age,
+                tool=action.tool,
+                posture=snapshot.enforcement_posture,
+                enforcement=snapshot.mandate_enforcement,
+                trajectory_id=action.trajectory_id,
+                step_index=action.step_index,
+                detail=problem,
             )
 
         # TI-20: a mandate written for another environment is not a mandate
@@ -2224,11 +2282,30 @@ class MandateGate:
             else:
                 held = None
         if payload is None:
+            self._replayed = None
             self._lease_renewed_by_fetch()
+            self._send_policy_ack()
             return held
 
+        check = getattr(payload, "policy_check", None)
+        held = self.snapshot
+        if (
+            check is not None
+            and check.stale
+            and held is not None
+            and held.policy is not None
+            and held.policy.verified
+            and _newer(held.policy, check)
+        ):
+            # A failed refresh: the newer policy stays, and is not made fresher.
+            self._replayed = check.problem
+            raise MandateError(check.problem)
+
         snapshot = self.apply_snapshot(payload, etag=new_etag)
+        self._replayed = None
         self._lease_renewed_by_fetch()
+        self._policy_ack = getattr(payload, "acknowledge", None)
+        self._send_policy_ack()
         log.debug(
             "coriqo: mandate refreshed for %s (version=%s, tools=%s)",
             self._agent_id,
@@ -2236,6 +2313,19 @@ class MandateGate:
             "unrestricted" if snapshot.unrestricted else len(snapshot.allowed_tools or ()),
         )
         return snapshot
+
+    def _send_policy_ack(self) -> None:
+        """In the background: an acknowledgement never holds up a refresh."""
+        if self._policy_ack is None or self._ack_tasks:
+            return
+        task = asyncio.get_running_loop().create_task(self._policy_ack())
+        self._ack_tasks.add(task)
+        task.add_done_callback(self._ack_tasks.discard)
+
+    async def drain_acknowledgements(self) -> None:
+        """Wait for a policy acknowledgement still in flight."""
+        if self._ack_tasks:
+            await asyncio.gather(*self._ack_tasks, return_exceptions=True)
 
     async def refresh_safely(self) -> bool:
         """:meth:`refresh`, with a failure recorded rather than raised.
@@ -2313,6 +2403,8 @@ class MandateGate:
         self._wake.set()
         if self._control is not None:
             await self._control.detach(self)
+        for ack in self._ack_tasks:
+            ack.cancel()
         task, self._task = self._task, None
         if task is not None:
             task.cancel()

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Signed policy: the runtime verifies the signature Coriqo sends with a mandate, pins the first signing key on first use and acknowledges the policy it applied. A later key id has to be approved by editing the pin file, so every key rotation in Coriqo needs that step on each host. A policy with an older sequence number than one already verified is not applied. After one valid signature, a missing or bad one refuses calls that move an asset (`policy_unverified`). A server that does not sign is unaffected. See `CONFIGURATION.md`.
+- Verdicts from `@governed_tool`, the proxy and `coriqo-mcp` carry `policy_sha256`, `amount_usd`, `approval_request_id` and `arguments_sha256` where known. Note that the declared amount of a call that is not an approved one is now sent under the `redacted` payload mode; `hash-only` leaves it out.
+
 ### Fixed
 - The mandate's payment limits and asset scope now apply to tool calls gated at the proxy and by `coriqo-mcp`. Before, only `@governed_tool(asset=...)` declared what a call moves, so a payment over an approved limit was allowed on the other two paths. The amount is read from the call's arguments: `amount_usd` or an `asset` object. A tool that names its amount differently is still not checked there.
 

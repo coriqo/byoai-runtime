@@ -75,13 +75,15 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import sqlite3
 import threading
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -92,12 +94,15 @@ from .denial_latch import LatchedDenial
 from .ledger import Ledger, LedgerEntry
 from .mandate import (
     Reason,
+    RequireApproval,
     Verdict,
+    _opt_amount,
     approval_amount_usd,
     approval_args,
+    approval_payload_mode,
     approval_request_id,
 )
-from .redact import RUNTIME_AUTHORED
+from .redact import RUNTIME_AUTHORED, PayloadMode
 from .schema import (
     EVENT_SCHEMA_VERSION,
     AgentEvent,
@@ -128,6 +133,11 @@ log = logging.getLogger(__name__)
 #: Verdicts Coriqo accepts in one batch. Over-cap is a 422, so the cap is
 #: enforced here rather than discovered there.
 MAX_VERDICT_BATCH = 200
+
+#: Coriqo's bounds on the optional verdict fields; a value outside them is a 422
+#: for the whole batch.
+_MAX_AMOUNT_CHARS = 40
+_HEX64 = re.compile(r"[0-9a-f]{64}")
 
 #: The wire fields Coriqo's batch endpoint knows about. Anything else a local
 #: record carries — the latch count, the operator detail, the posture — stays
@@ -168,6 +178,7 @@ def wire_verdict(
     pin_status: str | None = None,
     definition_sha256: str | None = None,
     server: str | None = None,
+    provenance: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The verdict as Coriqo's batch endpoint wants it.
 
@@ -176,7 +187,9 @@ def wire_verdict(
     row from being the 422 the server owes a reasonless one.
 
     ``pin_status`` and ``definition_sha256`` (tool pinning) are added only when
-    given, so a verdict for an agent without pins keeps its exact shape.
+    given, so a verdict for an agent without pins keeps its exact shape. The
+    same holds for ``policy_sha256`` and ``provenance``
+    (:func:`provenance_fields`).
     """
     out: dict[str, Any] = {
         "tool": verdict.tool,
@@ -194,7 +207,66 @@ def wire_verdict(
         out["definition_sha256"] = definition_sha256
     if server is not None:
         out["server"] = server
+    policy = getattr(verdict, "policy_sha256", None)
+    if policy is not None:
+        out["policy_sha256"] = policy
+    if provenance:
+        out.update(provenance)
     return out
+
+
+def provenance_fields(
+    verdict: Verdict,
+    *,
+    asset: Mapping[str, Any] | None = None,
+    arguments: Any = None,
+    arguments_sha256: str | None = None,
+    repeat: bool = False,
+) -> dict[str, str]:
+    """``amount_usd``, ``approval_request_id`` and ``arguments_sha256``, each
+    only when there is something to say.
+
+    ``amount_usd`` is the amount the call declared it moves. It is left out
+    under payload mode ``hash-only``, and for an approved call it follows
+    :func:`~byoai.recorder.mandate.approval_args` (sent only under ``full``).
+    ``repeat`` is a latched repeat, whose verdict belongs to earlier arguments,
+    so it names no approval request.
+    """
+    out: dict[str, str] = {}
+    amount: Any = None
+    if verdict.reason == Reason.APPROVAL_GRANTED:
+        amount = approval_amount_usd(approval_args(arguments))
+    elif asset is not None and approval_payload_mode() is not PayloadMode.HASH_ONLY:
+        amount = _opt_amount(asset.get("amount_usd"))
+    if amount is not None and amount >= 0:
+        text = str(Decimal(str(amount)).copy_abs())  # Coriqo refuses "-0.0"
+        if len(text) <= _MAX_AMOUNT_CHARS:
+            out["amount_usd"] = text
+    if isinstance(verdict, RequireApproval):
+        out["approval_request_id"] = verdict.request_id
+    elif not repeat and verdict.reason in (Reason.APPROVAL_GRANTED, Reason.APPROVAL_REFUSED):
+        out["approval_request_id"] = approval_request_id(
+            verdict.tool or "", verdict.trajectory_id, verdict.step_index, arguments,
+        )
+    digest = _arguments_digest(arguments, arguments_sha256)
+    if digest is not None:
+        out["arguments_sha256"] = digest
+    return out
+
+
+def _arguments_digest(arguments: Any, given: str | None) -> str | None:
+    """The bare hex SHA-256 of the RFC 8785 arguments, the only form Coriqo
+    accepts. A fallback hash of another encoding is left out: it could never
+    match, and one malformed field refuses the whole batch."""
+    if given is None:
+        if arguments is None:
+            return None
+        try:
+            given = sha256_hex(canonicalize(dict(arguments)))
+        except Exception:  # noqa: BLE001 - a hash must never fail a call
+            return None
+    digest = given.removeprefix("sha256:")
+    return digest if _HEX64.fullmatch(digest) else None
 
 
 def ledger_payload(
@@ -212,6 +284,7 @@ def ledger_payload(
     pin_status: str | None = None,
     definition_sha256: str | None = None,
     server: str | None = None,
+    provenance: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """The fuller local record: the wire fields plus what only an operator sees.
 
@@ -255,8 +328,11 @@ def ledger_payload(
             pin_status=pin_status,
             definition_sha256=definition_sha256,
             server=server,
+            provenance=provenance,
         )
     )
+    if verdict.reason == Reason.APPROVAL_GRANTED:
+        payload.pop("amount_usd", None)  # recorded as a number by _approval_fields
     on_behalf_of = (
         list(effective_scope.chain)
         if effective_scope is not None and effective_scope.delegated
@@ -569,6 +645,7 @@ class VerdictRecorder:
         pin_status: str | None = None,
         definition_sha256: str | None = None,
         server: str | None = None,
+        asset: Mapping[str, Any] | None = None,
     ) -> LedgerEntry | None:
         """Record one verdict. Returns the ledger entry, if one was written.
 
@@ -584,8 +661,16 @@ class VerdictRecorder:
         """
         try:
             decided_at = now_ts_device()
+            provenance = provenance_fields(
+                verdict,
+                asset=asset,
+                arguments=arguments,
+                arguments_sha256=arguments_sha256,
+                repeat=latched is not None and latched.attempts > 1,
+            )
             payload = ledger_payload(
                 verdict,
+                provenance=provenance,
                 agent_id=agent_id,
                 latched=latched,
                 run_id=run_id,
@@ -600,7 +685,9 @@ class VerdictRecorder:
                 server=server,
             )
             entry = self._seal(verdict, payload)
-            self._enqueue(agent_id, verdict, decided_at, pin_status, definition_sha256, server)
+            self._enqueue(
+                agent_id, verdict, decided_at, pin_status, definition_sha256, server, provenance
+            )
             return entry
         except Exception:  # noqa: BLE001 - policy: recording never breaks a call
             log.exception("coriqo: failed to record a mandate verdict")
@@ -773,6 +860,7 @@ class VerdictRecorder:
         pin_status: str | None = None,
         definition_sha256: str | None = None,
         server: str | None = None,
+        provenance: Mapping[str, str] | None = None,
     ) -> None:
         if self._outbox is None:
             return
@@ -792,6 +880,7 @@ class VerdictRecorder:
                 pin_status=pin_status,
                 definition_sha256=definition_sha256,
                 server=server,
+                provenance=provenance,
             ),
         )
 

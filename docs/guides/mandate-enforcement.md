@@ -128,6 +128,7 @@ Checks run in this order, and the first breach denies the call:
 
 | Reason | Denied when |
 |---|---|
+| `policy_unverified` | this host has verified a signed policy from Coriqo before, the mandate limits assets or payments, and the policy now in hand cannot be verified (missing or bad signature, a signing key not approved on this host, or an unreadable pin file). Also when the policy has an older sequence number and no newer one is held, whatever it limits. See `CONFIGURATION.md` |
 | `asset_class_not_allowed` | the mandate lists asset classes and the call's class is missing or not listed |
 | `venue_not_allowed` | the mandate lists venues and the call's venue is missing or not listed |
 | `transaction_limit_exceeded` | `amount_usd` is over `max_transaction_usd`, or missing or unusable while a payment limit is set |
