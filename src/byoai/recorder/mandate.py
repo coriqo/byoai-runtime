@@ -109,7 +109,7 @@ import re
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -1234,7 +1234,7 @@ class MandateGate:
         self._last_capability_digest: str | None = None
         self._reported_approval_requests: OrderedDict[str, None] = OrderedDict()
         # Acknowledges the signed policy in hand; a no-op once it has landed.
-        self._policy_ack: Callable[[], Awaitable[None]] | None = None
+        self._policy_ack: Callable[[], Coroutine[Any, Any, None]] | None = None
         self._replayed: str | None = None
         self._ack_tasks: set[asyncio.Task[None]] = set()
         # AD-11: enforced budgets — local bookkeeping only, no I/O. A sliding
@@ -1603,7 +1603,7 @@ class MandateGate:
         held = self.snapshot
         verdict = self._judge(action)
         check = None if held is None else held.policy
-        if check is None or not check.served or verdict.mandate_version_id != held.mandate_version_id:
+        if held is None or check is None or not check.served or verdict.mandate_version_id != held.mandate_version_id:
             return verdict
         return replace(verdict, policy_sha256=check.sha256)
 

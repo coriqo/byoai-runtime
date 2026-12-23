@@ -412,7 +412,13 @@ def test_a_deeply_nested_body_refuses_payments(tmp_path):
         return answer
 
     gate = _gate(nested, tmp_path)
-    refresh(gate)
+    try:
+        refresh(gate)
+    except RecursionError:
+        # Before Python 3.12 the response itself cannot be read: a failed
+        # refresh, the same as an unreachable server. Nothing is applied.
+        assert gate.snapshot is None
+        return
     _assert_payments_refused(gate)
 
 

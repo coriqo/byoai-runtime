@@ -289,7 +289,7 @@ class PolicyVerifier:
             problem = unreadable
         elif not sent:
             problem = "the server stopped signing the policy"
-        elif not (served and signature and key_id and seq):
+        elif sha is None or not (served and signature and key_id and seq):
             problem = "the policy signature is missing or does not cover this body"
         elif str(body.get("agent_id") or agent_id).lower() != agent_id.lower():
             problem = "the policy is for another agent"
