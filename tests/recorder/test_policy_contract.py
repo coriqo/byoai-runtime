@@ -37,9 +37,17 @@ def test_vector_hash_and_signatures(vector):
     material = {k: v for k, v in body.items() if k != "served_at"}
     assert canonicalize(material) == vector["canonical"].encode()
     assert hashlib.sha256(canonicalize(material)).hexdigest() == vector["sha256"]
-    message = canonicalize({"v": DOC["contract"], "agent_id": body["agent_id"], "sha256": vector["sha256"]})
+    assert type(vector["seq"]) is int and vector["seq"] >= 1
+    signed = {"v": DOC["contract"], "agent_id": body["agent_id"], "seq": vector["seq"], "sha256": vector["sha256"]}
+    message = canonicalize(signed)
     assert message == vector["signed_message"].encode()
     for algorithm, signature in vector["signatures"].items():
         verify(algorithm, base64.b64decode(signature), message)
         with pytest.raises(InvalidSignature):
             verify(algorithm, base64.b64decode(signature), message + b" ")
+        with pytest.raises(InvalidSignature):
+            verify(algorithm, base64.b64decode(signature), canonicalize({**signed, "seq": vector["seq"] + 1}))
+
+
+def test_the_sequence_travels_in_its_own_header():
+    assert DOC["rules"]["headers"]["X-Coriqo-Policy-Sequence"] == "<seq, decimal>"

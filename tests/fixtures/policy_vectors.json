@@ -3,17 +3,18 @@
   "rules": {
     "material": "the mandate response body as sent, parsed, without served_at",
     "sha256": "lowercase hex SHA-256 of the RFC 8785 form of the material, UTF-8",
-    "signed_message": "RFC 8785 form of {\"v\": \"coriqo.policy.v1\", \"agent_id\": ..., \"sha256\": ...}",
+    "signed_message": "RFC 8785 form of {\"v\": \"coriqo.policy.v1\", \"agent_id\": ..., \"seq\": ..., \"sha256\": ...}",
     "signature": "base64; ed25519 is raw, es256 is DER ECDSA over SHA-256",
     "headers": {
       "X-Coriqo-Policy-SHA256": "<sha256>",
       "X-Coriqo-Policy-Signature": "<base64>",
-      "X-Coriqo-Policy-Key": "<algorithm>;<key_id>"
+      "X-Coriqo-Policy-Key": "<algorithm>;<key_id>",
+      "X-Coriqo-Policy-Sequence": "<seq, decimal>"
     }
   },
   "public_keys": {
-    "ed25519": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAH/q55P5K6UoEdu7qr6E0vq3PlsFBlNdVQBMSDC+Ovb0=\n-----END PUBLIC KEY-----\n",
-    "es256": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE/ZK9u+M/nAreiXchh8ihR1fGIAhQ\nbU6eYnqoyQ9kQN6HxpxVm5+AWAiXHyg6Cl/X+hhuCvgo/obA5ct0nL9YnA==\n-----END PUBLIC KEY-----\n"
+    "ed25519": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAkIxXYcqEZyqlZGq5zBcgCrUnmRHbcDnRDC02FJcMZsg=\n-----END PUBLIC KEY-----\n",
+    "es256": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEi9AadDJAskiCTMVIu5GxAUUARs62\npAqagjbo0/sPzmGph1BUQDPn07HWEIfQAHN4MqP2KapJnVWFRCbm1KCf+A==\n-----END PUBLIC KEY-----\n"
   },
   "vectors": [
     {
@@ -21,10 +22,11 @@
       "response_body": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"agent_name\":\"Payments agent\",\"status\":\"active\",\"allowed_tools\":[\"search\",\"pay\"],\"mandate_version_id\":\"mv-7\",\"mandate_enforcement\":\"enforce\",\"max_staleness_s\":60,\"max_transaction_usd\":100.0,\"max_transaction_usd_per_day\":150.0,\"served_at\":\"2026-12-22T12:00:00Z\"}",
       "canonical": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"agent_name\":\"Payments agent\",\"allowed_tools\":[\"search\",\"pay\"],\"mandate_enforcement\":\"enforce\",\"mandate_version_id\":\"mv-7\",\"max_staleness_s\":60,\"max_transaction_usd\":100,\"max_transaction_usd_per_day\":150,\"status\":\"active\"}",
       "sha256": "c7d57bd4b675c169505be0847f09ebca946ab1c7f499412165815a4ebc69c983",
-      "signed_message": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"sha256\":\"c7d57bd4b675c169505be0847f09ebca946ab1c7f499412165815a4ebc69c983\",\"v\":\"coriqo.policy.v1\"}",
+      "seq": 1,
+      "signed_message": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"seq\":1,\"sha256\":\"c7d57bd4b675c169505be0847f09ebca946ab1c7f499412165815a4ebc69c983\",\"v\":\"coriqo.policy.v1\"}",
       "signatures": {
-        "ed25519": "e1y5mXCeTomkAtngDp2de1MWFxwPHM51QJxoXQNKeR4hwkRiNgyhKAucMxj0CxnSWmcZucluErFoquO5B4ymAw==",
-        "es256": "MEYCIQC1sW7VFN7UpSx4mwEBtNlxBadG3zFcsvgOxrUPbYcVDgIhAKNJwhYB8Owi0q9nrOTSSW2pjRlIRRBB9wWcLnCYNtEQ"
+        "ed25519": "I11aL805QvTrnqyRGO1pYwKcGYzY6Qj9NrU8XaUTWLdLViEzAHQBc1Acuu9j1zCarrK7HzuUcMTcxahzv/F8Aw==",
+        "es256": "MEYCIQCgMP5xTZS7bThrqKiz3vAPLdGrFyAtNelWn0hS8VgqpwIhAMONzt4kHVvJ5P43Bia0eddR5jP1gAShSyZTNCVos+6U"
       }
     },
     {
@@ -32,10 +34,11 @@
       "response_body": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"agent_name\":\"Payments agent\",\"status\":\"active\",\"allowed_tools\":[\"search\",\"pay\"],\"mandate_version_id\":\"mv-7\",\"mandate_enforcement\":\"enforce\",\"max_staleness_s\":60,\"max_transaction_usd\":0.1,\"max_transaction_usd_per_day\":12.5,\"max_run_cost_usd\":1e-07,\"served_at\":\"2026-12-22T12:00:00Z\"}",
       "canonical": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"agent_name\":\"Payments agent\",\"allowed_tools\":[\"search\",\"pay\"],\"mandate_enforcement\":\"enforce\",\"mandate_version_id\":\"mv-7\",\"max_run_cost_usd\":1e-7,\"max_staleness_s\":60,\"max_transaction_usd\":0.1,\"max_transaction_usd_per_day\":12.5,\"status\":\"active\"}",
       "sha256": "a547ef9319a79be93402cd442ab227353f75a8b60701ed806a77eeb6fc006c05",
-      "signed_message": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"sha256\":\"a547ef9319a79be93402cd442ab227353f75a8b60701ed806a77eeb6fc006c05\",\"v\":\"coriqo.policy.v1\"}",
+      "seq": 2,
+      "signed_message": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"seq\":2,\"sha256\":\"a547ef9319a79be93402cd442ab227353f75a8b60701ed806a77eeb6fc006c05\",\"v\":\"coriqo.policy.v1\"}",
       "signatures": {
-        "ed25519": "daTb8FMkh1UMRQp26rKt0Ohac34AIIMrcn807Nh445JQwePOzZwPHPCB4FScTEgZZYfYXlawW2vrny4mQsZyBg==",
-        "es256": "MEYCIQD9UdYGi70VjTCTT7G84tWDlQ4tpmbSujbWGHDP1pgm8QIhAK3uHLOGBDx6im6J14r6hBdUo8bLzPtuQxdYz78tf5BN"
+        "ed25519": "x7ubfRhWCqjRWVyngj182wQkCaQm+GIdmjmcWMEcdRPAsN10PzQwG4biyRIiq9tAfbSy+33x9iRkV7dPSxGVAQ==",
+        "es256": "MEUCIQC7239Trva/VE6LKGM/3ptnA6wUpN0EOnmTGzbSd+MZugIgOKVA8H4gAtjm0XukeI+XUStmoWVjCZs1JpeY8QtawNI="
       }
     },
     {
@@ -43,10 +46,11 @@
       "response_body": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"agent_name\":\"Payments agent\",\"status\":\"active\",\"allowed_tools\":[\"search\",\"pay\"],\"mandate_version_id\":\"mv-7\",\"mandate_enforcement\":\"enforce\",\"max_staleness_s\":60,\"max_transaction_usd\":1e+21,\"max_transaction_usd_per_day\":123456789.01,\"served_at\":\"2026-12-22T12:00:00Z\"}",
       "canonical": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"agent_name\":\"Payments agent\",\"allowed_tools\":[\"search\",\"pay\"],\"mandate_enforcement\":\"enforce\",\"mandate_version_id\":\"mv-7\",\"max_staleness_s\":60,\"max_transaction_usd\":1e+21,\"max_transaction_usd_per_day\":123456789.01,\"status\":\"active\"}",
       "sha256": "7d57e2bb803fcd75e13f2edbc02a6b9594df92597597ed2c43554ba6e9356681",
-      "signed_message": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"sha256\":\"7d57e2bb803fcd75e13f2edbc02a6b9594df92597597ed2c43554ba6e9356681\",\"v\":\"coriqo.policy.v1\"}",
+      "seq": 3,
+      "signed_message": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"seq\":3,\"sha256\":\"7d57e2bb803fcd75e13f2edbc02a6b9594df92597597ed2c43554ba6e9356681\",\"v\":\"coriqo.policy.v1\"}",
       "signatures": {
-        "ed25519": "yfrL257UGRMtreGumRGYxDwXqusH3qBGZzFLMmjbqNBh4/XM+lY80ruR8bAiLoabdDcNzOx3ggKLBntoPS4xBA==",
-        "es256": "MEYCIQDxHd60mSzr4AA7dW+VCqN4pFZk+kcn0QUxzpwi/xqmYAIhAOwf4MBK1S5G2SOxDyhhNLFx1w86wM1j35OzdcIZzhnK"
+        "ed25519": "peBptYfG8nanyrGZNJSRevmmpQS9EX7Fmp4SgG4FYJqCFyWpOnPbZelHGOV+M/tepI+d2N/8bwWcmxJQTr0vDg==",
+        "es256": "MEUCIQCggKt7Kj26D4YOGnVBZuxyDtIf9L11g8HlwDnWYj/yKwIgWTrXd6LXtBASkrPf4+ZowFcmd8JxDgn/VH9hZ8zX90s="
       }
     },
     {
@@ -54,10 +58,11 @@
       "response_body": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"agent_name\":\"Zahlungen \u2013 \u201cEU\u201d \ud83d\udcb6\",\"status\":\"active\",\"allowed_tools\":null,\"mandate_version_id\":\"mv-7\",\"mandate_enforcement\":\"enforce\",\"max_staleness_s\":60,\"mandate\":null,\"asset_scope\":{\"asset_classes\":[\"fiat\"],\"venues\":null,\"\uffff\":1,\"\ud800\udc00\":2},\"served_at\":\"2026-12-22T12:00:00Z\"}",
       "canonical": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"agent_name\":\"Zahlungen \u2013 \u201cEU\u201d \ud83d\udcb6\",\"allowed_tools\":null,\"asset_scope\":{\"asset_classes\":[\"fiat\"],\"venues\":null,\"\ud800\udc00\":2,\"\uffff\":1},\"mandate\":null,\"mandate_enforcement\":\"enforce\",\"mandate_version_id\":\"mv-7\",\"max_staleness_s\":60,\"status\":\"active\"}",
       "sha256": "3c4a39577d5849566503431a9b2bfa4825714645478dd32721545f8f3f847773",
-      "signed_message": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"sha256\":\"3c4a39577d5849566503431a9b2bfa4825714645478dd32721545f8f3f847773\",\"v\":\"coriqo.policy.v1\"}",
+      "seq": 4,
+      "signed_message": "{\"agent_id\":\"3f2a9c1e-0b7d-4f4e-9a55-1d6c2b8e7a10\",\"seq\":4,\"sha256\":\"3c4a39577d5849566503431a9b2bfa4825714645478dd32721545f8f3f847773\",\"v\":\"coriqo.policy.v1\"}",
       "signatures": {
-        "ed25519": "ayA5ON2Lz2d68pTbcHDfSYhB8/AIXAFVfdFHSaTZ8mnYK5ejepg2AbKXhDcxhnhKDH2DmvkGq5GR40WwpW/3BQ==",
-        "es256": "MEYCIQCJQ4zuuZOJBifZquOujTBwO4LatM9KVHhVU/b5XMuWfwIhAM7835vyG9OAsoGNkTM/IjPuzxZJEGhzpABQ3Xx+R0tC"
+        "ed25519": "qqkfpdwBqW9o1qPYUvoKzDBESOf0iH3hiVvQMqfCRqi3mdFrYMA0Q5zY77kl5/cU7bE6wfTwSZA5fBJ6Yy5sDA==",
+        "es256": "MEQCIAJiqg1ERA640e2q2tpPDvEkd+PUpFUaZ39tiVS3xFbPAiA504DC96sCQzmVXLlPrRK37X1XGF6QskNToXHpeVR7bg=="
       }
     }
   ]
