@@ -731,7 +731,7 @@ def test_an_unsigned_policy_after_a_restart_cannot_turn_amounts_back_on(tmp_path
     if verified_setting is not None:
         server.body["redacted_hosts_send_amounts"] = verified_setting
     refresh(_gate(server, tmp_path))
-    assert ("amounts_off" in _pins(tmp_path)["limits"][AGENT]) is (verified_setting is False)
+    assert _pins(tmp_path)["limits"][AGENT]["amounts_off"] is (verified_setting is False)
 
     server.body.pop("redacted_hosts_send_amounts", None)
     server.signing = False
