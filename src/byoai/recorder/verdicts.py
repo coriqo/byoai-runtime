@@ -700,11 +700,11 @@ class VerdictRecorder:
                 definition_sha256=definition_sha256,
                 server=server,
             )
-            if (
-                not send_amount
-                and verdict.reason in _LIMIT_REASONS
-                and approval_payload_mode() is not PayloadMode.FULL
-            ):
+            mode = approval_payload_mode()
+            amounts_shown = mode is PayloadMode.FULL or (
+                send_amount and mode is PayloadMode.REDACTED
+            )
+            if verdict.reason in _LIMIT_REASONS and not amounts_shown:
                 # The ledger is shipped too, and this sentence states the amount.
                 payload["detail"] = _DOLLARS.sub("$[not reported]", verdict.detail or "")
             entry = self._seal(verdict, payload)

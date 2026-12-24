@@ -165,8 +165,7 @@ def _limits(body: Mapping[str, Any]) -> dict[str, bool]:
         scope.get(k) is not None for k in ("asset_classes", "venues")
     )
     limits = {"payments": payments, "assets": payments or scoped}
-    if not allows_amounts(body):  # only then, so other pin files stay as they are
-        limits["amounts_off"] = True
+    limits["amounts_off"] = not allows_amounts(body)  # always written: a missing key is unknown
     return limits
 
 
@@ -351,7 +350,7 @@ class PolicyVerifier:
             problem=problem,
             held_payments=bool(held.get("payments")),
             held_assets=bool(held.get("assets")),
-            held_amounts_off=bool(held.get("amounts_off")),
+            held_amounts_off=bool(problem) and bool(held.get("amounts_off", True)),
             undecided=not verified and key_id in self._unfetched,
             sequence=seq,
             stale=stale,

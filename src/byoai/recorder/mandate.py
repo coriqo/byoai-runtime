@@ -1449,7 +1449,10 @@ class MandateGate:
     def sends_amounts(self) -> bool:
         """Whether a ``redacted`` host may report a call's ``amount_usd``."""
         snapshot = self.snapshot
-        return snapshot is None or (
+        if snapshot is None:
+            # With a source, the setting is not known until a mandate arrives.
+            return self._source is None
+        return (
             snapshot.redacted_hosts_send_amounts
             and not (snapshot.policy is not None and snapshot.policy.held_amounts_off)
         )

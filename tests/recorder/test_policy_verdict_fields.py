@@ -15,7 +15,7 @@ from byoai.recorder.canonical import canonicalize
 from byoai.recorder.delegation import DelegatedGate, EffectiveScope
 from byoai.recorder.governed_tool import governed_tool, use_gate
 from byoai.recorder.ledger import Ledger
-from byoai.recorder.mandate import approval_request_id
+from byoai.recorder.mandate import MandateGate, approval_request_id
 from byoai.recorder.policy_signature import PolicyCheck, SignedPolicy
 from byoai.recorder.proxy_gate import ProxyEnforcer
 from byoai.recorder.verdicts import VerdictOutbox, VerdictRecorder, use_verdict_recorder
@@ -204,3 +204,18 @@ def test_the_shipped_ledger_does_not_state_a_refused_amount_when_off(
     ledger.close()
     assert ("7319.25" in json.dumps(entry.event.to_dict())) is shown
     assert "limit" in entry.event.payload["detail"]
+
+
+@pytest.mark.parametrize("send", [True, False])
+def test_a_hash_only_host_ships_no_refused_amount(outbox, monkeypatch, send):
+    monkeypatch.setenv("BYOAI_RECORDER_PAYLOAD_MODE", "hash-only")
+    gate = gate_with(max_transaction_usd=5, redacted_hosts_send_amounts=send)
+    ProxyEnforcer(gate, run_id="r1").decide("search", arguments={"amount_usd": 7})
+    assert "$7" not in repr(_bodies(outbox)) + repr(outbox.__dict__)
+
+
+def test_nothing_is_reported_before_the_first_mandate_arrives():
+    async def never(etag):
+        raise OSError("unreachable")
+
+    assert MandateGate(never).sends_amounts() is False
