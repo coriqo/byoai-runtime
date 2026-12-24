@@ -12,10 +12,11 @@ import pytest
 from byoai.errors import MandateDeniedError
 from byoai.integrations.coriqo_mcp import Interposer, arguments_sha256
 from byoai.recorder.canonical import canonicalize
+from byoai.recorder.delegation import DelegatedGate, EffectiveScope
 from byoai.recorder.governed_tool import governed_tool, use_gate
 from byoai.recorder.ledger import Ledger
 from byoai.recorder.mandate import approval_request_id
-from byoai.recorder.policy_signature import PolicyCheck
+from byoai.recorder.policy_signature import PolicyCheck, SignedPolicy
 from byoai.recorder.proxy_gate import ProxyEnforcer
 from byoai.recorder.verdicts import VerdictOutbox, VerdictRecorder, use_verdict_recorder
 
@@ -134,3 +135,51 @@ def test_negative_zero_is_sent_as_an_amount_coriqo_accepts(outbox):
     gate = _signed(max_transaction_usd=100)
     ProxyEnforcer(gate, run_id="r1").decide("search", arguments={"amount_usd": -0.0})
     assert _bodies(outbox)[0]["amount_usd"] == "0.0"
+
+
+@pytest.mark.parametrize(("setting", "mode", "sent"), [
+    ({}, "redacted", True),
+    ({"redacted_hosts_send_amounts": True}, "redacted", True),
+    ({"redacted_hosts_send_amounts": False}, "redacted", False),
+    ({"redacted_hosts_send_amounts": False}, "full", True),
+    ({"redacted_hosts_send_amounts": False}, "hash-only", False),
+])
+def test_amount_reporting_setting(outbox, monkeypatch, setting, mode, sent):
+    monkeypatch.setenv("BYOAI_RECORDER_PAYLOAD_MODE", mode)
+
+    @governed_tool(name="search", asset=lambda a: {"amount_usd": a["n"]})
+    def search(n):
+        return n
+
+    gate = gate_with(max_transaction_usd=100, **setting)
+    with use_gate(gate):
+        search(7)
+    ProxyEnforcer(gate, run_id="r1").decide("search", arguments={"amount_usd": 7})
+    assert ["amount_usd" in b for b in _bodies(outbox)] == [sent, sent]
+    assert gate.unreadable_keys == ()
+
+
+def test_amounts_off_still_enforces_the_limit_including_latched_repeats(outbox):
+    gate = gate_with(max_transaction_usd=5, redacted_hosts_send_amounts=False)
+    enforcer = ProxyEnforcer(gate, run_id="r1")
+    for _ in range(2):
+        assert not enforcer.decide("search", arguments={"amount_usd": 7}).allowed
+    assert [("amount_usd" in b) for b in _bodies(outbox)] == [False, False]
+
+
+@pytest.mark.parametrize(("held", "offered"), [(False, True), (True, False)])
+def test_an_unverified_policy_can_turn_amounts_off_but_not_on(held, offered):
+    gate = gate_with(redacted_hosts_send_amounts=held)
+    payload = SignedPolicy(
+        {"allowed_tools": ["search"], "redacted_hosts_send_amounts": offered},
+        PolicyCheck(problem="bad signature"),
+    )
+    assert gate.apply_snapshot(payload).redacted_hosts_send_amounts is False
+
+
+@pytest.mark.parametrize("off", ["parent", "child"])
+def test_delegation_keeps_amounts_off(off):
+    values = {"parent": True, "child": True, off: False}
+    gates = {k: gate_with(redacted_hosts_send_amounts=v) for k, v in values.items()}
+    scope = EffectiveScope(allowed_tools=None, mandate_version_id="m", agent_id="c")
+    assert DelegatedGate(gates["child"], scope, parent=gates["parent"]).sends_amounts() is False

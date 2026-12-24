@@ -1954,6 +1954,12 @@ input. `amount_usd` is left out under `hash-only`, and on an approved call it
 is sent only under `full`, as described above. An older Coriqo ignores all
 four.
 
+A workspace admin can turn amount reporting off in Coriqo. The mandate then
+carries `redacted_hosts_send_amounts: false`, and a host in `redacted` mode
+leaves `amount_usd` out of its verdicts. Hosts in `full` mode still send it.
+Limits are enforced as before, because the host reads the amount locally. A
+policy that cannot be verified can turn reporting off, never back on.
+
 **Enforced budgets: cost, call-rate, and step ceilings.** Three more mandate
 fields — `max_run_cost_usd`, `max_calls_per_minute`, `max_run_steps` — are
 checked entirely locally, no I/O, right alongside suspension: a breach

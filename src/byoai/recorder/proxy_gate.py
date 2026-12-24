@@ -503,6 +503,7 @@ class ProxyEnforcer:
             argument_count=None if action.arguments is None else len(action.arguments),
             arguments=action.arguments,
             asset=action.asset,
+            send_amount=self._gate.sends_amounts(),
             arguments_sha256=digest,
             pin_status=None if pin is None else pin.status,
             definition_sha256=None if pin is None else pin.definition_sha256,

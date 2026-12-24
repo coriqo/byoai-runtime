@@ -142,6 +142,9 @@ Things to know:
 - Only allowed calls count toward the daily total, and the total is held in this process: a
   restart or a second worker starts from zero.
 - A mandate with no asset scope or limits allows any asset call, as before.
+- If the workspace admin turns amount reporting off in Coriqo, a host in the `redacted`
+  payload mode omits `amount_usd` from the verdicts it reports. The limits above are still
+  enforced. See `CONFIGURATION.md`.
 - Like the run budgets, these denials apply under `observe` too.
 
 ## Reading a verdict directly
