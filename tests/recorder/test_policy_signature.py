@@ -723,3 +723,31 @@ def test_an_unverifiable_policy_can_take_delegation_away(tmp_path):
     server.body |= {"delegation_policy": "none", "max_delegation_depth": 9}
     refresh(gate)
     assert (gate.snapshot.delegation_policy, gate.snapshot.max_delegation_depth) == ("none", 3)
+
+
+@pytest.mark.parametrize("verified_setting", [False, None])
+def test_an_unsigned_policy_after_a_restart_cannot_turn_amounts_back_on(tmp_path, verified_setting):
+    server = Server()
+    if verified_setting is not None:
+        server.body["redacted_hosts_send_amounts"] = verified_setting
+    refresh(_gate(server, tmp_path))
+    assert _pins(tmp_path)["limits"][AGENT]["amounts_off"] is (verified_setting is False)
+
+    server.body.pop("redacted_hosts_send_amounts", None)
+    server.signing = False
+    gate = _gate(server, tmp_path)  # a restart: nothing held in memory
+    refresh(gate)
+    assert gate.sends_amounts() is (verified_setting is None)
+
+    server.signing = True  # verified again, and the setting is gone
+    refresh(gate)
+    assert gate.sends_amounts()
+
+
+def test_amounts_are_left_out_when_the_verified_setting_is_unknown(tmp_path):
+    server = Server()
+    refresh(_gate(server, tmp_path))
+    (tmp_path / "pins.json").write_text("{")
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    assert not gate.sends_amounts()

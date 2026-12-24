@@ -116,7 +116,7 @@ from typing import TYPE_CHECKING, Any
 from byoai.errors import ByoAIError
 
 from .identity import CoriqoIdentity, resolve_identity
-from .policy_signature import PolicyCheck
+from .policy_signature import PolicyCheck, allows_amounts
 from .suspend import DEFAULT_HOOK_TIMEOUT_S, SuspendHook, SuspendHooks, SuspendNotice
 from .suspend import utc_now as suspend_utc_now
 
@@ -547,6 +547,7 @@ UNDERSTOOD_SNAPSHOT_KEYS = frozenset({
     "reassessment_required", "prohibited_tools", "on_violation", "environment",
     "output_inspection", "stop_grace_s", "asset_scope", "max_transaction_usd",
     "max_transaction_usd_per_day", "tool_pins", "tool_pin_policy",
+    "redacted_hosts_send_amounts",
 })
 #: Every key this runtime knows about: the fields above, the declaration
 #: itself and the envelope Coriqo adds around the mandate (informational).
@@ -771,6 +772,10 @@ class MandateSnapshot:
     #: recorded, not interpreted here) and ``policy_sha256``. ``None`` when the
     #: snapshot has no policy (a mandate file): the defaults apply.
     tool_pin_policy: Mapping[str, Any] | None = None
+    #: ``False`` when the workspace turned amount reporting off: a host in
+    #: ``redacted`` payload mode leaves ``amount_usd`` out of its verdicts.
+    #: Limits are still enforced on the amount, which is read locally.
+    redacted_hosts_send_amounts: bool = True
     #: Monotonic reading from when this snapshot was received. Monotonic, not
     #: wall clock, so an NTP correction mid-run cannot make a snapshot look
     #: fresher (or older) than it is.
@@ -890,6 +895,8 @@ class MandateSnapshot:
             ),
             tool_pins=pins,
             tool_pin_policy=pin_policy,
+            # Absent (or true) sends; any other value is read as off.
+            redacted_hosts_send_amounts=allows_amounts(payload),
             received_at=received_at,
             unreadable_keys=_unreadable_keys(payload),
             raw=dict(payload),
@@ -1211,6 +1218,9 @@ def _tightened(held: MandateSnapshot, offered: MandateSnapshot) -> MandateSnapsh
         reassessment_required=held.reassessment_required or (closed and offered.reassessment_required),
         tool_pins=offered.tool_pins if held.tool_pins is None else held.tool_pins,
         tool_pin_policy=offered.tool_pin_policy if held.tool_pins is None else held.tool_pin_policy,
+        redacted_hosts_send_amounts=(
+            held.redacted_hosts_send_amounts and offered.redacted_hosts_send_amounts
+        ),
     )
 
 
@@ -1435,6 +1445,17 @@ class MandateGate:
     def snapshot_age_s(self) -> float | None:
         snapshot = self.snapshot
         return None if snapshot is None else snapshot.age_s(self._clock())
+
+    def sends_amounts(self) -> bool:
+        """Whether a ``redacted`` host may report a call's ``amount_usd``."""
+        snapshot = self.snapshot
+        if snapshot is None:
+            # With a source, the setting is not known until a mandate arrives.
+            return self._source is None
+        return (
+            snapshot.redacted_hosts_send_amounts
+            and not (snapshot.policy is not None and snapshot.policy.held_amounts_off)
+        )
 
     @property
     def latch_version(self) -> str | None:

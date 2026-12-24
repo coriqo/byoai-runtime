@@ -361,6 +361,11 @@ class DelegatedGate(MandateGate):
         parent = self._parent is not None and self._parent.limits_assets()
         return parent or self._inner.limits_assets()
 
+    def sends_amounts(self) -> bool:
+        # Either mandate turning it off is enough.
+        parent = self._parent is None or self._parent.sends_amounts()
+        return parent and self._inner.sends_amounts()
+
     def decide(self, action: ProposedAction | str) -> Verdict:
         if isinstance(action, str):
             action = ProposedAction(tool=action)

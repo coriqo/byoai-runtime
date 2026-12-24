@@ -294,6 +294,7 @@ def _record(
         argument_count=None if action.arguments is None else len(action.arguments),
         arguments=action.arguments,
         asset=action.asset,
+        send_amount=gate.sends_amounts(),
         effective_scope=scope,
     )
 

@@ -19,8 +19,9 @@ The rules:
 * Once a valid signature has been seen for a server, a missing or bad one is a
   ``problem``: the gate then refuses calls that move an asset. The payment and
   asset limits of the last verified policy still count, so stripping them from
-  an unsigned answer lifts nothing. An agent with no verified policy on record
-  is treated as limited.
+  an unsigned answer lifts nothing. Amount reporting it turned off stays off.
+  An agent with no verified policy on record is treated as limited, with amount
+  reporting off.
 * A check that fails for any reason, and a pin file that cannot be read, count
   the same way, and hold both limits. A file that cannot be read is never
   written over.
@@ -95,6 +96,8 @@ class PolicyCheck:
     #: Limits of the last verified policy, held while ``problem`` is set.
     held_payments: bool = False
     held_assets: bool = False
+    #: The last verified policy turned amount reporting off, or that is unknown.
+    held_amounts_off: bool = False
     #: The signing key could not be fetched, so the signature is not judged yet.
     undecided: bool = False
     #: The signed sequence number, when one came with the policy.
@@ -145,6 +148,13 @@ def verify_signature(algorithm: str, public_key_pem: str, signature_b64: str, me
     return True
 
 
+def allows_amounts(body: Mapping[str, Any]) -> bool:
+    """Whether ``redacted`` hosts may report amounts: absent, null or ``true``.
+    Any other value, ``1`` included, is read as off."""
+    value = body.get("redacted_hosts_send_amounts")
+    return value is None or value is True
+
+
 def _limits(body: Mapping[str, Any]) -> dict[str, bool]:
     payments = any(
         body.get(k) is not None
@@ -154,7 +164,9 @@ def _limits(body: Mapping[str, Any]) -> dict[str, bool]:
     scoped = isinstance(scope, Mapping) and any(
         scope.get(k) is not None for k in ("asset_classes", "venues")
     )
-    return {"payments": payments, "assets": payments or scoped}
+    limits = {"payments": payments, "assets": payments or scoped}
+    limits["amounts_off"] = not allows_amounts(body)  # always written: a missing key is unknown
+    return limits
 
 
 class PolicyVerifier:
@@ -258,6 +270,7 @@ class PolicyVerifier:
             problem="the policy signature could not be checked",
             held_payments=True,
             held_assets=True,
+            held_amounts_off=True,
         )
 
     async def _check(
@@ -326,7 +339,7 @@ class PolicyVerifier:
         if problem:
             log.warning("coriqo: policy not verified for agent %s: %s", agent_id, problem)
         # Nothing on record for this agent: its real limits are unknown, so held.
-        unknown = {"payments": True, "assets": True}
+        unknown = {"payments": True, "assets": True, "amounts_off": True}
         held = entry.get("limits", {}).get(agent_id, unknown) if problem else {}
         if stale:
             held = unknown  # never applied, so nothing it or an older record allows counts
@@ -337,6 +350,7 @@ class PolicyVerifier:
             problem=problem,
             held_payments=bool(held.get("payments")),
             held_assets=bool(held.get("assets")),
+            held_amounts_off=bool(problem) and bool(held.get("amounts_off", True)),
             undecided=not verified and key_id in self._unfetched,
             sequence=seq,
             stale=stale,

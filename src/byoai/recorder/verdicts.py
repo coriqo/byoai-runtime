@@ -138,6 +138,10 @@ MAX_VERDICT_BATCH = 200
 #: for the whole batch.
 _MAX_AMOUNT_CHARS = 40
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+_DOLLARS = re.compile(r"\$\d+(?:\.\d+)?")
+_LIMIT_REASONS = frozenset({
+    Reason.TRANSACTION_LIMIT_EXCEEDED, Reason.DAILY_TRANSACTION_LIMIT_EXCEEDED,
+})
 
 #: The wire fields Coriqo's batch endpoint knows about. Anything else a local
 #: record carries — the latch count, the operator detail, the posture — stays
@@ -222,6 +226,7 @@ def provenance_fields(
     arguments: Any = None,
     arguments_sha256: str | None = None,
     repeat: bool = False,
+    send_amount: bool = True,
 ) -> dict[str, str]:
     """``amount_usd``, ``approval_request_id`` and ``arguments_sha256``, each
     only when there is something to say.
@@ -229,6 +234,8 @@ def provenance_fields(
     ``amount_usd`` is the amount the call declared it moves. It is left out
     under payload mode ``hash-only``, and for an approved call it follows
     :func:`~byoai.recorder.mandate.approval_args` (sent only under ``full``).
+    ``send_amount=False`` (the mandate's ``redacted_hosts_send_amounts``) also
+    leaves it out under ``redacted``.
     ``repeat`` is a latched repeat, whose verdict belongs to earlier arguments,
     so it names no approval request.
     """
@@ -236,7 +243,10 @@ def provenance_fields(
     amount: Any = None
     if verdict.reason == Reason.APPROVAL_GRANTED:
         amount = approval_amount_usd(approval_args(arguments))
-    elif asset is not None and approval_payload_mode() is not PayloadMode.HASH_ONLY:
+    elif asset is not None and (
+        approval_payload_mode() is PayloadMode.FULL
+        or (send_amount and approval_payload_mode() is PayloadMode.REDACTED)
+    ):
         amount = _opt_amount(asset.get("amount_usd"))
     if amount is not None and amount >= 0:
         text = str(Decimal(str(amount)).copy_abs())  # Coriqo refuses "-0.0"
@@ -646,6 +656,7 @@ class VerdictRecorder:
         definition_sha256: str | None = None,
         server: str | None = None,
         asset: Mapping[str, Any] | None = None,
+        send_amount: bool = True,
     ) -> LedgerEntry | None:
         """Record one verdict. Returns the ledger entry, if one was written.
 
@@ -658,6 +669,10 @@ class VerdictRecorder:
         under, if any — passed through from ``governed_tool``'s resolved gate
         so ``ledger_payload`` can capture ``on_behalf_of``. ``None`` for a
         call under the agent's own mandate.
+
+        ``send_amount=False`` keeps the call's amount out of the record in every
+        payload mode but ``full``: no ``amount_usd``, and no dollar figures in
+        the ``detail`` of a payment-limit refusal.
         """
         try:
             decided_at = now_ts_device()
@@ -667,6 +682,7 @@ class VerdictRecorder:
                 arguments=arguments,
                 arguments_sha256=arguments_sha256,
                 repeat=latched is not None and latched.attempts > 1,
+                send_amount=send_amount,
             )
             payload = ledger_payload(
                 verdict,
@@ -684,6 +700,13 @@ class VerdictRecorder:
                 definition_sha256=definition_sha256,
                 server=server,
             )
+            mode = approval_payload_mode()
+            amounts_shown = mode is PayloadMode.FULL or (
+                send_amount and mode is PayloadMode.REDACTED
+            )
+            if verdict.reason in _LIMIT_REASONS and not amounts_shown:
+                # The ledger is shipped too, and this sentence states the amount.
+                payload["detail"] = _DOLLARS.sub("$[not reported]", verdict.detail or "")
             entry = self._seal(verdict, payload)
             self._enqueue(
                 agent_id, verdict, decided_at, pin_status, definition_sha256, server, provenance
