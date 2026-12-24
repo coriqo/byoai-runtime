@@ -116,7 +116,7 @@ from typing import TYPE_CHECKING, Any
 from byoai.errors import ByoAIError
 
 from .identity import CoriqoIdentity, resolve_identity
-from .policy_signature import PolicyCheck
+from .policy_signature import PolicyCheck, allows_amounts
 from .suspend import DEFAULT_HOOK_TIMEOUT_S, SuspendHook, SuspendHooks, SuspendNotice
 from .suspend import utc_now as suspend_utc_now
 
@@ -896,9 +896,7 @@ class MandateSnapshot:
             tool_pins=pins,
             tool_pin_policy=pin_policy,
             # Absent (or true) sends; any other value is read as off.
-            redacted_hosts_send_amounts=(
-                payload.get("redacted_hosts_send_amounts") in (None, True)
-            ),
+            redacted_hosts_send_amounts=allows_amounts(payload),
             received_at=received_at,
             unreadable_keys=_unreadable_keys(payload),
             raw=dict(payload),
@@ -1451,7 +1449,10 @@ class MandateGate:
     def sends_amounts(self) -> bool:
         """Whether a ``redacted`` host may report a call's ``amount_usd``."""
         snapshot = self.snapshot
-        return snapshot is None or snapshot.redacted_hosts_send_amounts
+        return snapshot is None or (
+            snapshot.redacted_hosts_send_amounts
+            and not (snapshot.policy is not None and snapshot.policy.held_amounts_off)
+        )
 
     @property
     def latch_version(self) -> str | None:

@@ -138,6 +138,10 @@ MAX_VERDICT_BATCH = 200
 #: for the whole batch.
 _MAX_AMOUNT_CHARS = 40
 _HEX64 = re.compile(r"[0-9a-f]{64}")
+_DOLLARS = re.compile(r"\$\d+(?:\.\d+)?")
+_LIMIT_REASONS = frozenset({
+    Reason.TRANSACTION_LIMIT_EXCEEDED, Reason.DAILY_TRANSACTION_LIMIT_EXCEEDED,
+})
 
 #: The wire fields Coriqo's batch endpoint knows about. Anything else a local
 #: record carries — the latch count, the operator detail, the posture — stays
@@ -665,6 +669,10 @@ class VerdictRecorder:
         under, if any — passed through from ``governed_tool``'s resolved gate
         so ``ledger_payload`` can capture ``on_behalf_of``. ``None`` for a
         call under the agent's own mandate.
+
+        ``send_amount=False`` keeps the call's amount out of the record in every
+        payload mode but ``full``: no ``amount_usd``, and no dollar figures in
+        the ``detail`` of a payment-limit refusal.
         """
         try:
             decided_at = now_ts_device()
@@ -692,6 +700,13 @@ class VerdictRecorder:
                 definition_sha256=definition_sha256,
                 server=server,
             )
+            if (
+                not send_amount
+                and verdict.reason in _LIMIT_REASONS
+                and approval_payload_mode() is not PayloadMode.FULL
+            ):
+                # The ledger is shipped too, and this sentence states the amount.
+                payload["detail"] = _DOLLARS.sub("$[not reported]", verdict.detail or "")
             entry = self._seal(verdict, payload)
             self._enqueue(
                 agent_id, verdict, decided_at, pin_status, definition_sha256, server, provenance

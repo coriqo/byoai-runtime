@@ -141,6 +141,7 @@ def test_negative_zero_is_sent_as_an_amount_coriqo_accepts(outbox):
     ({}, "redacted", True),
     ({"redacted_hosts_send_amounts": True}, "redacted", True),
     ({"redacted_hosts_send_amounts": False}, "redacted", False),
+    ({"redacted_hosts_send_amounts": 1}, "redacted", False),
     ({"redacted_hosts_send_amounts": False}, "full", True),
     ({"redacted_hosts_send_amounts": False}, "hash-only", False),
 ])
@@ -183,3 +184,23 @@ def test_delegation_keeps_amounts_off(off):
     gates = {k: gate_with(redacted_hosts_send_amounts=v) for k, v in values.items()}
     scope = EffectiveScope(allowed_tools=None, mandate_version_id="m", agent_id="c")
     assert DelegatedGate(gates["child"], scope, parent=gates["parent"]).sends_amounts() is False
+
+
+@pytest.mark.parametrize(("send", "mode", "shown"), [
+    (False, "redacted", False), (True, "redacted", True), (False, "full", True),
+])
+@pytest.mark.parametrize("limit", ["max_transaction_usd", "max_transaction_usd_per_day"])
+def test_the_shipped_ledger_does_not_state_a_refused_amount_when_off(
+    tmp_path, monkeypatch, limit, send, mode, shown
+):
+    monkeypatch.setenv("BYOAI_RECORDER_PAYLOAD_MODE", mode)
+    ledger = Ledger(tmp_path / "l.db", "dev_test")
+    gate = gate_with(redacted_hosts_send_amounts=send, **{limit: 5})
+    with use_verdict_recorder(VerdictRecorder(ledger=ledger, device_id="dev_test")):
+        assert not ProxyEnforcer(gate, run_id="r1").decide(
+            "search", arguments={"amount_usd": 7319.25}
+        ).allowed
+    (entry,) = ledger.read_unsynced(limit=10)
+    ledger.close()
+    assert ("7319.25" in json.dumps(entry.event.to_dict())) is shown
+    assert "limit" in entry.event.payload["detail"]
