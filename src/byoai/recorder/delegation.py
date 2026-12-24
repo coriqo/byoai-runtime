@@ -352,6 +352,20 @@ class DelegatedGate(MandateGate):
         upstream = None if self._parent is None else self._parent.latch_version
         return f"{upstream}|{self._scope.mandate_version_id}|{self._inner.latch_version}"
 
+    def limits_payments(self) -> bool:
+        # The delegator decides too, so its limits count.
+        parent = self._parent is not None and self._parent.limits_payments()
+        return parent or self._inner.limits_payments()
+
+    def limits_assets(self) -> bool:
+        parent = self._parent is not None and self._parent.limits_assets()
+        return parent or self._inner.limits_assets()
+
+    def sends_amounts(self) -> bool:
+        # Either mandate turning it off is enough.
+        parent = self._parent is None or self._parent.sends_amounts()
+        return parent and self._inner.sends_amounts()
+
     def decide(self, action: ProposedAction | str) -> Verdict:
         if isinstance(action, str):
             action = ProposedAction(tool=action)
@@ -362,6 +376,8 @@ class DelegatedGate(MandateGate):
             if not upstream.allowed:
                 return replace(
                     upstream,
+                    # The delegator's policy, not one this agent was sent.
+                    policy_sha256=None,
                     detail=(
                         f"{upstream.detail}; refused for "
                         f"{self._scope.agent_id or '?'} acting under delegation "
@@ -385,6 +401,7 @@ class DelegatedGate(MandateGate):
         fields = {
             "mandate_version_id": self._scope.mandate_version_id,
             "snapshot_age_s": base.snapshot_age_s,
+            "policy_sha256": base.policy_sha256,
             "tool": action.tool,
             "posture": base.posture,
             "enforcement": self._scope.enforcement,

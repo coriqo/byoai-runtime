@@ -1891,6 +1891,80 @@ leaves the process. **With the flag off, an approval cannot sign off an
 above-limit action in Coriqo**: Coriqo has no approved amount to compare
 against, and the sign-off check reports it as a miss.
 
+**Signed policy (`coriqo.policy.v1`).** A Coriqo that signs mandates sends
+four headers with each one: the SHA-256 of the RFC 8785 form of the response
+body (without `served_at`), a sequence number for this agent's policy, a
+signature over both and the agent id (Ed25519 or ES256), and the signing key
+id. The runtime recomputes the hash, verifies the signature, pins the first
+public key on first use in `policy_key_pins.json` beside the device key
+(normally `BYOAI_RECORDER_DIR`), and keeps the highest verified sequence number
+per agent in the same file. It then acknowledges the hash and number to Coriqo,
+with its version and whether the signature verified. There is nothing to switch
+on.
+
+- A server that never sends the headers behaves as before.
+- Once a signature from a server has verified, a missing or bad one refuses
+  calls that declare an asset, where the policy limits assets or payments
+  (reason `policy_unverified`, under `observe` and `fail_open` too). The limits
+  of the last verified policy still count, and an agent with no verified policy
+  on this host is treated as limited. Other calls are not affected, the
+  refusal is not latched, and it lifts at the next refresh that verifies.
+- A check that fails for any reason, and a pin file that cannot be read,
+  refuse the same calls. An unreadable pin file is never written over.
+- A verified policy with a lower sequence number than one already verified
+  here, or the same number with another hash, is never applied. A newer
+  verified policy already in memory stays in use, and the refresh counts as
+  failed. With none in memory (after a restart), every call that declares an
+  asset is refused, whether or not the policy limits assets.
+
+**Approving a new signing key.** Once one key is pinned, a policy signed under
+another `key_id` is not trusted. The offered key is written under `pending` in
+the pin file and the log says so, with the SHA-256 of its PEM. **Every key
+rotation in Coriqo needs this step on each host:** confirm the fingerprint with
+your Coriqo administrator, then move that entry from `pending` to `keys` under
+the same server entry. The next refresh uses it. A pinned `key_id` is never
+replaced: if Coriqo's key really was replaced under the same id, check that
+with your administrator, then remove that id from `keys`. Every key change is
+also listed under `changes`.
+
+**After Coriqo is restored from a backup.** A restore can lower the sequence
+numbers Coriqo sends, and this host then refuses them as older. Once your
+Coriqo administrator confirms the restore, remove the agent's entry under `seq`
+in the pin file. The next refresh records the number Coriqo now sends. Leave
+`keys` and `limits` in place.
+
+Processes that share a pin file take turns through `policy_key_pins.json.lock`
+(not on Windows: give each process its own `BYOAI_RECORDER_DIR` there). If the
+log says the pins could not be saved, that process keeps them in memory and
+reads your edits to the file only after a restart.
+
+A failure to fetch keys or to acknowledge never fails a refresh. Both are
+retried within the client's retry policy. A key fetch happens inside the
+refresh, takes at most 5 s and is tried at most once a minute per key; the
+acknowledgement runs in the background, for at most 20 s. While the key cannot
+be fetched, nothing is acknowledged.
+
+**What a verdict records.** Where there is something to say, a verdict also
+carries `policy_sha256` (the policy it was decided against), `amount_usd` (the
+declared amount, as a decimal string), `approval_request_id` and
+`arguments_sha256` (SHA-256 of the canonical JSON arguments, never the
+arguments). `@governed_tool` hashes arguments only with
+`capture_arguments=True`; the proxy and `coriqo-mcp` hash the tool call's
+input. `amount_usd` is left out under `hash-only`, and on an approved call it
+is sent only under `full`, as described above. An older Coriqo ignores all
+four.
+
+A workspace admin can turn amount reporting off in Coriqo. The mandate then
+carries `redacted_hosts_send_amounts: false`, and a host in `redacted` mode
+leaves `amount_usd` out of its verdicts and ledger entries. The `detail` of a
+payment-limit refusal in the ledger shows `$[not reported]` in place of its
+dollar figures. Hosts in `full` mode still send both. Limits are enforced as
+before, because the host reads the amount locally; its own log still states it.
+The setting applies to calls recorded after the host receives it. A policy that
+cannot be verified can turn reporting off, never back on, including after a
+restart. While a policy cannot be verified and this host has no usable record
+of the setting, amounts are left out.
+
 **Enforced budgets: cost, call-rate, and step ceilings.** Three more mandate
 fields — `max_run_cost_usd`, `max_calls_per_minute`, `max_run_steps` — are
 checked entirely locally, no I/O, right alongside suspension: a breach
@@ -1970,6 +2044,17 @@ accepts reaches the gate: `max_transaction_usd` and `max_transaction_usd_per_day
 snapshot. `tool_pins` (v1.4) reach the snapshot with `required_fields:
 ["tool_pins"]` and no `tool_pin_policy`; `coriqo-mcp` enforces them with the
 defaults described under "Tool pinning" there.
+
+**Payment limits at the proxy and `coriqo-mcp`.** Both see only a tool's name
+and arguments, so the asset scope and payment limits are read from the arguments:
+an `asset` object naming `asset_class`, `venue` or `amount_usd`, or a top-level
+`amount_usd` when the mandate sets a payment limit. An amount that cannot be
+read, or two different amounts in one call, is refused under a limit, and so is a
+tool call whose input is not a JSON object where the mandate limits assets or
+payments. A delegated run is held to the delegator's limits too. A tool that
+names its amount any other way (`amount`, `notional`, `value`) is **not** checked
+on these paths: wrap it with `@governed_tool(asset=...)`. The daily total counts
+allowed calls, whether or not the call then succeeds, and is kept in one process.
 
 #### `@governed_tool` — enforcing at the call site (`byoai.recorder.governed_tool`)
 

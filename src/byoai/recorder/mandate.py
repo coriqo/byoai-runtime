@@ -109,13 +109,14 @@ import re
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
 from byoai.errors import ByoAIError
 
 from .identity import CoriqoIdentity, resolve_identity
+from .policy_signature import PolicyCheck, allows_amounts
 from .suspend import DEFAULT_HOOK_TIMEOUT_S, SuspendHook, SuspendHooks, SuspendNotice
 from .suspend import utc_now as suspend_utc_now
 
@@ -257,6 +258,8 @@ class Reason:
     VENUE_NOT_ALLOWED = "venue_not_allowed"
     TRANSACTION_LIMIT_EXCEEDED = "transaction_limit_exceeded"
     DAILY_TRANSACTION_LIMIT_EXCEEDED = "daily_transaction_limit_exceeded"
+    #: An asset call under a policy whose signature could not be verified.
+    POLICY_UNVERIFIED = "policy_unverified"
     #: TI-20: the snapshot names an ``environment`` and this gate was told it
     #: runs somewhere else. That mandate is not for here, so the gate has
     #: nothing it can stand behind and the posture decides, as for
@@ -353,6 +356,8 @@ class Verdict:
     enforcement: str | None = None
     trajectory_id: str | None = None
     step_index: int | None = None
+    #: Hash of the policy this was decided against, when Coriqo sent one.
+    policy_sha256: str | None = None
     #: Operator-facing only. Never put this in a string bound for the model.
     detail: str | None = None
     #: TI-20: set on a scope denial under ``on_violation: deny_and_halt_run``.
@@ -542,6 +547,7 @@ UNDERSTOOD_SNAPSHOT_KEYS = frozenset({
     "reassessment_required", "prohibited_tools", "on_violation", "environment",
     "output_inspection", "stop_grace_s", "asset_scope", "max_transaction_usd",
     "max_transaction_usd_per_day", "tool_pins", "tool_pin_policy",
+    "redacted_hosts_send_amounts",
 })
 #: Every key this runtime knows about: the fields above, the declaration
 #: itself and the envelope Coriqo adds around the mandate (informational).
@@ -766,6 +772,10 @@ class MandateSnapshot:
     #: recorded, not interpreted here) and ``policy_sha256``. ``None`` when the
     #: snapshot has no policy (a mandate file): the defaults apply.
     tool_pin_policy: Mapping[str, Any] | None = None
+    #: ``False`` when the workspace turned amount reporting off: a host in
+    #: ``redacted`` payload mode leaves ``amount_usd`` out of its verdicts.
+    #: Limits are still enforced on the amount, which is read locally.
+    redacted_hosts_send_amounts: bool = True
     #: Monotonic reading from when this snapshot was received. Monotonic, not
     #: wall clock, so an NTP correction mid-run cannot make a snapshot look
     #: fresher (or older) than it is.
@@ -774,6 +784,8 @@ class MandateSnapshot:
     #: an ordinary snapshot.
     unreadable_keys: tuple[str, ...] = ()
     raw: Mapping[str, Any] = field(default_factory=dict)
+    #: What was verified about the signature this snapshot came with.
+    policy: PolicyCheck | None = None
 
     @classmethod
     def from_payload(
@@ -883,6 +895,8 @@ class MandateSnapshot:
             ),
             tool_pins=pins,
             tool_pin_policy=pin_policy,
+            # Absent (or true) sends; any other value is read as off.
+            redacted_hosts_send_amounts=allows_amounts(payload),
             received_at=received_at,
             unreadable_keys=_unreadable_keys(payload),
             raw=dict(payload),
@@ -1102,7 +1116,10 @@ def _opt_amount(value: Any) -> float | None:
     added to the daily total) if unusable. Negative, NaN and infinite amounts
     are unusable: a negative one would otherwise shrink the rolling-24h total
     and let later calls past the daily limit."""
-    amount = _opt_limit(value)
+    try:
+        amount = _opt_limit(value)
+    except OverflowError:  # an integer too large for a float
+        return None
     if amount is None or not math.isfinite(amount) or amount < 0:
         return None
     return amount
@@ -1116,6 +1133,95 @@ def _opt_amount(value: Any) -> float | None:
 MandateSource = Callable[
     [str | None], Awaitable[tuple[Mapping[str, Any] | None, str | None]]
 ]
+
+
+def _newer(held: PolicyCheck, offered: PolicyCheck) -> bool:
+    """Whether the verified policy in hand outranks the stale one offered. It may
+    not: another process on this host can have verified a later one than either."""
+    if held.sequence is None or offered.sequence is None:
+        return False
+    return held.sequence > offered.sequence or (
+        held.sequence == offered.sequence and held.sha256 != offered.sha256
+    )
+
+
+def _both(held: Any, offered: Any, pick: Callable[[Any, Any], Any]) -> Any:
+    """``pick`` of two optional restrictions, where ``None`` restricts nothing."""
+    if held is None or offered is None:
+        return offered if held is None else held
+    return pick(held, offered)
+
+
+def _common(held: tuple[str, ...], offered: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(item for item in held if item in offered)
+
+
+_ON_VIOLATION_STRICTNESS = (
+    ViolationAction.ALERT_ONLY, ViolationAction.DENY, ViolationAction.DENY_AND_HALT_RUN,
+)
+
+
+def _tightened(held: MandateSnapshot, offered: MandateSnapshot) -> MandateSnapshot:
+    """``held`` with the restrictions of ``offered``, a policy that could not be
+    verified, and none of its permissions.
+
+    Every field not named here stays as held. That includes ``environment`` and
+    ``unreadable_keys``, which under ``fail_open`` let calls through, and the raw
+    payload. ``reassessment_required`` and a shorter ``max_staleness_s`` are taken
+    only under ``fail_closed``: under ``fail_open`` each makes :meth:`MandateGate.decide`
+    allow a call before it looks at the scope.
+    """
+    closed = Posture.FAIL_CLOSED in (held.enforcement_posture, offered.enforcement_posture)
+    attenuated = all(
+        (s.delegation_policy or "").lower() == DelegationPolicy.ATTENUATED for s in (held, offered)
+    )
+    # A held depth that could not be read means no delegation, so no offered number replaces it.
+    unreadable_depth = held.max_delegation_depth is None and held.raw.get("max_delegation_depth") is not None
+    denied = {k: v for k, v in offered.resolved_approvals.items() if v == "denied"}
+    return replace(
+        held,
+        received_at=offered.received_at,
+        policy=offered.policy and replace(offered.policy, served=False),
+        status=offered.status if offered.suspended and not held.suspended else held.status,
+        allowed_tools=_both(held.allowed_tools, offered.allowed_tools, _common),
+        prohibited_tools=tuple(dict.fromkeys(held.prohibited_tools + offered.prohibited_tools)),
+        # Only for a tool already permitted: naming another would open a path to it.
+        approval_required_tools=tuple(dict.fromkeys(
+            held.approval_required_tools
+            + tuple(t for t in offered.approval_required_tools if held.permits(t))
+        )),
+        resolved_approvals={**held.resolved_approvals, **denied},
+        max_run_cost_usd=_both(held.max_run_cost_usd, offered.max_run_cost_usd, min),
+        max_calls_per_minute=_both(held.max_calls_per_minute, offered.max_calls_per_minute, min),
+        max_run_steps=_both(held.max_run_steps, offered.max_run_steps, min),
+        max_transaction_usd=_both(held.max_transaction_usd, offered.max_transaction_usd, min),
+        max_transaction_usd_per_day=_both(
+            held.max_transaction_usd_per_day, offered.max_transaction_usd_per_day, min
+        ),
+        delegation_policy=held.delegation_policy if attenuated else DelegationPolicy.NONE,
+        max_delegation_depth=None if unreadable_depth else _both(
+            held.max_delegation_depth, offered.max_delegation_depth, min
+        ),
+        max_staleness_s=(
+            min(held.max_staleness_s, offered.max_staleness_s) if closed else held.max_staleness_s
+        ),
+        stop_grace_s=_both(held.stop_grace_s, offered.stop_grace_s, min),
+        asset_classes=_both(held.asset_classes, offered.asset_classes, _common),
+        venues=_both(held.venues, offered.venues, _common),
+        mandate_enforcement=(
+            offered.mandate_enforcement if held.observing else held.mandate_enforcement
+        ),
+        enforcement_posture=Posture.FAIL_CLOSED if closed else held.enforcement_posture,
+        on_violation=max(
+            (held.on_violation, offered.on_violation), key=_ON_VIOLATION_STRICTNESS.index
+        ),
+        reassessment_required=held.reassessment_required or (closed and offered.reassessment_required),
+        tool_pins=offered.tool_pins if held.tool_pins is None else held.tool_pins,
+        tool_pin_policy=offered.tool_pin_policy if held.tool_pins is None else held.tool_pin_policy,
+        redacted_hosts_send_amounts=(
+            held.redacted_hosts_send_amounts and offered.redacted_hosts_send_amounts
+        ),
+    )
 
 
 def coriqo_mandate_source(client: Any, coriqo_agent_id: str) -> MandateSource:
@@ -1213,6 +1319,10 @@ class MandateGate:
         # start within one process, not across processes or restarts.
         self._last_capability_digest: str | None = None
         self._reported_approval_requests: OrderedDict[str, None] = OrderedDict()
+        # Acknowledges the signed policy in hand; a no-op once it has landed.
+        self._policy_ack: Callable[[], Coroutine[Any, Any, None]] | None = None
+        self._replayed: str | None = None
+        self._ack_tasks: set[asyncio.Task[None]] = set()
         # AD-11: enforced budgets — local bookkeeping only, no I/O. A sliding
         # window of call timestamps for the rate ceiling; per-trajectory step
         # counts and accumulated cost for the other two. All under self._lock,
@@ -1336,6 +1446,17 @@ class MandateGate:
         snapshot = self.snapshot
         return None if snapshot is None else snapshot.age_s(self._clock())
 
+    def sends_amounts(self) -> bool:
+        """Whether a ``redacted`` host may report a call's ``amount_usd``."""
+        snapshot = self.snapshot
+        if snapshot is None:
+            # With a source, the setting is not known until a mandate arrives.
+            return self._source is None
+        return (
+            snapshot.redacted_hosts_send_amounts
+            and not (snapshot.policy is not None and snapshot.policy.held_amounts_off)
+        )
+
     @property
     def latch_version(self) -> str | None:
         """What the denial latch treats as "the mandate in hand".
@@ -1370,6 +1491,9 @@ class MandateGate:
             )
         if payload.get("enforcement_posture") is None:
             snapshot = replace(snapshot, enforcement_posture=self._default_posture)
+        check = getattr(payload, "policy_check", None)
+        if check is not None:
+            snapshot = replace(snapshot, policy=check)
         ignored = _ignored_keys(payload)
         with self._lock:
             fresh_unreadable = bool(snapshot.unreadable_keys) and (
@@ -1394,6 +1518,11 @@ class MandateGate:
             )
         with self._lock:
             previous = self._snapshot
+            if previous is not None and check is not None and check.problem:
+                # It may restrict what the policy in hand allows, never widen it.
+                # No ETag: the next fetch must bring the whole policy again.
+                snapshot = _tightened(previous, snapshot)
+                etag = None
             self._snapshot = snapshot
             self._etag = etag
             self._last_refresh_error = None
@@ -1511,6 +1640,27 @@ class MandateGate:
             uncontrolled=True,
         )
 
+    def limits_payments(self) -> bool:
+        """Whether a call decided here can be refused for how much it moves."""
+        snapshot = self.snapshot
+        return snapshot is not None and (
+            snapshot.max_transaction_usd is not None
+            or snapshot.max_transaction_usd_per_day is not None
+            or (snapshot.policy is not None and snapshot.policy.held_payments)
+        )
+
+    def limits_assets(self) -> bool:
+        """Whether it can be refused for what it moves, or how much."""
+        snapshot = self.snapshot
+        return self.limits_payments() or (
+            snapshot is not None
+            and (
+                snapshot.asset_classes is not None
+                or snapshot.venues is not None
+                or (snapshot.policy is not None and snapshot.policy.held_assets)
+            )
+        )
+
     def decide(self, action: ProposedAction | str) -> Verdict:
         """Return :class:`Allow`, :class:`Flag` or :class:`Deny` for ``action``.
 
@@ -1550,6 +1700,16 @@ class MandateGate:
         evaluation, no awaiting — so it is safe to call from a worker thread
         while the refresh loop is mid-flight on the event loop.
         """
+        # Read before judging: a refresh landing afterwards must not lend this
+        # verdict the newer policy's hash.
+        held = self.snapshot
+        verdict = self._judge(action)
+        check = None if held is None else held.policy
+        if held is None or check is None or not check.served or verdict.mandate_version_id != held.mandate_version_id:
+            return verdict
+        return replace(verdict, policy_sha256=check.sha256)
+
+    def _judge(self, action: ProposedAction | str) -> Verdict:
         if isinstance(action, str):
             action = ProposedAction(tool=action)
 
@@ -1596,6 +1756,25 @@ class MandateGate:
                 trajectory_id=action.trajectory_id,
                 step_index=action.step_index,
                 detail=f"agent status is {snapshot.status!r}",
+            )
+
+        # A host that has verified a signature does not move money on a policy
+        # it cannot verify, under either posture or enforcement mode. After a
+        # replayed older policy, the held one must not age into fail_open.
+        problem = None if snapshot.policy is None else snapshot.policy.problem
+        if problem is None and self._replayed and snapshot.is_stale(now):
+            problem = self._replayed
+        if problem and action.asset is not None and self.limits_assets():
+            return Deny(
+                reason=Reason.POLICY_UNVERIFIED,
+                mandate_version_id=snapshot.mandate_version_id,
+                snapshot_age_s=age,
+                tool=action.tool,
+                posture=snapshot.enforcement_posture,
+                enforcement=snapshot.mandate_enforcement,
+                trajectory_id=action.trajectory_id,
+                step_index=action.step_index,
+                detail=problem,
             )
 
         # TI-20: a mandate written for another environment is not a mandate
@@ -1646,39 +1825,12 @@ class MandateGate:
             )
 
         # W-7 TODO: this is deliberately coarse. `reassessment_required` is a
-        # single boolean on the snapshot, not a list of which tools drifted
-        # — Coriqo's schema for naming the specific drift-introduced tools
-        # was not visible when this was written (see capability_digest.py's
-        # cross-repo-parity warning). Once Coriqo's response can name them,
-        # narrow this to deny/flag only those tools rather than the whole
-        # snapshot; until then, "reassess before anything else runs" is the
-        # closest sound reading of a mandate flagged for reassessment under
-        # fail_closed, and "flag everything, block nothing" mirrors how
-        # SNAPSHOT_STALE is handled under fail_open/observe.
-        if snapshot.reassessment_required:
-            if snapshot.enforcement_posture == Posture.FAIL_CLOSED:
-                return Deny(
-                    reason=Reason.REASSESSMENT_REQUIRED,
-                    mandate_version_id=snapshot.mandate_version_id,
-                    snapshot_age_s=age,
-                    tool=action.tool,
-                    posture=snapshot.enforcement_posture,
-                    enforcement=snapshot.mandate_enforcement,
-                    trajectory_id=action.trajectory_id,
-                    step_index=action.step_index,
-                    detail=(
-                        "Coriqo flagged this agent's capabilities for "
-                        "reassessment (attested tools/prompt drifted from "
-                        "the last-reviewed mandate)"
-                    ),
-                )
-            # fail_open/observe: don't stop the agent, but every verdict from
-            # here on is worth an operator's attention, same shape as a Flag
-            # from a stale snapshot.
-            budget_verdict = self._check_budgets(action, snapshot, age, now)
-            if budget_verdict is not None:
-                return budget_verdict
-            return Flag(
+        # single boolean on the snapshot, not a list of which tools drifted.
+        # Once Coriqo's response can name them, narrow this to those tools.
+        if not snapshot.reassessment_required:
+            return self._by_scope(action, snapshot, age, now)
+        if snapshot.enforcement_posture == Posture.FAIL_CLOSED:
+            return Deny(
                 reason=Reason.REASSESSMENT_REQUIRED,
                 mandate_version_id=snapshot.mandate_version_id,
                 snapshot_age_s=age,
@@ -1689,11 +1841,37 @@ class MandateGate:
                 step_index=action.step_index,
                 detail=(
                     "Coriqo flagged this agent's capabilities for "
-                    "reassessment; running under fail_open, so allowed and "
-                    "flagged rather than blocked"
+                    "reassessment (attested tools/prompt drifted from "
+                    "the last-reviewed mandate)"
                 ),
             )
+        # fail_open: don't stop the agent, but flag what it is still allowed to
+        # do. The flag never permits more than the mandate does, so refusals and
+        # approvals stand. A granted approval keeps its reason: the record reads
+        # the approval from it.
+        verdict = self._by_scope(action, snapshot, age, now)
+        if type(verdict) is not Allow or verdict.reason == Reason.APPROVAL_GRANTED:
+            return verdict
+        return Flag(
+            reason=Reason.REASSESSMENT_REQUIRED,
+            mandate_version_id=snapshot.mandate_version_id,
+            snapshot_age_s=age,
+            tool=action.tool,
+            posture=snapshot.enforcement_posture,
+            enforcement=snapshot.mandate_enforcement,
+            trajectory_id=action.trajectory_id,
+            step_index=action.step_index,
+            detail=(
+                "Coriqo flagged this agent's capabilities for "
+                "reassessment; running under fail_open, so allowed and "
+                "flagged rather than blocked"
+            ),
+        )
 
+    def _by_scope(
+        self, action: ProposedAction, snapshot: MandateSnapshot, age: float, now: float
+    ) -> Verdict:
+        """Staleness, approval, scope and budgets."""
         if snapshot.is_stale(now):
             return self._unevaluable(
                 action,
@@ -2205,11 +2383,30 @@ class MandateGate:
             else:
                 held = None
         if payload is None:
+            self._replayed = None
             self._lease_renewed_by_fetch()
+            self._send_policy_ack()
             return held
 
+        check = getattr(payload, "policy_check", None)
+        held = self.snapshot
+        if (
+            check is not None
+            and check.stale
+            and held is not None
+            and held.policy is not None
+            and held.policy.verified
+            and _newer(held.policy, check)
+        ):
+            # A failed refresh: the newer policy stays, and is not made fresher.
+            self._replayed = check.problem
+            raise MandateError(check.problem)
+
         snapshot = self.apply_snapshot(payload, etag=new_etag)
+        self._replayed = None
         self._lease_renewed_by_fetch()
+        self._policy_ack = getattr(payload, "acknowledge", None)
+        self._send_policy_ack()
         log.debug(
             "coriqo: mandate refreshed for %s (version=%s, tools=%s)",
             self._agent_id,
@@ -2217,6 +2414,19 @@ class MandateGate:
             "unrestricted" if snapshot.unrestricted else len(snapshot.allowed_tools or ()),
         )
         return snapshot
+
+    def _send_policy_ack(self) -> None:
+        """In the background: an acknowledgement never holds up a refresh."""
+        if self._policy_ack is None or self._ack_tasks:
+            return
+        task = asyncio.get_running_loop().create_task(self._policy_ack())
+        self._ack_tasks.add(task)
+        task.add_done_callback(self._ack_tasks.discard)
+
+    async def drain_acknowledgements(self) -> None:
+        """Wait for a policy acknowledgement still in flight."""
+        if self._ack_tasks:
+            await asyncio.gather(*self._ack_tasks, return_exceptions=True)
 
     async def refresh_safely(self) -> bool:
         """:meth:`refresh`, with a failure recorded rather than raised.
@@ -2294,6 +2504,8 @@ class MandateGate:
         self._wake.set()
         if self._control is not None:
             await self._control.detach(self)
+        for ack in self._ack_tasks:
+            ack.cancel()
         task, self._task = self._task, None
         if task is not None:
             task.cancel()
