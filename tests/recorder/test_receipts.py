@@ -31,6 +31,7 @@ from byoai.recorder.receipts import (
     fetch_receipts,
 )
 from byoai.recorder.schema import EventKind
+from byoai.recorder.trace_outbox import TraceOutbox
 from byoai.recorder.verify import verify_ledger, verify_receipts
 
 from .conftest import make_event
@@ -111,9 +112,9 @@ def _ledger(tmp_path):
     return led
 
 
-def _publish(led, handler):
+def _publish(led, handler, **kwargs):
     with _client(handler) as c:
-        publish_session(c, coriqo_agent_id="a", ledger=led, session_id="run_1")
+        publish_session(c, coriqo_agent_id="a", ledger=led, session_id="run_1", **kwargs)
 
 
 def _rows(led):
@@ -673,7 +674,9 @@ def test_same_session_published_twice_keeps_both_trajectories(tmp_path):
                      "input_hash": _h(t["inputs"]), "output_hash": _h(t["output"])}
                     for t in body["traces"]]})
             return _server()(request)
-        _publish(led, handler)
+        # A fresh outbox each time, as on a host that lost it: the outbox
+        # would otherwise not send a published run again.
+        _publish(led, handler, trace_outbox=TraceOutbox(tmp_path / f"outbox-{n}.db"))
     rows = _rows(led)
     assert {k: r["event_hash"] for k, r in rows.items()} == {
         "traj-1/run_1#0": "a0", "traj-1/run_1#1": "a1",

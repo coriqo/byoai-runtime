@@ -2192,6 +2192,15 @@ ordering problem is not a scope decision and should not halt a run.
 | `BYOAI_MANDATE_AGENT_ID` | *(unset)* | agent id, or comma-separated ids, whose gates the proxy registers at startup |
 | `BYOAI_PROXY_DENIAL_BLOCK` | `tool_result` | shape of the synthesized replacement block; `text` for clients whose SDK rejects a `tool_result` inside an assistant message |
 
+**Per-run cost.** When the mandate sets `max_cost_usd`, the proxy adds the cost of
+each response to its run (the session id) and withholds the next tool call once
+the limit is reached. The total is kept in memory and restarts with the proxy.
+Requests to `/v1/chat/completions` that are only relayed are not priced.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `BYOAI_PRICE_TABLE` | *(unset)* | JSON file of US dollars per million tokens, `{"model": {"input": 0.5, "output": 1.5}}`, optionally with `cache_read`, `cache_write` and `cache_write_1h`. Adds to or replaces the built-in prices; read once at first use. A model that is not listed is charged at the highest rate in the table |
+
 **What this does not cover.** Only tools the model *requests through the
 intercepted provider API*. A tool the agent's own code calls directly — a
 helper it invokes without asking the model, an MCP client it drives itself —
