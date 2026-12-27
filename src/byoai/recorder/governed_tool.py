@@ -179,6 +179,25 @@ def _arguments(
     return dict(bound.arguments)
 
 
+def _call_arguments(
+    signature: inspect.Signature | None, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> dict[str, Any] | None:
+    """What the mandate's payment map reads: defaults filled in and ``**kwargs``
+    spread out. Never recorded."""
+    if signature is None:
+        return dict(kwargs)
+    try:
+        bound = signature.bind(*args, **kwargs)
+    except TypeError:
+        return None
+    bound.apply_defaults()
+    named = dict(bound.arguments)
+    for parameter in signature.parameters.values():
+        if parameter.kind is inspect.Parameter.VAR_KEYWORD:
+            named.update(named.pop(parameter.name, {}))
+    return named
+
+
 def _asset(
     source: AssetSource, named: dict[str, Any] | None
 ) -> dict[str, Any] | None:
@@ -212,6 +231,7 @@ def _check(gate: MandateGate | None, action: ProposedAction) -> Verdict | None:
         _log_ungated_once()
         return None
 
+    action = gate.with_payment(action)
     latch = denial_latch()
     run_id = resolve_run_id(action, gate)
     principal = resolve_principal(gate)
@@ -393,11 +413,12 @@ def governed_tool(
     def decorate(target: F) -> F:
         tool = name or target.__name__
         signature: inspect.Signature | None = None
-        if capture_arguments or callable(asset):
-            try:
-                signature = inspect.signature(target)
-            except (TypeError, ValueError):  # pragma: no cover - exotic callables
-                signature = None
+        # Always needed: the mandate's payment map reads arguments by name, and
+        # the map can arrive long after the tool is decorated.
+        try:
+            signature = inspect.signature(target)
+        except (TypeError, ValueError):  # pragma: no cover - exotic callables
+            signature = None
 
         if inspect.iscoroutinefunction(target):
 
@@ -412,6 +433,7 @@ def governed_tool(
                         trajectory_id=current_run_id(),
                         arguments=captured,
                         asset=_asset(asset, named),
+                        call_arguments=_call_arguments(signature, args, kwargs),
                     ),
                 )
                 return await target(*args, **kwargs)
@@ -430,6 +452,7 @@ def governed_tool(
                         trajectory_id=current_run_id(),
                         arguments=captured,
                         asset=_asset(asset, named),
+                        call_arguments=_call_arguments(signature, args, kwargs),
                     ),
                 )
                 return target(*args, **kwargs)

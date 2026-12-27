@@ -255,7 +255,7 @@ def provenance_fields(
     if isinstance(verdict, RequireApproval):
         out["approval_request_id"] = verdict.request_id
     elif not repeat and verdict.reason in (Reason.APPROVAL_GRANTED, Reason.APPROVAL_REFUSED):
-        out["approval_request_id"] = approval_request_id(
+        out["approval_request_id"] = verdict.approval_id or approval_request_id(
             verdict.tool or "", verdict.trajectory_id, verdict.step_index, arguments,
         )
     digest = _arguments_digest(arguments, arguments_sha256)
@@ -390,7 +390,7 @@ def _approval_fields(verdict: Verdict, arguments: Any) -> dict[str, Any]:
     are added only for
     an approved call, so every other record keeps the payload it had before."""
     out: dict[str, Any] = {
-        "approval_id": approval_request_id(
+        "approval_id": verdict.approval_id or approval_request_id(
             verdict.tool or "", verdict.trajectory_id, verdict.step_index, arguments,
         ),
     }

@@ -147,6 +147,14 @@ Things to know:
   enforced. See `CONFIGURATION.md`.
 - Like the run budgets, these denials apply under `observe` too.
 
+## One approval, one call
+
+An approval lets one call run. An identical second call is held again under a new request
+id, so it needs its own decision. Uses are written to `approval_uses.jsonl` under
+`BYOAI_RECORDER_DIR` (default `~/.byoai/recorder`) and survive a restart. If a use cannot
+be written, the call is held. The record is local: keep the directory on persistent storage,
+and note that hosts which do not share it each honour an approval once.
+
 ## Reading a verdict directly
 
 Most code should use the decorator. When you want the decision without the raise:

@@ -378,6 +378,7 @@ class ProxyEnforcer:
             arguments=arguments,
             asset=_asset_from_arguments(arguments, self._gate, unreadable=unreadable),
         )
+        action = self._gate.with_payment(action)
         latch = denial_latch()
         principal = str(self._gate.agent_id or "unidentified-agent")
         version = self._gate.latch_version

@@ -96,6 +96,8 @@ class PolicyCheck:
     #: Limits of the last verified policy, held while ``problem`` is set.
     held_payments: bool = False
     held_assets: bool = False
+    #: Tools the last verified policy had in its payment map.
+    held_payment_tools: frozenset[str] = frozenset()
     #: The last verified policy turned amount reporting off, or that is unknown.
     held_amounts_off: bool = False
     #: The signing key could not be fetched, so the signature is not judged yet.
@@ -155,8 +157,10 @@ def allows_amounts(body: Mapping[str, Any]) -> bool:
     return value is None or value is True
 
 
-def _limits(body: Mapping[str, Any]) -> dict[str, bool]:
-    payments = any(
+def _limits(body: Mapping[str, Any]) -> dict[str, Any]:
+    mapped = body.get("payment_tools")
+    mapped = sorted(str(t) for t in mapped) if isinstance(mapped, Mapping) else []
+    payments = bool(mapped) or any(
         body.get(k) is not None
         for k in ("max_transaction_usd", "max_transaction_usd_per_day")
     )
@@ -164,7 +168,9 @@ def _limits(body: Mapping[str, Any]) -> dict[str, bool]:
     scoped = isinstance(scope, Mapping) and any(
         scope.get(k) is not None for k in ("asset_classes", "venues")
     )
-    limits = {"payments": payments, "assets": payments or scoped}
+    limits: dict[str, Any] = {"payments": payments, "assets": payments or scoped}
+    if mapped:
+        limits["payment_tools"] = mapped
     limits["amounts_off"] = not allows_amounts(body)  # always written: a missing key is unknown
     return limits
 
@@ -341,6 +347,7 @@ class PolicyVerifier:
         # Nothing on record for this agent: its real limits are unknown, so held.
         unknown = {"payments": True, "assets": True, "amounts_off": True}
         held = entry.get("limits", {}).get(agent_id, unknown) if problem else {}
+        held_tools = held.get("payment_tools") or ()
         if stale:
             held = unknown  # never applied, so nothing it or an older record allows counts
         return PolicyCheck(
@@ -350,6 +357,7 @@ class PolicyVerifier:
             problem=problem,
             held_payments=bool(held.get("payments")),
             held_assets=bool(held.get("assets")),
+            held_payment_tools=frozenset(held_tools),
             held_amounts_off=bool(problem) and bool(held.get("amounts_off", True)),
             undecided=not verified and key_id in self._unfetched,
             sequence=seq,

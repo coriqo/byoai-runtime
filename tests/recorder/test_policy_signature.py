@@ -751,3 +751,17 @@ def test_amounts_are_left_out_when_the_verified_setting_is_unknown(tmp_path):
     gate = _gate(server, tmp_path)
     refresh(gate)
     assert not gate.sends_amounts()
+
+
+def test_an_unverified_policy_cannot_drop_the_payment_map(tmp_path):
+    server = Server()
+    del server.body["max_transaction_usd"]
+    server.body["payment_tools"] = {"pay": {"amount": "value"}}
+    refresh(_gate(server, tmp_path))
+    server.signing = False
+    del server.body["payment_tools"]
+    gate = _gate(server, tmp_path)  # a restarted host, which holds no earlier policy
+    refresh(gate)
+    call = ProposedAction(tool="pay", arguments={"value": 5})
+    assert gate.decide(call).reason == Reason.POLICY_UNVERIFIED
+    assert isinstance(gate.decide("search"), Allow)

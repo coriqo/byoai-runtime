@@ -11,6 +11,7 @@ import pytest
 
 from byoai.errors import MandateDeniedError
 from byoai.integrations.coriqo_mcp import Interposer, arguments_sha256
+from byoai.recorder.approval_use import nth_request_id
 from byoai.recorder.canonical import canonicalize
 from byoai.recorder.delegation import DelegatedGate, EffectiveScope
 from byoai.recorder.governed_tool import governed_tool, use_gate
@@ -92,7 +93,8 @@ def test_an_approved_call_keeps_the_payload_mode_rule_for_its_amount(outbox, mon
     request_id = approval_request_id("search", "t1", 0, args)
     gate = gate_with(
         approval_required_tools=["search"],
-        resolved_approvals={request_id: "approved"},
+        # One approval per call, so the second needs its own.
+        resolved_approvals={request_id: "approved", nth_request_id(request_id, 1): "approved"},
     )
     enforcer = ProxyEnforcer(gate, run_id="t1")
     enforcer.decide("search", arguments=args, step_index=0)
