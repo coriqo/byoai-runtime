@@ -321,6 +321,9 @@ class ProposedAction:
     #: The call's arguments, read only for the mandate's payment map and never
     #: recorded. ``None``: the map reads ``arguments``.
     call_arguments: Mapping[str, Any] | None = None
+    #: The id the run cost limit is read under, when it is not
+    #: ``trajectory_id`` (the proxy's operator-issued run id).
+    cost_run_id: str | None = None
 
     def __repr__(self) -> str:
         """Never renders ``arguments``.
@@ -2291,17 +2294,18 @@ class MandateGate:
                             **common,
                         )
 
-                if snapshot.max_run_cost_usd is not None:
-                    spent = self._trajectory_costs.get(trajectory_id, 0.0)
-                    if spent >= snapshot.max_run_cost_usd:
-                        return Deny(
-                            reason=Reason.BUDGET_COST_EXCEEDED,
-                            detail=(
-                                f"trajectory {trajectory_id!r} has spent ${spent:.6f} against a "
-                                f"${snapshot.max_run_cost_usd:.6f} ceiling"
-                            ),
-                            **common,
-                        )
+            cost_key = action.cost_run_id or trajectory_id
+            if cost_key is not None and snapshot.max_run_cost_usd is not None:
+                spent = self._trajectory_costs.get(cost_key, 0.0)
+                if spent >= snapshot.max_run_cost_usd:
+                    return Deny(
+                        reason=Reason.BUDGET_COST_EXCEEDED,
+                        detail=(
+                            f"trajectory {cost_key!r} has spent ${spent:.6f} against a "
+                            f"${snapshot.max_run_cost_usd:.6f} ceiling"
+                        ),
+                        **common,
+                    )
 
             # Allowed to proceed against every configured budget — record the
             # attempt now, under the same lock, so a concurrent decide() for

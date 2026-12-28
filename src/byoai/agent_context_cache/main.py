@@ -317,7 +317,7 @@ def _record_run_cost(
         cost = cost_usd(model, usage)
         # An unpriced model costs "infinity": only meaningful where there is a limit.
         if limited or math.isfinite(cost):
-            enforcer.gate.record_actual_cost(enforcer.run_id, cost)
+            enforcer.gate.record_actual_cost(enforcer.cost_run_id, cost)
     except Exception as exc:  # noqa: BLE001 - must not break the response
         print(f"[byoai-runtime ❌ COST {type(exc).__name__}] run={enforcer.run_id}: {exc}")
 
@@ -332,7 +332,7 @@ def _hold_unpriced(enforcer: ProxyEnforcer | None, model: str | None) -> None:
     """A model with no price cannot be held to a cost limit, so the run stops
     here: this response's tool calls, and the run's later ones, are refused."""
     if _cost_limited(enforcer) and math.isinf(cost_usd(model, {})):
-        enforcer.gate.record_actual_cost(enforcer.run_id, math.inf)  # pyright: ignore[reportOptionalMemberAccess]
+        enforcer.gate.record_actual_cost(enforcer.cost_run_id, math.inf)  # pyright: ignore[reportOptionalMemberAccess]
 
 
 class _SettledStream(StreamingResponse):
