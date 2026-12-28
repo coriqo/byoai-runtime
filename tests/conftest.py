@@ -104,6 +104,13 @@ def _no_public_rekor(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _own_approval_use_record(monkeypatch, tmp_path_factory):
+    """A used approval is written down, so no test may share or touch a real record."""
+    path = tmp_path_factory.mktemp("approvals") / "approval_uses.jsonl"
+    monkeypatch.setattr("byoai.recorder.approval_use.default_path", lambda: path)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_hardware_id(monkeypatch):
     """Enrolment must never read this machine's real hardware UUID in tests."""
     for name in ("_run", "_read_file", "_windows_machine_guid"):

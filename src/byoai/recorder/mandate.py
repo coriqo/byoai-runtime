@@ -115,6 +115,7 @@ from typing import TYPE_CHECKING, Any
 
 from byoai.errors import ByoAIError
 
+from .approval_use import ApprovalUses, nth_request_id
 from .identity import CoriqoIdentity, resolve_identity
 from .policy_signature import PolicyCheck, allows_amounts
 from .suspend import DEFAULT_HOOK_TIMEOUT_S, SuspendHook, SuspendHooks, SuspendNotice
@@ -317,6 +318,9 @@ class ProposedAction:
     #: "amount_usd": float}`` (every key optional). Only a call that carries
     #: this is checked against the mandate's asset scope and payment limits.
     asset: Mapping[str, Any] | None = None
+    #: The call's arguments, read only for the mandate's payment map and never
+    #: recorded. ``None``: the map reads ``arguments``.
+    call_arguments: Mapping[str, Any] | None = None
 
     def __repr__(self) -> str:
         """Never renders ``arguments``.
@@ -364,6 +368,9 @@ class Verdict:
     #: The denial latch reads it and halts the run on this first attempt
     #: instead of waiting for its repeat threshold.
     halt_run: bool = False
+    #: The approval request a human's decision was read from. Differs from
+    #: :func:`approval_request_id` once an earlier approval has been used.
+    approval_id: str | None = None
     #: The dead-man lease had run out when this was decided: Coriqo could not
     #: have stopped this call. Recorded on the ledger entry (``uncontrolled``).
     uncontrolled: bool = False
@@ -547,7 +554,7 @@ UNDERSTOOD_SNAPSHOT_KEYS = frozenset({
     "reassessment_required", "prohibited_tools", "on_violation", "environment",
     "output_inspection", "stop_grace_s", "asset_scope", "max_transaction_usd",
     "max_transaction_usd_per_day", "tool_pins", "tool_pin_policy",
-    "redacted_hosts_send_amounts",
+    "redacted_hosts_send_amounts", "payment_tools",
 })
 #: Every key this runtime knows about: the fields above, the declaration
 #: itself and the envelope Coriqo adds around the mandate (informational).
@@ -764,6 +771,9 @@ class MandateSnapshot:
     #: DA-2: per-transaction and rolling-24h USD limits (mandate format v1.2).
     max_transaction_usd: float | None = None
     max_transaction_usd_per_day: float | None = None
+    #: Mandate v1.5: ``{tool: {"amount": argument, "currency"?, "asset_class"?,
+    #: "venue"?}}``, the arguments a payment tool's call is read from.
+    payment_tools: Mapping[str, Mapping[str, str]] | None = None
     #: Mandate v1.4: ``{server: {tool: {"definition_sha256": h,
     #: "annotations_sha256": h?}}}``. ``None`` when the agent has no pins.
     tool_pins: Mapping[str, Mapping[str, Mapping[str, str]]] | None = None
@@ -860,6 +870,16 @@ class MandateSnapshot:
         scope = scope if isinstance(scope, Mapping) else {}
         pins, pin_policy, _ = parse_tool_pin_fields(payload)
 
+        payment_tools = payload.get("payment_tools")
+        if payment_tools is not None:
+            if not isinstance(payment_tools, Mapping):
+                raise MandateError("payment_tools must be an object or null")
+            # A broken entry stays mapped with nothing to read, so it is refused.
+            payment_tools = {
+                str(tool): dict(entry) if isinstance(entry, Mapping) else {}
+                for tool, entry in payment_tools.items()
+            } or None
+
         return cls(
             allowed_tools=tools,
             approval_required_tools=approval_tools,
@@ -893,6 +913,7 @@ class MandateSnapshot:
             max_transaction_usd_per_day=_opt_limit(
                 payload.get("max_transaction_usd_per_day")
             ),
+            payment_tools=payment_tools,
             tool_pins=pins,
             tool_pin_policy=pin_policy,
             # Absent (or true) sends; any other value is read as off.
@@ -1125,6 +1146,37 @@ def _opt_amount(value: Any) -> float | None:
     return amount
 
 
+def _with_payment(action: ProposedAction, snapshot: MandateSnapshot) -> ProposedAction:
+    """``action`` with the asset the mandate's payment map reads from its
+    arguments. Anything unreadable, a currency other than USD, or a value that
+    disagrees with a declared ``asset`` becomes ``None``, which is refused."""
+    mapping = (snapshot.payment_tools or {}).get(action.tool)
+    if mapping is None:
+        return action
+    arguments = action.call_arguments if action.call_arguments is not None else action.arguments
+    arguments = arguments or {}
+
+    def read(key: str) -> Any:
+        name = mapping.get(key)
+        return arguments.get(name) if isinstance(name, str) else None
+
+    asset = dict(action.asset or {})
+    amount = _opt_amount(read("amount"))
+    if "currency" in mapping:
+        currency = read("currency")
+        if not isinstance(currency, str) or currency.strip().upper() != "USD":
+            amount = None
+    if "amount_usd" in asset and _opt_amount(asset["amount_usd"]) != amount:
+        amount = None
+    asset["amount_usd"] = amount
+    for key in ("asset_class", "venue"):
+        if key in mapping:
+            value = read(key)
+            value = value if isinstance(value, str) else None
+            asset[key] = None if key in asset and asset[key] != value else value
+    return replace(action, asset=asset)
+
+
 # -- where snapshots come from -----------------------------------------------
 
 #: A refresh: given the ETag of the snapshot in hand (or ``None``), return
@@ -1216,6 +1268,9 @@ def _tightened(held: MandateSnapshot, offered: MandateSnapshot) -> MandateSnapsh
             (held.on_violation, offered.on_violation), key=_ON_VIOLATION_STRICTNESS.index
         ),
         reassessment_required=held.reassessment_required or (closed and offered.reassessment_required),
+        # A mapping only adds a check, so an offered one is taken for a tool
+        # the held policy does not map.
+        payment_tools={**(offered.payment_tools or {}), **(held.payment_tools or {})} or None,
         tool_pins=offered.tool_pins if held.tool_pins is None else held.tool_pins,
         tool_pin_policy=offered.tool_pin_policy if held.tool_pins is None else held.tool_pin_policy,
         redacted_hosts_send_amounts=(
@@ -1352,6 +1407,7 @@ class MandateGate:
         )
         self._min_refresh_interval_s = min_refresh_interval_s
         self._lock = threading.Lock()
+        self._approval_uses = ApprovalUses()
         self._snapshot: MandateSnapshot | None = None
         self._etag: str | None = None
         self._last_refresh_error: Exception | None = None
@@ -1646,7 +1702,12 @@ class MandateGate:
         return snapshot is not None and (
             snapshot.max_transaction_usd is not None
             or snapshot.max_transaction_usd_per_day is not None
-            or (snapshot.policy is not None and snapshot.policy.held_payments)
+            or bool(snapshot.payment_tools)  # a mapped call needs a readable amount
+            or (
+                snapshot.policy is not None
+                # An unknown payment map may have held a tool.
+                and (snapshot.policy.held_payments or snapshot.policy.held_payment_tools is None)
+            )
         )
 
     def limits_assets(self) -> bool:
@@ -1660,6 +1721,12 @@ class MandateGate:
                 or (snapshot.policy is not None and snapshot.policy.held_assets)
             )
         )
+
+    def with_payment(self, action: ProposedAction) -> ProposedAction:
+        """``action`` carrying the asset the payment map reads from it, so the
+        record shows the same amount the decision used."""
+        snapshot = self.snapshot
+        return action if snapshot is None else _with_payment(action, snapshot)
 
     def decide(self, action: ProposedAction | str) -> Verdict:
         """Return :class:`Allow`, :class:`Flag` or :class:`Deny` for ``action``.
@@ -1742,6 +1809,7 @@ class MandateGate:
             )
 
         age = snapshot.age_s(now)
+        action = _with_payment(action, snapshot)
 
         # A suspension is a decision Coriqo made and this runtime read, so it
         # denies under both postures — it is not a failure to evaluate.
@@ -1764,7 +1832,13 @@ class MandateGate:
         problem = None if snapshot.policy is None else snapshot.policy.problem
         if problem is None and self._replayed and snapshot.is_stale(now):
             problem = self._replayed
-        if problem and action.asset is not None and self.limits_assets():
+        # A tool the last verified policy mapped moves money even if this one,
+        # unverified, no longer says so.
+        # With that map unknown, no call is shown to move nothing: the tool may
+        # fill in an amount the caller never passed.
+        held_tools = frozenset() if snapshot.policy is None else snapshot.policy.held_payment_tools
+        moves = action.asset is not None or held_tools is None or action.tool in held_tools
+        if problem and moves and self.limits_assets():
             return Deny(
                 reason=Reason.POLICY_UNVERIFIED,
                 mandate_version_id=snapshot.mandate_version_id,
@@ -1905,10 +1979,12 @@ class MandateGate:
         # TI-20: a prohibited tool is outside the mandate even when it is also
         # named for approval — no human sign-off makes a prohibited call fine.
         if snapshot.requires_approval(action.tool) and not snapshot.prohibits(action.tool):
-            request_id = approval_request_id(
+            base_id = approval_request_id(
                 action.tool, action.trajectory_id, action.step_index, action.arguments,
             )
-            decision = snapshot.approval_decision(request_id)
+            uses = self._approval_uses.count(self._agent_id, base_id)
+            request_id = base_id if uses is None else nth_request_id(base_id, uses)
+            decision = None if uses is None else snapshot.approval_decision(request_id)
             common_approval = {
                 "mandate_version_id": snapshot.mandate_version_id,
                 "snapshot_age_s": age,
@@ -1922,15 +1998,25 @@ class MandateGate:
                 budget_verdict = self._check_budgets(action, snapshot, age, now)
                 if budget_verdict is not None:
                     return budget_verdict
-                return Allow(
-                    reason=Reason.APPROVAL_GRANTED,
-                    detail=f"{action.tool!r} was approved by a human for this specific call",
+                if self._approval_uses.claim(self._agent_id, base_id, uses or 0):
+                    return Allow(
+                        reason=Reason.APPROVAL_GRANTED,
+                        detail=f"{action.tool!r} was approved by a human for this specific call",
+                        approval_id=request_id,
+                        **common_approval,
+                    )
+                return RequireApproval(
+                    reason=Reason.APPROVAL_REQUIRED,
+                    detail=f"the use of the approval for {action.tool!r} could not be recorded",
+                    request_id=request_id,
+                    arguments=action.arguments,
                     **common_approval,
                 )
             if decision == "denied":
                 return Deny(
                     reason=Reason.APPROVAL_REFUSED,
                     detail=f"{action.tool!r} was denied by a human for this specific call",
+                    approval_id=request_id,
                     **common_approval,
                 )
             return RequireApproval(
@@ -2172,7 +2258,8 @@ class MandateGate:
             if asset is not None:
                 amount = _opt_amount(asset.get("amount_usd"))
                 asset_verdict = self._check_asset(
-                    asset, amount, snapshot, now, common
+                    asset, amount, snapshot, now, common,
+                    mapped=action.tool in (snapshot.payment_tools or {}),
                 )
                 if asset_verdict is not None:
                     return asset_verdict
@@ -2235,12 +2322,14 @@ class MandateGate:
         snapshot: MandateSnapshot,
         now: float,
         common: dict[str, Any],
+        *,
+        mapped: bool = False,
     ) -> Deny | None:
         """DA-2: asset class, venue, per-transaction and rolling-24h limits,
         in that order. Caller holds ``self._lock``. Only called for a call that
         carries asset details. When the mandate sets a payment limit, a missing
         or unusable ``amount_usd`` is refused (fail closed); with no limit set
-        it is not needed."""
+        it is not needed. A tool in the payment map always needs one."""
         asset_class = asset.get("asset_class")
         venue = asset.get("venue")
         if snapshot.asset_classes is not None and asset_class not in snapshot.asset_classes:
@@ -2257,6 +2346,12 @@ class MandateGate:
             )
         limit = snapshot.max_transaction_usd
         daily = snapshot.max_transaction_usd_per_day
+        if amount is None and mapped:
+            return Deny(
+                reason=Reason.TRANSACTION_LIMIT_EXCEEDED,
+                detail="the tool is in the mandate's payment map and its call has no readable USD amount",
+                **common,
+            )
         if amount is None:
             # Fail closed: the call declared it moves an asset, and the mandate
             # caps payments, so an amount we cannot read is refused rather

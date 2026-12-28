@@ -357,6 +357,12 @@ class DelegatedGate(MandateGate):
         parent = self._parent is not None and self._parent.limits_payments()
         return parent or self._inner.limits_payments()
 
+    def with_payment(self, action: ProposedAction) -> ProposedAction:
+        # Either mandate's payment map counts, as in decide().
+        if self._parent is not None:
+            action = self._parent.with_payment(action)
+        return self._inner.with_payment(action)
+
     def limits_assets(self) -> bool:
         parent = self._parent is not None and self._parent.limits_assets()
         return parent or self._inner.limits_assets()
