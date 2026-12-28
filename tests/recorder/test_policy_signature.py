@@ -290,7 +290,7 @@ def test_an_agent_never_verified_here_is_refused_payments_even_with_no_limits(tm
     gate = _gate(server, tmp_path)
     refresh(gate)
     assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
-    assert isinstance(gate.decide("search"), Allow)
+    assert gate.decide("search").reason == Reason.POLICY_UNVERIFIED
 
 
 def test_a_policy_verified_as_unlimited_still_lets_assets_move_when_unsigned(tmp_path):
@@ -394,6 +394,13 @@ def _verified_then_stripped(tmp_path) -> Server:
     return server
 
 
+def _assert_everything_refused(gate) -> None:
+    """The payment map is unknown here, so no call is shown to move nothing."""
+    assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
+    assert gate.limits_payments()
+    assert gate.decide("search").reason == Reason.POLICY_UNVERIFIED
+
+
 def _assert_payments_refused(gate) -> None:
     assert gate.decide(PAY).reason == Reason.POLICY_UNVERIFIED
     assert gate.limits_payments()
@@ -419,7 +426,7 @@ def test_a_deeply_nested_body_refuses_payments(tmp_path):
         # refresh, the same as an unreachable server. Nothing is applied.
         assert gate.snapshot is None
         return
-    _assert_payments_refused(gate)
+    _assert_everything_refused(gate)
 
 
 @pytest.mark.parametrize("error", [RecursionError, KeyError, RuntimeError])
@@ -432,7 +439,7 @@ def test_any_error_in_the_check_refuses_payments(tmp_path, monkeypatch, error):
     monkeypatch.setattr(ps.PolicyVerifier, "_verify", broken)
     gate = _gate(server, tmp_path)
     refresh(gate)
-    _assert_payments_refused(gate)
+    _assert_everything_refused(gate)
 
 
 @pytest.mark.parametrize("damage", [
@@ -447,7 +454,7 @@ def test_a_damaged_pin_file_refuses_payments_and_is_left_alone(tmp_path, damage)
     del server.body["max_transaction_usd"]
     gate = _gate(server, tmp_path)
     refresh(gate)
-    _assert_payments_refused(gate)
+    _assert_everything_refused(gate)
     assert (tmp_path / "pins.json").read_text() == damage
 
 
@@ -795,7 +802,7 @@ def test_an_unknown_payment_map_refuses_calls_that_could_move_money(tmp_path, lo
     refresh(gate)
     call = ProposedAction(tool="pay", arguments={"value": 5})
     assert gate.decide(call).reason == Reason.POLICY_UNVERIFIED
-    assert isinstance(gate.decide("search"), Allow)
+    assert gate.decide("search").reason == Reason.POLICY_UNVERIFIED
 
 
 def test_a_server_that_never_signs_allows_calls_with_arguments(tmp_path):

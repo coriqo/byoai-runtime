@@ -1834,14 +1834,10 @@ class MandateGate:
             problem = self._replayed
         # A tool the last verified policy mapped moves money even if this one,
         # unverified, no longer says so.
-        # With that map unknown, only a call with no arguments is shown to move
-        # nothing: any argument could be the amount.
+        # With that map unknown, no call is shown to move nothing: the tool may
+        # fill in an amount the caller never passed.
         held_tools = frozenset() if snapshot.policy is None else snapshot.policy.held_payment_tools
-        moves = action.asset is not None or (
-            bool(action.call_arguments or action.arguments)
-            if held_tools is None
-            else action.tool in held_tools
-        )
+        moves = action.asset is not None or held_tools is None or action.tool in held_tools
         if problem and moves and self.limits_assets():
             return Deny(
                 reason=Reason.POLICY_UNVERIFIED,

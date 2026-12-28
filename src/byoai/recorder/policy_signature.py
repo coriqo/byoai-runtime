@@ -23,8 +23,8 @@ The rules:
   An agent with no verified policy on record is treated as limited, with amount
   reporting off.
 * Where the last verified payment map is unknown (no record, one written before
-  maps were recorded, or a check or pin file that failed), every call that has
-  arguments is refused while the ``problem`` lasts.
+  maps were recorded, or a check or pin file that failed), every call is
+  refused while the ``problem`` lasts.
 * A check that fails for any reason, and a pin file that cannot be read, count
   the same way, and hold both limits. A file that cannot be read is never
   written over.
