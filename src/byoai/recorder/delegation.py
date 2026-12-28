@@ -363,6 +363,16 @@ class DelegatedGate(MandateGate):
             action = self._parent.with_payment(action)
         return self._inner.with_payment(action)
 
+    def limits_cost(self) -> bool:
+        parent = self._parent is not None and self._parent.limits_cost()
+        return parent or self._inner.limits_cost()
+
+    def record_actual_cost(self, trajectory_id: str, cost_usd: float) -> None:
+        # decide() checks the child's and the delegator's totals, so both take the spend.
+        self._inner.record_actual_cost(trajectory_id, cost_usd)
+        if self._parent is not None:
+            self._parent.record_actual_cost(trajectory_id, cost_usd)
+
     def limits_assets(self) -> bool:
         parent = self._parent is not None and self._parent.limits_assets()
         return parent or self._inner.limits_assets()

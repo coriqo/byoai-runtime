@@ -8,13 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-28
+
+**Before you upgrade.** One approval now lets one call run. A host that has verified a signed policy can refuse every call while it does not know the payment map. A mandate's per-run cost limit now applies at the proxy, where a model with no price has its tool calls refused. Details below.
+
 ### Added
 - `BYOAI_PROXY_RUN_ID` (opt-in) names the run the proxy totals and limits cost under. A caller's session id then no longer starts a new cost budget. The total is still held in memory and restarts with the proxy. Unset, nothing changes. See `CONFIGURATION.md`.
 - The proxy records what each response cost against the run, so a mandate's per-run cost limit (`max_cost_usd`) now applies there without any `record_actual_cost()` call. It prices the response's usage with a built-in table; `BYOAI_PRICE_TABLE` names a JSON file that adds or replaces prices, and under a cost limit a model that is not listed has its tool calls refused. A reply whose final usage never arrives is charged an estimate. The run is the session id the client chooses, so a new id starts a new total: the limit stops a runaway agent, not a caller who means to avoid it. As before, the limit is checked when the next tool call is decided, and the running total is held in memory, so it restarts from zero with the proxy. For a streamed reply from an OpenAI-compatible backend under a cost limit, the proxy now asks for usage (`stream_options.include_usage`).
 - Runs published with `publish_session` are kept in an outbox beside the ledger (`<ledger>.traces.db`) until Coriqo has them. After an outage or a restart, publishing the session again, or `flush_trace_outbox`, resumes the same trajectory, and a step Coriqo already holds is not recorded twice. `coriqo-mcp` sends queued runs when it next publishes. A queued run goes only to the server and tenant it was prepared for, and never under a looser payload mode than the current one.
+- Mandate payment map (`payment_tools`): a mandate can name, per tool, the arguments that hold the amount and optionally the currency, asset class and venue. `@governed_tool`, the proxy and `coriqo-mcp` read them from the call, including parameter defaults on `@governed_tool`. A mapped tool whose call has no readable USD amount is refused (`transaction_limit_exceeded`), with or without a payment limit; so is a currency other than USD, or an amount that disagrees with the declared asset.
+
+### Fixed
+- A per-run cost limit now applies to a delegated agent. Cost recorded on a delegated gate counts against the child's total and the delegator's; before, it reached neither.
 
 ### Changed
-- One approval now lets one call run. Before, an identical call passed again on the same approval. Uses are recorded in `approval_uses.jsonl` under `BYOAI_RECORDER_DIR`, which should be on persistent storage.
+- One approval now lets one call run. Before, an identical call passed again on the same approval. Uses are recorded in `approval_uses.jsonl` under `BYOAI_RECORDER_DIR`, which should be on persistent storage. Hosts that do not share the directory each honour an approval once. If a use cannot be read or written, the call is held.
+- On a host that has verified a signed policy before, every call is refused (`policy_unverified`) while the policy in hand cannot be verified and the last verified payment map is unknown: no record for the agent, a record written by an earlier version, or a policy check or pin file that failed. It clears when a policy verifies. Where the map is known, the tools in it count as moving an asset and are refused until then.
 - Publishing a session a second time no longer records it again: only steps sealed since the last publish go up, as a new run. A publish that fails because Coriqo could not be reached (or refused the sign-in, or answered 429 or 5xx) now leaves the trajectory open and queued instead of closing it as `flagged`; a refusal of the content still closes it.
 
 ## [0.3.0] - 2026-12-23

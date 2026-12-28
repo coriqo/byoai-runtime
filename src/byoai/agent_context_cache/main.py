@@ -324,8 +324,7 @@ def _record_run_cost(
 
 def _cost_limited(enforcer: ProxyEnforcer | None) -> bool:
     gate = enforcer.gate if enforcer is not None else None
-    snapshot = gate.snapshot if gate is not None else None
-    return snapshot is not None and snapshot.max_run_cost_usd is not None
+    return gate is not None and gate.limits_cost()
 
 
 def _hold_unpriced(enforcer: ProxyEnforcer | None, model: str | None) -> None:

@@ -2389,6 +2389,11 @@ class MandateGate:
                 )
         return None
 
+    def limits_cost(self) -> bool:
+        """Whether the mandate in hand sets a per-run cost limit."""
+        snapshot = self.snapshot
+        return snapshot is not None and snapshot.max_run_cost_usd is not None
+
     def record_actual_cost(self, trajectory_id: str, cost_usd: float) -> None:
         """AD-11: add `cost_usd` to `trajectory_id`'s running total, checked
         by `_check_budgets` on the NEXT call in that trajectory. Call this
