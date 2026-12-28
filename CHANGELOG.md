@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The proxy records what each response cost against the run, so a mandate's per-run cost limit (`max_cost_usd`) now applies there without any `record_actual_cost()` call. It prices the response's usage with a built-in table; `BYOAI_PRICE_TABLE` names a JSON file that adds or replaces prices, and under a cost limit a model that is not listed has its tool calls refused. A reply whose final usage never arrives is charged an estimate. The run is the session id the client chooses, so a new id starts a new total: the limit stops a runaway agent, not a caller who means to avoid it. As before, the limit is checked when the next tool call is decided, and the running total is held in memory, so it restarts from zero with the proxy. For a streamed reply from an OpenAI-compatible backend under a cost limit, the proxy now asks for usage (`stream_options.include_usage`).
+- Runs published with `publish_session` are kept in an outbox beside the ledger (`<ledger>.traces.db`) until Coriqo has them. After an outage or a restart, publishing the session again, or `flush_trace_outbox`, resumes the same trajectory, and a step Coriqo already holds is not recorded twice. `coriqo-mcp` sends queued runs when it next publishes. A queued run goes only to the server and tenant it was prepared for, and never under a looser payload mode than the current one.
+
+### Changed
+- Publishing a session a second time no longer records it again: only steps sealed since the last publish go up, as a new run. A publish that fails because Coriqo could not be reached (or refused the sign-in, or answered 429 or 5xx) now leaves the trajectory open and queued instead of closing it as `flagged`; a refusal of the content still closes it.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
