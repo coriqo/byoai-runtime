@@ -2190,6 +2190,7 @@ ordering problem is not a scope decision and should not halt a run.
 | --- | --- | --- |
 | `BYOAI_PROXY_ENFORCEMENT` | `0` | `1` turns proxy enforcement on |
 | `BYOAI_MANDATE_AGENT_ID` | *(unset)* | agent id, or comma-separated ids, whose gates the proxy registers at startup |
+| `BYOAI_PROXY_RUN_ID` | *(unset)* | run id you issue; cost is totalled and limited under it instead of the caller's session id |
 | `BYOAI_PROXY_DENIAL_BLOCK` | `tool_result` | shape of the synthesized replacement block; `text` for clients whose SDK rejects a `tool_result` inside an assistant message |
 
 **Per-run cost.** When the mandate sets `max_cost_usd`, the proxy adds the cost of
@@ -2197,11 +2198,35 @@ each response to its run (the session id) and withholds the next tool call once
 the limit is reached. The total is kept in memory and restarts with the proxy.
 Requests to `/v1/chat/completions` that are only relayed are not priced.
 
-The limit stops a well-behaved agent that runs away. It is not a spending cap
-against the agent or its caller: the run is the session id, which the client
-chooses (`x-byoai-session-id`, or a hash of the request when it sends none), so a
-new session id starts again from zero. Set a spending limit with your model
-provider where the total must not be passed.
+By default the limit stops a well-behaved agent that runs away. The run is the
+session id, which the client chooses (`x-byoai-session-id`, or a hash of the
+request when it sends none), so a new session id starts again from zero.
+
+**A run id you issue.** Set `BYOAI_PROXY_RUN_ID=nightly-batch-0412` on the proxy
+and cost is totalled and limited under that id. No header or request field can
+replace it. Unset or blank keeps the session id.
+
+What this stops: a caller starting a fresh cost budget by changing its session id.
+
+What it does not stop:
+
+- A restart. The total is in memory, as above, and starts from zero.
+- Model calls. Past the limit the proxy withholds tool calls; it still forwards
+  requests, and you are still billed for them.
+- Spend the proxy does not price (relayed `/v1/chat/completions`, batches), or
+  calls that do not go through this proxy.
+- A second budget from another agent. Each registered agent keeps its own total,
+  so a proxy with several agent ids gives a caller who switches
+  `X-BYOAI-Agent-Id` another one. A request that resolves to no agent has no cost
+  limit, and `BYOAI_MANDATE_POSTURE` decides it.
+
+One id covers every caller of that proxy, so they share one budget, and a request
+for an unpriced model under a limit uses it up for all of them until a restart.
+To give each job its own budget, run a proxy per job. The session id still names
+the run in verdicts and in the repeated-denial halt, and `max_run_steps` is not
+affected.
+
+Set a spending limit with your model provider where the total must not be passed.
 
 If a reply's final usage never arrives (the client disconnected, the upstream
 stream broke, or the backend reports none), the proxy charges an estimate: the

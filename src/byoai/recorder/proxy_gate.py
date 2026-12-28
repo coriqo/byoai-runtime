@@ -81,6 +81,7 @@ AGENT_ID_HEADER = "x-byoai-agent-id"
 
 _ENV_ENABLED = "BYOAI_PROXY_ENFORCEMENT"
 _ENV_DENIAL_BLOCK = "BYOAI_PROXY_DENIAL_BLOCK"
+_ENV_RUN_ID = "BYOAI_PROXY_RUN_ID"
 
 
 class DenialBlockStyle:
@@ -217,7 +218,14 @@ def resolve_enforcer(
     except AttributeError:  # pragma: no cover - defensive
         agent_id = None
     gate, detail = _lookup((agent_id or "").strip() or None)
-    return ProxyEnforcer(gate, run_id=run_id, unresolved_detail=detail, posture=posture)
+    return ProxyEnforcer(
+        gate,
+        run_id=run_id,
+        unresolved_detail=detail,
+        posture=posture,
+        # Read from this process only: nothing in the request can set it.
+        cost_run_id=(os.getenv(_ENV_RUN_ID) or "").strip() or None,
+    )
 
 
 # -- the decision ------------------------------------------------------------
@@ -290,9 +298,11 @@ class ProxyEnforcer:
         run_id: str,
         unresolved_detail: str = "",
         posture: str | None = None,
+        cost_run_id: str | None = None,
     ) -> None:
         self._gate = gate
         self._run_id = run_id
+        self._cost_run_id = cost_run_id
         self._unresolved_detail = unresolved_detail or "no mandate gate for this request"
         self._posture = posture
         self._decisions: list[ProxyDecision] = []
@@ -304,6 +314,12 @@ class ProxyEnforcer:
     @property
     def run_id(self) -> str:
         return self._run_id
+
+    @property
+    def cost_run_id(self) -> str:
+        """The id cost is totalled and limited under: the operator's
+        (``BYOAI_PROXY_RUN_ID``) when set, otherwise :attr:`run_id`."""
+        return self._cost_run_id or self._run_id
 
     @property
     def decisions(self) -> list[ProxyDecision]:
@@ -374,6 +390,7 @@ class ProxyEnforcer:
         action = ProposedAction(
             tool=tool,
             trajectory_id=self._run_id,
+            cost_run_id=self._cost_run_id,
             step_index=step_index,
             arguments=arguments,
             asset=_asset_from_arguments(arguments, self._gate, unreadable=unreadable),

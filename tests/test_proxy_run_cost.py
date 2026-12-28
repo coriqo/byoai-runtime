@@ -20,6 +20,7 @@ from tests.test_proxy_mandate_enforcement import (  # noqa: F401 - fixtures
 
 from byoai.agent_context_cache import main as acc_main
 from byoai.recorder import pricing
+from byoai.recorder.mandate import ProposedAction
 from byoai.recorder.proxy_gate import clear_proxy_gates, register_proxy_gate
 
 #: 200,000 output tokens at the test model's price is $10.
@@ -85,6 +86,56 @@ def test_a_run_over_its_cost_limit_is_refused_without_integrator_code(client, co
     assert [b["type"] for b in post(client).json()["content"]] == ["text", "tool_result"]
     # Another run has its own total.
     assert post(client, session="sess-2").json()["stop_reason"] == "tool_use"
+
+
+def test_without_an_operator_run_id_cost_stays_under_the_session_id(client, cost_limited, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("BYOAI_PROXY_RUN_ID", raising=False)
+    use_mock_upstream(lambda _r: httpx.Response(
+        200, json={**tool_use_response("search"), "usage": _DEAR}))
+
+    post(client, session="a")
+    assert post(client, session="b").json()["stop_reason"] == "tool_use"
+    assert set(cost_limited._trajectory_costs) == {"hdr:a", "hdr:b"}
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_an_operator_run_id_is_not_reset_by_the_caller(client, cost_limited, monkeypatch, stream):  # noqa: F811
+    monkeypatch.setenv("BYOAI_PROXY_RUN_ID", "ops-1")
+    if stream:
+        frames = stream_frames("search")
+        frames[-2] = sse("message_delta", {
+            "type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": _DEAR})
+        use_mock_upstream(lambda _r: httpx.Response(
+            200, content=b"".join(frames), headers={"content-type": "text/event-stream"}))
+    else:
+        use_mock_upstream(lambda _r: httpx.Response(
+            200, json={**tool_use_response("search"), "usage": _DEAR}))
+
+    def called_tool(session: str) -> bool:
+        reply = post(client, session=session, stream=stream)
+        return '"type":"tool_use"' in reply.text.replace(" ", "")
+
+    assert called_tool("a")
+    # A new session id, and one spelled like the operator's, find the budget spent.
+    assert not called_tool("b")
+    assert not called_tool("ops-1")
+    assert set(cost_limited._trajectory_costs) == {"ops-1"}
+
+
+def test_an_unpriced_model_uses_up_the_operator_run(client, cost_limited, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("BYOAI_PROXY_RUN_ID", "ops-1")
+    monkeypatch.delenv(pricing.PRICE_TABLE_ENV)
+    use_mock_upstream(lambda _r: httpx.Response(200, json=tool_use_response("search")))
+
+    post(client, session="a")
+    assert cost_limited._trajectory_costs == {"ops-1": math.inf}
+
+
+def test_the_cost_run_id_is_limited_without_a_trajectory(cost_limited):
+    cost_limited.record_actual_cost("ops-1", 5.0)
+
+    assert not cost_limited.decide(ProposedAction(tool="search", cost_run_id="ops-1")).allowed
+    assert cost_limited.decide(ProposedAction(tool="search")).allowed
 
 
 def test_a_streamed_response_counts_against_the_run(client, cost_limited):  # noqa: F811
