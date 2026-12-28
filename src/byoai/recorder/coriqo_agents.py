@@ -61,6 +61,7 @@ Typical wiring::
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -79,6 +80,7 @@ from .ledger import Ledger
 from .receipts import ReceiptStore, canonical_hash
 from .redact import PayloadMode, TextRedactor, payload_mode_headers, redact_free_text
 from .schema import EventKind
+from .trace_outbox import DONE, PENDING, REJECTED, TraceOutbox
 
 #: Coriqo caps ``mandate_version_id`` at this many characters (a UUID).
 _MAX_WIRE_MANDATE_VERSION_ID = 36
@@ -118,6 +120,7 @@ __all__ = [
     "wire_mandate_version_id",
     "parse_response",
     "publish_session",
+    "flush_trace_outbox",
     "send_device_receipts",
     "read_external_controls",
     "read_tool_steps",
@@ -544,6 +547,12 @@ class CoriqoAgentsClient:
             creds, http_client=http_client, timeout=timeout,
             device_signer=identity.signer, device_publish=True,
         )
+
+    @property
+    def destination(self) -> str:
+        """The normalized server URL and the tenant this client publishes to."""
+        url = self._client.base_url.copy_with(userinfo=b"")
+        return f"{str(url).rstrip('/')} {self._tenant_slug}"
 
     def close(self) -> None:
         if self._owns_client:
@@ -1163,6 +1172,7 @@ def publish_session(
     ended_at: str | None = None,
     receipt_store: ReceiptStore | None = None,
     seal_chain: Any | None = None,
+    trace_outbox: TraceOutbox | None = None,
 ) -> PublishResult | None:
     """Publishes one recorded session as a trajectory plus a trace per step.
 
@@ -1231,12 +1241,159 @@ def publish_session(
     :func:`send_device_receipts`. A row holding message text is never sent. A
     failure here leaves a finding in ``receipt_store`` and the run published.
 
+    The run is kept in ``trace_outbox`` (default: the sidecar next to the
+    ledger) until Coriqo has it. After an outage or a restart, publishing the
+    session again (or :func:`flush_trace_outbox`) resumes the same trajectory,
+    and a session already published is not sent twice; only steps sealed since
+    then go up, as a new run. A queued run is sent only to the server and tenant
+    it was prepared for, and never under a looser payload mode than
+    ``payload_mode``.
+
     Raises :class:`CoriqoAgentsError` on any rejection, and
-    :class:`AgentSuspendedError` if governance has stopped this agent.
+    :class:`AgentSuspendedError` if governance has stopped this agent. A run
+    Coriqo could not be reached about stays open and queued; a refused one is
+    closed as ``flagged``.
     """
+    try:
+        outbox = trace_outbox or TraceOutbox.for_ledger(ledger)
+    except Exception as exc:  # noqa: BLE001 - publish without it rather than not at all
+        log.warning("coriqo: cannot open the publish outbox (%s); a failed publish is not retried", exc)
+        outbox = None
+    with outbox.publishing() if outbox is not None else contextlib.nullcontext():
+        queued = (
+            outbox.latest(coriqo_agent_id, session_id, client.destination)
+            if outbox is not None else None
+        )
+        if queued is not None and queued.state == PENDING:
+            resumed = _publish_run(
+                client, outbox, coriqo_agent_id=coriqo_agent_id, ledger=ledger,
+                session_id=session_id, receipt_store=receipt_store, seal_chain=seal_chain,
+                payload_mode=payload_mode, redactor=redactor,
+            )
+            # Steps sealed since the run was queued are not in it.
+            sent = {body["step_index"] for body in queued.bodies}
+            if all(s.index in sent for s in read_tool_steps(ledger, session_id)):
+                return resumed
+        return _publish_run(
+            client, outbox, coriqo_agent_id=coriqo_agent_id, ledger=ledger,
+            session_id=session_id, goal=goal, use_case=use_case,
+            parent_trajectory_id=parent_trajectory_id, final_output=final_output,
+            inputs_extra=inputs_extra, ground_in_ledger=ground_in_ledger,
+            payload_mode=payload_mode, redactor=redactor, started_at=started_at,
+            ended_at=ended_at, receipt_store=receipt_store, seal_chain=seal_chain,
+        )
+
+
+def flush_trace_outbox(
+    client: CoriqoAgentsClient,
+    ledger: Ledger,
+    *,
+    payload_mode: PayloadMode | str,
+    redactor: TextRedactor = redact_free_text,
+    trace_outbox: TraceOutbox | None = None,
+    receipt_store: ReceiptStore | None = None,
+    seal_chain: Any = None,
+) -> int:
+    """Publish the runs an earlier outage or restart left queued. Returns how
+    many finished. Never raises. Steps sealed after a run was queued are left
+    for :func:`publish_session`.
+
+    ``payload_mode`` is the host's current one: a run queued under a looser mode
+    is tightened to it. A run prepared for another server or tenant stays
+    queued."""
+    done = 0
+    try:
+        outbox = trace_outbox or TraceOutbox.for_ledger(ledger)
+        everywhere = outbox.pending()
+        queued = [r for r in everywhere if r.destination == client.destination]
+    except Exception as exc:  # noqa: BLE001
+        log.warning("coriqo: cannot read the publish outbox: %s", exc)
+        return 0
+    if len(queued) < len(everywhere):
+        log.warning(
+            "coriqo: %d queued run(s) were prepared for another server or tenant; they stay "
+            "queued until the client points there again", len(everywhere) - len(queued))
+    for run in queued:
+        try:
+            with outbox.publishing():
+                latest = outbox.latest(run.agent_id, run.session_id, run.destination)
+                if latest is None or latest.id != run.id or latest.state != PENDING:
+                    continue  # another publisher got to it first
+                if _publish_run(
+                    client, outbox, coriqo_agent_id=run.agent_id, ledger=ledger,
+                    session_id=run.session_id, receipt_store=receipt_store, seal_chain=seal_chain,
+                    payload_mode=payload_mode, redactor=redactor,
+                ) is not None:
+                    done += 1
+        except Exception as exc:  # noqa: BLE001 - the next run may still go
+            log.warning("coriqo: could not publish queued run %s (%s)", run.session_id, exc)
+            if isinstance(exc, CoriqoAgentsError) and exc.status_code in _UNREACHABLE:
+                break  # Coriqo is down or busy: the rest wait for the next flush
+    return done
+
+
+#: Refusals that sending the same bytes again cannot fix. Anything else (no
+#: answer, 5xx, 429, a sign-in or settings refusal) keeps the run queued.
+_FINAL_REFUSALS = frozenset({400, 404, 409, 413, 422, 423})
+#: Coriqo cannot take any run now, so a flush stops instead of trying each.
+_UNREACHABLE = frozenset({None, 429, 502, 503, 504})
+_DUPLICATE_STEP = "already recorded for this trajectory"
+
+
+_MODE_STRICTNESS = {PayloadMode.FULL: 0, PayloadMode.REDACTED: 1, PayloadMode.HASH_ONLY: 2}
+
+
+def _tighten(body: dict[str, Any], mode: PayloadMode, redactor: TextRedactor) -> dict[str, Any]:
+    """``body`` with its free text, the decision output, held to ``mode``."""
+    output = body.get("output")
+    if output is None or mode is PayloadMode.FULL:
+        return body
+    return {**body, "output": None if mode is PayloadMode.HASH_ONLY else redactor(output)}
+
+
+def _publish_run(
+    client: CoriqoAgentsClient,
+    outbox: TraceOutbox | None,
+    *,
+    coriqo_agent_id: str,
+    ledger: Ledger,
+    session_id: str,
+    goal: str | None = None,
+    use_case: str | None = None,
+    parent_trajectory_id: str | None = None,
+    final_output: str | None = None,
+    inputs_extra: Mapping[str, Any] | None = None,
+    ground_in_ledger: bool = True,
+    payload_mode: PayloadMode | str = PayloadMode.REDACTED,
+    redactor: TextRedactor = redact_free_text,
+    started_at: str | None = None,
+    ended_at: str | None = None,
+    receipt_store: ReceiptStore | None = None,
+    seal_chain: Any = None,
+) -> PublishResult | None:
+    """:func:`publish_session` under the outbox's lock."""
     steps = read_tool_steps(ledger, session_id)
     if not steps:
         return None
+
+    queued = (
+        outbox.latest(coriqo_agent_id, session_id, client.destination)
+        if outbox is not None else None
+    )
+    if queued is not None and queued.state == DONE:
+        last_sent = max(b["step_index"] for b in queued.bodies)
+        newer = [s for s in steps if s.index > last_sent]
+        if not newer:
+            return PublishResult(
+                trajectory_id=str(queued.trajectory_id),
+                total_steps=len(queued.bodies),
+                recorded=queued.recorded,
+                flagged=queued.flagged,
+                status="flagged" if queued.flagged else "completed",
+            )
+        steps = newer
+    if queued is not None and queued.state != PENDING:
+        queued = None
 
     # A caller may pass the mode as its string value; normalise it so the text is
     # prepared in the same mode the request header will declare.
@@ -1247,17 +1404,6 @@ def publish_session(
         elif payload_mode is PayloadMode.REDACTED:
             final_output = redactor(final_output)
         # PayloadMode.FULL ships final_output unchanged.
-
-    trajectory = client.open_trajectory(
-        coriqo_agent_id,
-        goal=goal,
-        use_case=use_case,
-        parent_trajectory_id=parent_trajectory_id,
-        started_at=started_at,
-    )
-    trajectory_id = _required(
-        trajectory, "trajectory_id", f"/api/v1/agents/{coriqo_agent_id}/trajectories"
-    )
 
     last_index = steps[-1].index
     bodies = []
@@ -1287,7 +1433,7 @@ def publish_session(
                     }
                 ],
                 grounding_refs=grounding_refs,
-                trajectory_id=trajectory_id,
+                trajectory_id=None,
                 step_index=step.index,
                 latency_ms=step.latency_ms,
                 cost_usd=None,
@@ -1298,10 +1444,59 @@ def publish_session(
 
     if receipt_store is None:
         receipt_store = ReceiptStore.for_ledger(ledger)
+
+    opening = {
+        "goal": goal,
+        "use_case": use_case,
+        "parent_trajectory_id": parent_trajectory_id,
+        "started_at": started_at,
+    }
+    # A queued run goes up as it was first prepared, so a resend is the same
+    # bytes to the same trajectory, unless the payload mode has tightened since.
+    from_disk = queued is not None
+    if queued is None and outbox is not None:
+        queued = outbox.add(
+            coriqo_agent_id, session_id, destination=client.destination,
+            payload_mode=payload_mode.value,
+            bodies=bodies, opening=opening, ended_at=ended_at,
+        )
+    trajectory_id, sent, recorded, flagged = None, 0, 0, 0
+    if queued is not None:
+        bodies, opening, ended_at = queued.bodies, queued.opening, queued.ended_at
+        if from_disk:
+            payload_mode = max(
+                payload_mode, PayloadMode(queued.payload_mode), key=_MODE_STRICTNESS.__getitem__)
+            bodies = [_tighten(body, payload_mode, redactor) for body in bodies]
+        steps = [s for s in steps if s.index in {b["step_index"] for b in bodies}]
+        trajectory_id, sent = queued.trajectory_id, queued.sent
+        recorded, flagged = queued.recorded, queued.flagged
+
+    def give_up(exc: CoriqoAgentsError) -> bool:
+        """Whether this refusal is final; if so the run leaves the queue."""
+        if queued is None or outbox is None:
+            return True
+        final = exc.status_code in _FINAL_REFUSALS
+        if final:
+            outbox.finish(queued.id, REJECTED)
+        return final
+
+    if trajectory_id is None:
+        try:
+            trajectory = client.open_trajectory(coriqo_agent_id, **opening)
+        except CoriqoAgentsError as exc:
+            give_up(exc)
+            raise
+        trajectory_id = _required(
+            trajectory, "trajectory_id", f"/api/v1/agents/{coriqo_agent_id}/trajectories"
+        )
+        if queued is not None and outbox is not None:
+            outbox.opened(queued.id, trajectory_id)
+    bodies = [{**body, "trajectory_id": trajectory_id} for body in bodies]
+
     # One row per trace we are about to send, written BEFORE the request, so a
     # server that swallows an event (or a request that dies mid-flight) leaves
     # an unacknowledged row behind instead of nothing.
-    for body in bodies:
+    for body in bodies[sent:]:
         try:
             receipt_store.record_sent(
                 session_id,
@@ -1312,14 +1507,20 @@ def publish_session(
             )
         except Exception as exc:  # noqa: BLE001 - never fail a publish
             log.warning("coriqo: could not store receipt row: %s", exc)
-    recorded = 0
-    flagged = 0
     try:
-        for start in range(0, len(bodies), MAX_TRACE_BATCH):
+        for start in range(sent, len(bodies), MAX_TRACE_BATCH):
             batch = bodies[start : start + MAX_TRACE_BATCH]
             try:
                 response = client.record_traces(coriqo_agent_id, batch, payload_mode=payload_mode)
             except Exception as exc:
+                if (queued is not None and outbox is not None and getattr(exc, "status_code", None) == 409
+                        and _DUPLICATE_STEP in str(getattr(exc, "detail", ""))):
+                    # Coriqo took this batch and its answer was lost. Batches
+                    # are all-or-nothing, so it holds every step in it.
+                    recorded += len(batch)
+                    outbox.progress(queued.id, sent=start + len(batch),
+                                    recorded=recorded, flagged=flagged)
+                    continue
                 # Batch refused outright: this and every unsent later batch
                 # are 'rejected', not 'swallowed'.
                 for body in bodies[start:]:
@@ -1338,6 +1539,9 @@ def publish_session(
             # prevent. Treat an unusable count as zero and carry on.
             recorded += _as_count(response.get("recorded"))
             flagged += _as_count(response.get("flagged"))
+            if queued is not None and outbox is not None:
+                outbox.progress(queued.id, sent=start + len(batch),
+                                recorded=recorded, flagged=flagged)
             listed = [t for t in (response.get("traces") or []) if isinstance(t, dict)]
             by_step = {t.get("step_index"): t for t in listed}
             for body in batch:
@@ -1358,7 +1562,9 @@ def publish_session(
                         session_id,
                         trace.get("flag_reason"),
                     )
-    except CoriqoAgentsError:
+    except CoriqoAgentsError as exc:
+        if not give_up(exc):
+            raise  # still queued: the trajectory stays open for the retry
         # The trajectory is already open at this point. Leaving it that way
         # would strand the run as permanently in-progress in Coriqo — and
         # since a parent can't be completed while a child is open, it would
@@ -1398,7 +1604,23 @@ def publish_session(
     # control that fired is a control that worked. Coriqo refuses to move the
     # status for these too; agreeing here keeps one answer, not two.
     status = "flagged" if flagged else "completed"
-    client.complete_trajectory(coriqo_agent_id, trajectory_id, status=status, ended_at=ended_at)
+    try:
+        closed = client.complete_trajectory(
+            coriqo_agent_id, trajectory_id, status=status, ended_at=ended_at
+        )
+        if not flagged and isinstance(closed, dict) and closed.get("status") == "flagged":
+            # The answer that named the flagged step was lost; Coriqo's rollup still has it.
+            flagged, status = 1, "flagged"
+            if queued is not None and outbox is not None:
+                outbox.progress(queued.id, sent=len(bodies), recorded=recorded, flagged=flagged)
+    except CoriqoAgentsError as exc:
+        closed_before = queued is not None and exc.status_code == 409 and any(
+            phrase in str(exc.detail) for phrase in ("already completed", "already closed"))
+        if not closed_before:
+            give_up(exc)
+            raise
+    if queued is not None and outbox is not None:
+        outbox.finish(queued.id, DONE)
 
     log.info(
         "coriqo: published session %s to agent %s (trajectory %s, %s/%s steps, "

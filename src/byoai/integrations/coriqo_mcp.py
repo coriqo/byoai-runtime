@@ -1844,7 +1844,11 @@ class _Record:
     def _publish_receipts(self) -> None:
         """Send each connection's run, with its sealed rows, to Coriqo. Runs
         once, at close, and only when decisions are being shipped. Never raises."""
-        from ..recorder.coriqo_agents import make_publish_client, publish_session
+        from ..recorder.coriqo_agents import (
+            flush_trace_outbox,
+            make_publish_client,
+            publish_session,
+        )
 
         try:
             key_dir = self.recorder.ledger.path.parent
@@ -1871,6 +1875,12 @@ class _Record:
                     )
                 except Exception as exc:  # noqa: BLE001 - the run already ended
                     log.warning("coriqo-mcp: could not publish run %s (%s)", session_id, exc)
+            # After this process's own runs: close() has a time limit, and those
+            # are not in the outbox until they are first tried.
+            flush_trace_outbox(
+                client, self.recorder.ledger,
+                payload_mode=self.recorder.payload_mode, seal_chain=self.receipts.feed.seals,
+            )
         finally:
             client.close()
 

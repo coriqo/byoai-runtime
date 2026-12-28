@@ -466,6 +466,7 @@ async def forward_to_openai_compatible(
     api_key: str,
     anthropic_body: dict,
     extra_headers: dict | None = None,
+    include_usage: bool = False,
 ):
     """
     Translate `anthropic_body`, POST it to `{base_url}/chat/completions`,
@@ -479,6 +480,9 @@ async def forward_to_openai_compatible(
 
     url = base_url.rstrip("/") + "/chat/completions"
     if openai_body.get("stream"):
+        if include_usage:
+            # Without this a stream reports no usage, and a cost limit counts nothing.
+            openai_body["stream_options"] = {"include_usage": True}
         req = http_client.build_request("POST", url, json=openai_body, headers=headers)
         return await http_client.send(req, stream=True)
     return await http_client.post(url, json=openai_body, headers=headers, timeout=120.0)

@@ -3,6 +3,7 @@ import copy
 import hashlib
 import hmac
 import json
+import math
 import os
 import random
 from contextlib import asynccontextmanager
@@ -25,8 +26,10 @@ from starlette.concurrency import run_in_threadpool
 from .. import _json_depth
 from ..recorder.integration import get_recorder
 from ..recorder.ledger import LedgerWriteError
+from ..recorder.pricing import cost_usd
 from ..recorder.proxy_gate import (
     AGENT_ID_HEADER,
+    ProxyEnforcer,
     SseEnforcer,
     enforce_response_body,
     proxy_enforcement_enabled,
@@ -284,6 +287,88 @@ async def _proxy_auth_gate(request: Request, call_next):
 def estimate_tokens(data: dict) -> int:
     """Quick Token Estimator (~4 chars per token average)."""
     return len(json.dumps(data)) // 4
+
+
+#: Output assumed for an unfinished response whose request set no ``max_tokens``.
+_ASSUMED_MAX_TOKENS = 32_000
+
+
+def _record_run_cost(
+    enforcer: ProxyEnforcer | None, model: str | None, usage: dict | None,
+    request: dict, final: bool = True,
+) -> None:
+    """Add this response's cost to the run, so the mandate's per-run cost limit
+    applies to its next tool call. Under a limit, a response whose final usage
+    never arrived (``final`` false, or no tokens reported) is charged an
+    estimate: the prompt, plus all the output ``request`` allowed. Never raises."""
+    if enforcer is None or enforcer.gate is None:
+        return
+    try:
+        limited = _cost_limited(enforcer)
+        usage = dict(usage or {})
+        prompt = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        if limited and not (final and any(usage.get(k) for k in (*prompt, "output_tokens"))):
+            if not any(usage.get(k) for k in prompt):
+                usage["input_tokens"] = estimate_tokens(request)
+            max_tokens = request.get("max_tokens")
+            if not isinstance(max_tokens, int) or max_tokens <= 0:
+                max_tokens = _ASSUMED_MAX_TOKENS
+            usage["output_tokens"] = max(usage.get("output_tokens") or 0, max_tokens)
+        cost = cost_usd(model, usage)
+        # An unpriced model costs "infinity": only meaningful where there is a limit.
+        if limited or math.isfinite(cost):
+            enforcer.gate.record_actual_cost(enforcer.run_id, cost)
+    except Exception as exc:  # noqa: BLE001 - must not break the response
+        print(f"[byoai-runtime ❌ COST {type(exc).__name__}] run={enforcer.run_id}: {exc}")
+
+
+def _cost_limited(enforcer: ProxyEnforcer | None) -> bool:
+    gate = enforcer.gate if enforcer is not None else None
+    snapshot = gate.snapshot if gate is not None else None
+    return snapshot is not None and snapshot.max_run_cost_usd is not None
+
+
+def _hold_unpriced(enforcer: ProxyEnforcer | None, model: str | None) -> None:
+    """A model with no price cannot be held to a cost limit, so the run stops
+    here: this response's tool calls, and the run's later ones, are refused."""
+    if _cost_limited(enforcer) and math.isinf(cost_usd(model, {})):
+        enforcer.gate.record_actual_cost(enforcer.run_id, math.inf)  # pyright: ignore[reportOptionalMemberAccess]
+
+
+class _SettledStream(StreamingResponse):
+    """Runs ``settle`` however the response ends. A client that disconnects can
+    leave the body generator suspended, or never started, so its ``finally`` is
+    no place to count the cost."""
+
+    def __init__(self, content, settle, **kwargs) -> None:
+        super().__init__(content, **kwargs)
+        self._settle = settle
+
+    async def __call__(self, scope, receive, send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._settle()
+
+
+def _collect_usage(buffer: str, usage_seen: dict) -> str:
+    """Merge the usage of every complete SSE event in ``buffer`` into
+    ``usage_seen`` and return the unfinished remainder."""
+    while "\n\n" in buffer:
+        event, buffer = buffer.split("\n\n", 1)
+        for line in event.split("\n"):
+            if not line.startswith("data:"):
+                continue
+            try:
+                payload = json.loads(line[len("data:") :].strip())
+            except json.JSONDecodeError:
+                continue
+            msg_usage = payload.get("message", {}).get("usage") or payload.get("usage")
+            if msg_usage:
+                usage_seen.update({k: v for k, v in msg_usage.items() if v is not None})
+                if payload.get("type") == "message_delta":
+                    usage_seen["_final"] = True
+    return buffer
 
 
 def _recorder_write_failed_response(exc: LedgerWriteError) -> Response:
@@ -694,6 +779,8 @@ async def proxy_openai_compat_request(
         else None
     )
 
+    _hold_unpriced(enforcer, requested_model)
+
     if not OPENAI_COMPAT_BASE_URL:
         return Response(
             content=json.dumps(
@@ -716,7 +803,8 @@ async def proxy_openai_compat_request(
 
     try:
         res = await openai_compat.forward_to_openai_compatible(
-            http_client, OPENAI_COMPAT_BASE_URL, OPENAI_COMPAT_API_KEY, raw_body
+            http_client, OPENAI_COMPAT_BASE_URL, OPENAI_COMPAT_API_KEY, raw_body,
+            **({"include_usage": True} if _cost_limited(enforcer) else {}),
         )
     except httpx.HTTPError as e:
         print(f"[byoai-runtime ❌ OPENAI-COMPAT ERROR] session={session_id}: {e}")
@@ -755,12 +843,20 @@ async def proxy_openai_compat_request(
                     if line:
                         yield line
 
+        usage_seen: dict = {}
+
+        def settle_openai():
+            final = usage_seen.pop("_final", False)
+            _record_run_cost(enforcer, requested_model, usage_seen, raw_body, final)
+
         async def stream_translated():
             sse_enforcer = SseEnforcer(enforcer) if enforcer is not None else None
             try:
                 async for anthropic_chunk in openai_compat.translate_openai_stream_to_anthropic_sse(
                     openai_line_iter(), requested_model, raw_body.get("stop_sequences")
                 ):
+                    # The translator yields whole events.
+                    _collect_usage(anthropic_chunk.decode("utf-8", errors="ignore"), usage_seen)
                     if sse_enforcer is None:
                         yield anthropic_chunk
                     else:
@@ -774,8 +870,8 @@ async def proxy_openai_compat_request(
             finally:
                 await res.aclose()
 
-        return StreamingResponse(
-            stream_translated(), status_code=200, media_type="text/event-stream",
+        return _SettledStream(
+            stream_translated(), settle_openai, status_code=200, media_type="text/event-stream",
             headers=_traced({}, request_check),
         )
     else:
@@ -788,6 +884,7 @@ async def proxy_openai_compat_request(
         )
         if enforcer is not None:
             anthropic_resp, _changed = enforce_response_body(anthropic_resp, enforcer)
+        _record_run_cost(enforcer, requested_model, anthropic_resp.get("usage"), raw_body)
         log_usage(session_id, anthropic_resp.get("usage"))
         _fire_and_forget(
             db.record_usage_event(
@@ -990,6 +1087,8 @@ async def proxy_claude_messages(request: Request):
         else None
     )
 
+    _hold_unpriced(enforcer, body.get("model"))
+
     recorder = get_recorder()
     if recorder is not None:
         try:
@@ -1023,6 +1122,15 @@ async def proxy_claude_messages(request: Request):
                 media_type=JSON_MEDIA_TYPE,
             )
 
+        # Filled by the generator, read by settle_usage once the response is over.
+        buffer = ""
+        usage_seen: dict = {}
+
+        def settle_usage():
+            final = usage_seen.pop("_final", False)
+            if res.status_code < 400:
+                _record_run_cost(enforcer, body.get("model"), usage_seen, body, final)
+
         async def stream_and_close():
             # SSE events are separated by a blank line ("\n\n"). Anthropic
             # sends usage (incl. cache_read/cache_creation) split across
@@ -1030,8 +1138,7 @@ async def proxy_claude_messages(request: Request):
             # output_tokens) events, so we buffer decoded text across
             # chunks and parse complete events without altering the bytes
             # we forward downstream.
-            buffer = ""
-            usage_seen = {}
+            nonlocal buffer
             stream_error = None
             stream_extractor = (
                 recorder.new_stream_extractor(
@@ -1048,6 +1155,9 @@ async def proxy_claude_messages(request: Request):
             sse_enforcer = SseEnforcer(enforcer) if enforcer is not None else None
             try:
                 async for chunk in res.aiter_bytes():
+                    # Before any yield: a client may leave at one.
+                    buffer += chunk.decode("utf-8", errors="ignore")
+                    buffer = _collect_usage(buffer, usage_seen)
                     if sse_enforcer is None:
                         yield chunk
                     else:
@@ -1069,26 +1179,6 @@ async def proxy_claude_messages(request: Request):
                                 f"[byoai-runtime ❌ RECORDER {type(ledger_exc).__name__}] "
                                 f"ledger write failed mid-stream: {ledger_exc}"
                             )
-                    try:
-                        buffer += chunk.decode("utf-8", errors="ignore")
-                    except Exception:
-                        continue
-                    while "\n\n" in buffer:
-                        event, buffer = buffer.split("\n\n", 1)
-                        for line in event.split("\n"):
-                            if not line.startswith("data:"):
-                                continue
-                            try:
-                                payload = json.loads(line[len("data:") :].strip())
-                            except json.JSONDecodeError:
-                                continue
-                            msg_usage = payload.get("message", {}).get("usage") or payload.get(
-                                "usage"
-                            )
-                            if msg_usage:
-                                usage_seen.update(
-                                    {k: v for k, v in msg_usage.items() if v is not None}
-                                )
                 if sse_enforcer is not None:
                     tail = sse_enforcer.close()
                     if tail:
@@ -1130,11 +1220,12 @@ async def proxy_claude_messages(request: Request):
                         )
                 # NOTE: do not close http_client here — it's the shared,
                 # long-lived pooled client reused across every request.
-                if usage_seen:
-                    log_usage(log_session_id, usage_seen)
+                logged = {k: v for k, v in usage_seen.items() if k != "_final"}
+                if logged:
+                    log_usage(log_session_id, logged)
                     _fire_and_forget(
                         db.record_usage_event(
-                            log_session_id, "anthropic", body.get("model"), usage_seen
+                            log_session_id, "anthropic", body.get("model"), logged
                         )
                     )
                 if not stream_error and res.status_code >= 400:
@@ -1144,8 +1235,9 @@ async def proxy_claude_messages(request: Request):
                         "(see client for error body; streamed responses aren't buffered here)"
                     )
 
-        return StreamingResponse(
+        return _SettledStream(
             stream_and_close(),
+            settle_usage,
             status_code=res.status_code,
             headers=_traced(clean_response_headers(dict(res.headers)), request_check),
         )
@@ -1198,6 +1290,8 @@ async def proxy_claude_messages(request: Request):
                     )
                 if enforcer is not None:
                     gated, changed = enforce_response_body(resp_json, enforcer)
+                    # After the decisions: a response's own cost counts from the next one.
+                    _record_run_cost(enforcer, body.get("model"), resp_json.get("usage"), body)
                     if changed:
                         return Response(
                             content=json.dumps(gated),
