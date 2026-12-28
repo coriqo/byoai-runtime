@@ -14,10 +14,13 @@ from tests.recorder.test_coriqo_agents import (  # noqa: F401 - fixtures
 )
 
 from byoai.recorder.coriqo_agents import (
+    CoriqoAgentsClient,
     CoriqoAgentsError,
+    CoriqoCredentials,
     flush_trace_outbox,
     publish_session,
 )
+from byoai.recorder.redact import PayloadMode
 from byoai.recorder.trace_outbox import TraceOutbox
 
 
@@ -54,9 +57,13 @@ class Coriqo:
         return httpx.Response(201, json={"recorded": len(traces), "flagged": 0, "traces": []})
 
 
-def _publish(client, led):
+def _publish(client, led, **kwargs):
     return publish_session(
-        client, coriqo_agent_id=_CORIQO_AGENT, ledger=led, session_id="run_1")
+        client, coriqo_agent_id=_CORIQO_AGENT, ledger=led, session_id="run_1", **kwargs)
+
+
+def _flush(client, led, payload_mode=PayloadMode.REDACTED):
+    return flush_trace_outbox(client, led, payload_mode=payload_mode)
 
 
 def test_a_run_published_during_an_outage_goes_up_after_a_restart(ledger):  # noqa: F811
@@ -70,7 +77,7 @@ def test_a_run_published_during_an_outage_goes_up_after_a_restart(ledger):  # no
 
     server.down = False
     with _client(server) as client:  # nothing carried over but the files on disk
-        assert flush_trace_outbox(client, ledger) == 1
+        assert _flush(client, ledger) == 1
     assert server.steps == [("traj-1", 0), ("traj-1", 1)]
     assert TraceOutbox.for_ledger(ledger).pending() == []
 
@@ -133,6 +140,48 @@ def test_a_flush_stops_at_the_first_sign_of_an_outage(ledger):  # noqa: F811
             with pytest.raises(CoriqoAgentsError):
                 publish_session(client, coriqo_agent_id=_CORIQO_AGENT, ledger=ledger, session_id=run)
         server.requests = 0
-        assert flush_trace_outbox(client, ledger) == 0
+        assert _flush(client, ledger) == 0
     assert server.requests == 1
     assert len(TraceOutbox.for_ledger(ledger).pending()) == 2
+
+
+def test_a_queued_run_goes_only_where_it_was_prepared_for(ledger, caplog):  # noqa: F811
+    _seal_run(ledger, "run_1", ["a"])
+    server = Coriqo()
+    server.down = True
+    with _client(server) as client, pytest.raises(CoriqoAgentsError):
+        _publish(client, ledger)
+    server.down, server.requests = False, 0
+    for base_url, tenant in (("https://coriqo.test", "other_bank"), ("https://other.test", "acme_bank")):
+        elsewhere = CoriqoAgentsClient(
+            CoriqoCredentials(base_url=base_url, api_key="k", tenant_slug=tenant),
+            http_client=httpx.Client(base_url=base_url, transport=httpx.MockTransport(server)),
+        )
+        assert _flush(elsewhere, ledger) == 0
+    assert server.requests == 0 and "another server or tenant" in caplog.text
+    with _client(server) as client:
+        assert _flush(client, ledger) == 1
+
+
+@pytest.mark.parametrize(("mode", "expected"), [
+    (PayloadMode.HASH_ONLY, None),
+    (PayloadMode.REDACTED, "ask [REDACTED:email]"),
+])
+def test_a_queued_run_is_not_sent_looser_than_the_current_mode(ledger, mode, expected):  # noqa: F811
+    _seal_run(ledger, "run_1", ["a"])
+    server = Coriqo()
+    server.down = True
+    with _client(server) as client, pytest.raises(CoriqoAgentsError):
+        _publish(client, ledger, final_output="ask a@example.com", payload_mode=PayloadMode.FULL)
+    server.down = False
+    sent: list = []
+
+    def spy(request):
+        if request.url.path.endswith("/traces") or b'"traces"' in request.content:
+            sent.append((request.headers["x-coriqo-payload-mode"], json.loads(request.content)))
+        return server(request)
+
+    with _client(spy) as client:
+        assert _flush(client, ledger, mode) == 1
+    header, body = sent[0]
+    assert (header, body["traces"][0]["output"]) == (mode.value, expected)

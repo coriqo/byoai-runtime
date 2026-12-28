@@ -1877,7 +1877,10 @@ class _Record:
                     log.warning("coriqo-mcp: could not publish run %s (%s)", session_id, exc)
             # After this process's own runs: close() has a time limit, and those
             # are not in the outbox until they are first tried.
-            flush_trace_outbox(client, self.recorder.ledger, seal_chain=self.receipts.feed.seals)
+            flush_trace_outbox(
+                client, self.recorder.ledger,
+                payload_mode=self.recorder.payload_mode, seal_chain=self.receipts.feed.seals,
+            )
         finally:
             client.close()
 

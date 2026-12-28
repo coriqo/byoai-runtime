@@ -6,9 +6,9 @@ Prices are US dollars per million tokens, from the provider's published list.
     {"my-model": {"input": 0.5, "output": 1.5, "cache_read": 0.05,
                   "cache_write": 0.625, "cache_write_1h": 1.0}}
 
-Only ``input`` and ``output`` are required. A model that is not listed is
-charged at the highest rate in the table, so a cost limit cannot be passed by
-using a model the table does not know.
+Only ``input`` and ``output`` are required. A model that is not listed has no
+known price, so its cost is infinite: under a cost limit the proxy refuses the
+run's tool calls until the model is added to the file.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def price_table(path: str = "") -> dict[str, dict[str, float]]:
 @lru_cache(maxsize=64)
 def _warn_unknown(model: str) -> None:
     log.warning(
-        "byoai: no price for model %r, so it is charged at the highest rate in the table. "
+        "byoai: no price for model %r, so a run with a cost limit has its tool calls refused. "
         "Add it in the file named by %s.", model, PRICE_TABLE_ENV,
     )
 
@@ -101,7 +101,8 @@ def _tokens(usage: Mapping[str, Any], key: str) -> int:
 
 
 def cost_usd(model: str | None, usage: Mapping[str, Any] | None) -> float:
-    """Cost of one response from its Anthropic-shaped ``usage`` block."""
+    """Cost of one response from its Anthropic-shaped ``usage`` block; infinite
+    for a model with no price."""
     if not isinstance(usage, Mapping):
         return 0.0
     name = str(model or "")
@@ -117,7 +118,7 @@ def cost_usd(model: str | None, usage: Mapping[str, Any] | None) -> float:
 
     if price is None:
         _warn_unknown(name)
-        price = {k: max(p[k] for p in table.values()) for k in _price(0, 0)}
+        return math.inf
     elif price is DEFAULT_PRICES["claude-haiku-5-5"] and fresh + read + write > _HAIKU_LONG_PROMPT:
         price = _HAIKU_LONG_PRICE
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import math
 
 import httpx
 import pytest
@@ -20,13 +22,16 @@ from byoai.agent_context_cache import main as acc_main
 from byoai.recorder import pricing
 from byoai.recorder.proxy_gate import clear_proxy_gates, register_proxy_gate
 
-#: 200,000 output tokens at the unlisted-model rate is $10.
+#: 200,000 output tokens at the test model's price is $10.
 _DEAR = {"input_tokens": 0, "output_tokens": 200_000}
 
 
 @pytest.fixture
-def cost_limited(monkeypatch):
+def cost_limited(monkeypatch, tmp_path):
     monkeypatch.setenv("BYOAI_PROXY_ENFORCEMENT", "1")
+    prices = tmp_path / "test-prices.json"
+    prices.write_text(json.dumps({"claude-x": {"input": 10, "output": 50}}))
+    monkeypatch.setenv(pricing.PRICE_TABLE_ENV, str(prices))
     clear_proxy_gates()
     gate = seeded_gate()
     gate.apply_snapshot({
@@ -54,8 +59,8 @@ def test_cost_of_a_usage_block():
     assert pricing.cost_usd("claude-opus-5-5", fast) == 40.0
 
 
-def test_an_unlisted_model_is_charged_at_the_highest_rate():
-    assert pricing.cost_usd("who-knows", {"input_tokens": 1_000_000}) == 10.0
+def test_an_unlisted_model_has_no_price():
+    assert math.isinf(pricing.cost_usd("who-knows", {"input_tokens": 1}))
 
 
 def test_the_price_file_replaces_and_adds(tmp_path, monkeypatch):
@@ -91,3 +96,45 @@ def test_a_streamed_response_counts_against_the_run(client, cost_limited):  # no
 
     assert '"tool_use"' in post(client, stream=True).text
     assert '"type": "tool_use"' not in post(client, stream=True).text.replace('":"', '": "')
+
+
+def test_an_unlisted_model_under_a_cost_limit_has_its_tool_calls_refused(client, cost_limited, monkeypatch):  # noqa: F811
+    monkeypatch.delenv(pricing.PRICE_TABLE_ENV)
+    use_mock_upstream(lambda _r: httpx.Response(200, json=tool_use_response("search")))
+
+    assert [b["type"] for b in post(client).json()["content"]] == ["text", "tool_result"]
+
+
+def _leave_after_first_chunk() -> None:
+    """One streamed request whose client goes away at the first body chunk."""
+    request = json.dumps({"model": "claude-x", "max_tokens": 100_000, "stream": True,
+                          "messages": [{"role": "user", "content": "hi"}]}).encode()
+    scope = {
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"}, "http_version": "1.1",
+        "method": "POST", "scheme": "http", "path": "/v1/messages", "raw_path": b"/v1/messages",
+        "query_string": b"", "root_path": "", "client": ("127.0.0.1", 1), "server": ("test", 80),
+        "headers": [(b"content-type", b"application/json"), (b"x-api-key", b"test-key"),
+                    (b"x-byoai-session-id", b"gone")],
+    }
+
+    async def receive():
+        return {"type": "http.request", "body": request, "more_body": False}
+
+    async def send(message):
+        if message["type"] == "http.response.body":
+            raise OSError("client gone")
+
+    with pytest.raises(Exception):  # noqa: B017 - ClientDisconnect, however wrapped
+        asyncio.run(acc_main.app(scope, receive, send))
+
+
+def test_a_client_that_disconnects_is_still_charged(client, cost_limited):  # noqa: F811
+    start = sse("message_start", {"type": "message_start", "message": {
+        "id": "msg_1", "usage": {"input_tokens": 1_000, "output_tokens": 1}}})
+    use_mock_upstream(lambda _r: httpx.Response(
+        200, content=start, headers={"content-type": "text/event-stream"}))
+
+    _leave_after_first_chunk()
+
+    # The reported prompt, plus all the output the request allowed.
+    assert cost_limited._trajectory_costs["hdr:gone"] == pytest.approx(0.01 + 5.0)

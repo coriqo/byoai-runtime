@@ -548,6 +548,12 @@ class CoriqoAgentsClient:
             device_signer=identity.signer, device_publish=True,
         )
 
+    @property
+    def destination(self) -> str:
+        """The normalized server URL and the tenant this client publishes to."""
+        url = self._client.base_url.copy_with(userinfo=b"")
+        return f"{str(url).rstrip('/')} {self._tenant_slug}"
+
     def close(self) -> None:
         if self._owns_client:
             self._client.close()
@@ -1239,7 +1245,9 @@ def publish_session(
     ledger) until Coriqo has it. After an outage or a restart, publishing the
     session again (or :func:`flush_trace_outbox`) resumes the same trajectory,
     and a session already published is not sent twice; only steps sealed since
-    then go up, as a new run.
+    then go up, as a new run. A queued run is sent only to the server and tenant
+    it was prepared for, and never under a looser payload mode than
+    ``payload_mode``.
 
     Raises :class:`CoriqoAgentsError` on any rejection, and
     :class:`AgentSuspendedError` if governance has stopped this agent. A run
@@ -1252,11 +1260,15 @@ def publish_session(
         log.warning("coriqo: cannot open the publish outbox (%s); a failed publish is not retried", exc)
         outbox = None
     with outbox.publishing() if outbox is not None else contextlib.nullcontext():
-        queued = outbox.latest(coriqo_agent_id, session_id) if outbox is not None else None
+        queued = (
+            outbox.latest(coriqo_agent_id, session_id, client.destination)
+            if outbox is not None else None
+        )
         if queued is not None and queued.state == PENDING:
             resumed = _publish_run(
                 client, outbox, coriqo_agent_id=coriqo_agent_id, ledger=ledger,
                 session_id=session_id, receipt_store=receipt_store, seal_chain=seal_chain,
+                payload_mode=payload_mode, redactor=redactor,
             )
             # Steps sealed since the run was queued are not in it.
             sent = {body["step_index"] for body in queued.bodies}
@@ -1276,29 +1288,41 @@ def flush_trace_outbox(
     client: CoriqoAgentsClient,
     ledger: Ledger,
     *,
+    payload_mode: PayloadMode | str,
+    redactor: TextRedactor = redact_free_text,
     trace_outbox: TraceOutbox | None = None,
     receipt_store: ReceiptStore | None = None,
     seal_chain: Any = None,
 ) -> int:
     """Publish the runs an earlier outage or restart left queued. Returns how
     many finished. Never raises. Steps sealed after a run was queued are left
-    for :func:`publish_session`, which knows the host's payload mode."""
+    for :func:`publish_session`.
+
+    ``payload_mode`` is the host's current one: a run queued under a looser mode
+    is tightened to it. A run prepared for another server or tenant stays
+    queued."""
     done = 0
     try:
         outbox = trace_outbox or TraceOutbox.for_ledger(ledger)
-        queued = outbox.pending()
+        everywhere = outbox.pending()
+        queued = [r for r in everywhere if r.destination == client.destination]
     except Exception as exc:  # noqa: BLE001
         log.warning("coriqo: cannot read the publish outbox: %s", exc)
         return 0
+    if len(queued) < len(everywhere):
+        log.warning(
+            "coriqo: %d queued run(s) were prepared for another server or tenant; they stay "
+            "queued until the client points there again", len(everywhere) - len(queued))
     for run in queued:
         try:
             with outbox.publishing():
-                latest = outbox.latest(run.agent_id, run.session_id)
+                latest = outbox.latest(run.agent_id, run.session_id, run.destination)
                 if latest is None or latest.id != run.id or latest.state != PENDING:
                     continue  # another publisher got to it first
                 if _publish_run(
                     client, outbox, coriqo_agent_id=run.agent_id, ledger=ledger,
                     session_id=run.session_id, receipt_store=receipt_store, seal_chain=seal_chain,
+                    payload_mode=payload_mode, redactor=redactor,
                 ) is not None:
                     done += 1
         except Exception as exc:  # noqa: BLE001 - the next run may still go
@@ -1314,6 +1338,17 @@ _FINAL_REFUSALS = frozenset({400, 404, 409, 413, 422, 423})
 #: Coriqo cannot take any run now, so a flush stops instead of trying each.
 _UNREACHABLE = frozenset({None, 429, 502, 503, 504})
 _DUPLICATE_STEP = "already recorded for this trajectory"
+
+
+_MODE_STRICTNESS = {PayloadMode.FULL: 0, PayloadMode.REDACTED: 1, PayloadMode.HASH_ONLY: 2}
+
+
+def _tighten(body: dict[str, Any], mode: PayloadMode, redactor: TextRedactor) -> dict[str, Any]:
+    """``body`` with its free text, the decision output, held to ``mode``."""
+    output = body.get("output")
+    if output is None or mode is PayloadMode.FULL:
+        return body
+    return {**body, "output": None if mode is PayloadMode.HASH_ONLY else redactor(output)}
 
 
 def _publish_run(
@@ -1341,7 +1376,10 @@ def _publish_run(
     if not steps:
         return None
 
-    queued = outbox.latest(coriqo_agent_id, session_id) if outbox is not None else None
+    queued = (
+        outbox.latest(coriqo_agent_id, session_id, client.destination)
+        if outbox is not None else None
+    )
     if queued is not None and queued.state == DONE:
         last_sent = max(b["step_index"] for b in queued.bodies)
         newer = [s for s in steps if s.index > last_sent]
@@ -1414,16 +1452,21 @@ def _publish_run(
         "started_at": started_at,
     }
     # A queued run goes up as it was first prepared, so a resend is the same
-    # bytes to the same trajectory.
+    # bytes to the same trajectory, unless the payload mode has tightened since.
+    from_disk = queued is not None
     if queued is None and outbox is not None:
         queued = outbox.add(
-            coriqo_agent_id, session_id, payload_mode=payload_mode.value,
+            coriqo_agent_id, session_id, destination=client.destination,
+            payload_mode=payload_mode.value,
             bodies=bodies, opening=opening, ended_at=ended_at,
         )
     trajectory_id, sent, recorded, flagged = None, 0, 0, 0
     if queued is not None:
         bodies, opening, ended_at = queued.bodies, queued.opening, queued.ended_at
-        payload_mode = PayloadMode(queued.payload_mode)
+        if from_disk:
+            payload_mode = max(
+                payload_mode, PayloadMode(queued.payload_mode), key=_MODE_STRICTNESS.__getitem__)
+            bodies = [_tighten(body, payload_mode, redactor) for body in bodies]
         steps = [s for s in steps if s.index in {b["step_index"] for b in bodies}]
         trajectory_id, sent = queued.trajectory_id, queued.sent
         recorded, flagged = queued.recorded, queued.flagged

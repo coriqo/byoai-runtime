@@ -2197,9 +2197,19 @@ each response to its run (the session id) and withholds the next tool call once
 the limit is reached. The total is kept in memory and restarts with the proxy.
 Requests to `/v1/chat/completions` that are only relayed are not priced.
 
+The limit stops a well-behaved agent that runs away. It is not a spending cap
+against the agent or its caller: the run is the session id, which the client
+chooses (`x-byoai-session-id`, or a hash of the request when it sends none), so a
+new session id starts again from zero. Set a spending limit with your model
+provider where the total must not be passed.
+
+If a reply's final usage never arrives (the client disconnected, the upstream
+stream broke, or the backend reports none), the proxy charges an estimate: the
+prompt, plus the request's full `max_tokens` (32,000 if it sets none).
+
 | Variable | Default | Meaning |
 |---|---|---|
-| `BYOAI_PRICE_TABLE` | *(unset)* | JSON file of US dollars per million tokens, `{"model": {"input": 0.5, "output": 1.5}}`, optionally with `cache_read`, `cache_write` and `cache_write_1h`. Adds to or replaces the built-in prices; read once at first use. A model that is not listed is charged at the highest rate in the table |
+| `BYOAI_PRICE_TABLE` | *(unset)* | JSON file of US dollars per million tokens, `{"model": {"input": 0.5, "output": 1.5}}`, optionally with `cache_read`, `cache_write` and `cache_write_1h`. Adds to or replaces the built-in prices; read once at first use. A model that is not listed has no price: under `max_cost_usd`, the run's tool calls are refused until you add it (local and OpenAI-compatible models included) |
 
 **What this does not cover.** Only tools the model *requests through the
 intercepted provider API*. A tool the agent's own code calls directly — a

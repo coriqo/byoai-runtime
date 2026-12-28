@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     agent_id TEXT NOT NULL,
     session_id TEXT NOT NULL,
+    destination TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'pending',
     trajectory_id TEXT,
     payload_mode TEXT NOT NULL,
@@ -53,6 +54,8 @@ class QueuedRun:
     id: int
     agent_id: str
     session_id: str
+    #: The server and tenant the run was prepared for; it is sent nowhere else.
+    destination: str
     state: str
     trajectory_id: str | None
     payload_mode: str
@@ -106,24 +109,25 @@ class TraceOutbox:
                 yield
 
     def add(
-        self, agent_id: str, session_id: str, *, payload_mode: str,
+        self, agent_id: str, session_id: str, *, destination: str, payload_mode: str,
         bodies: list[dict[str, Any]], opening: dict[str, Any], ended_at: str | None,
     ) -> QueuedRun:
         with self._db() as db:
             db.execute(
-                "INSERT INTO runs (agent_id, session_id, payload_mode, bodies, opening, ended_at) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (agent_id, session_id, payload_mode, json.dumps(bodies, default=str),
+                "INSERT INTO runs (agent_id, session_id, destination, payload_mode, bodies, "
+                "opening, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (agent_id, session_id, destination, payload_mode, json.dumps(bodies, default=str),
                  json.dumps(opening), ended_at),
             )
-        run = self.latest(agent_id, session_id)
+        run = self.latest(agent_id, session_id, destination)
         assert run is not None
         return run
 
-    def latest(self, agent_id: str, session_id: str) -> QueuedRun | None:
-        """The newest run of this session that Coriqo did not refuse."""
-        found = self._select("WHERE agent_id = ? AND session_id = ? AND state != 'rejected' ORDER BY id DESC LIMIT 1",
-                             (agent_id, session_id))
+    def latest(self, agent_id: str, session_id: str, destination: str) -> QueuedRun | None:
+        """The newest run of this session there that Coriqo did not refuse."""
+        found = self._select("WHERE agent_id = ? AND session_id = ? AND destination = ? "
+                             "AND state != 'rejected' ORDER BY id DESC LIMIT 1",
+                             (agent_id, session_id, destination))
         return found[0] if found else None
 
     def pending(self) -> list[QueuedRun]:
@@ -132,11 +136,11 @@ class TraceOutbox:
     def _select(self, where: str, params: tuple[Any, ...]) -> list[QueuedRun]:
         with self._db() as db:
             rows = db.execute(
-                "SELECT id, agent_id, session_id, state, trajectory_id, payload_mode, bodies, "
+                "SELECT id, agent_id, session_id, destination, state, trajectory_id, payload_mode, bodies, "
                 f"opening, ended_at, sent, recorded, flagged FROM runs {where}", params,
             ).fetchall()
         return [
-            QueuedRun(*r[:6], json.loads(r[6]), json.loads(r[7]), *r[8:])  # type: ignore[arg-type]
+            QueuedRun(*r[:7], json.loads(r[7]), json.loads(r[8]), *r[9:])  # type: ignore[arg-type]
             for r in rows
         ]
 
