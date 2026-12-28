@@ -1703,7 +1703,11 @@ class MandateGate:
             snapshot.max_transaction_usd is not None
             or snapshot.max_transaction_usd_per_day is not None
             or bool(snapshot.payment_tools)  # a mapped call needs a readable amount
-            or (snapshot.policy is not None and snapshot.policy.held_payments)
+            or (
+                snapshot.policy is not None
+                # An unknown payment map may have held a tool.
+                and (snapshot.policy.held_payments or snapshot.policy.held_payment_tools is None)
+            )
         )
 
     def limits_assets(self) -> bool:
@@ -1830,8 +1834,13 @@ class MandateGate:
             problem = self._replayed
         # A tool the last verified policy mapped moves money even if this one,
         # unverified, no longer says so.
+        # With that map unknown, only a call with no arguments is shown to move
+        # nothing: any argument could be the amount.
+        held_tools = frozenset() if snapshot.policy is None else snapshot.policy.held_payment_tools
         moves = action.asset is not None or (
-            snapshot.policy is not None and action.tool in snapshot.policy.held_payment_tools
+            bool(action.call_arguments or action.arguments)
+            if held_tools is None
+            else action.tool in held_tools
         )
         if problem and moves and self.limits_assets():
             return Deny(

@@ -62,3 +62,15 @@ def test_governed_tool_is_refused_without_an_asset_annotation():
 def test_a_tool_outside_the_map_is_unchanged():
     decision = ProxyEnforcer(_gate(), run_id="other").decide("lookup", arguments={"value": 5000})
     assert decision.allowed
+
+
+def test_kwargs_cannot_override_the_mapped_parameter():
+    calls = []
+
+    @governed_tool(name="send_money", gate=_gate())
+    def send_money(value, /, ccy="USD", **extra):
+        calls.append(value)
+
+    with pytest.raises(MandateDeniedError):
+        send_money(5000, value=1)
+    assert calls == []

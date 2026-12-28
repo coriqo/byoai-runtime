@@ -5,6 +5,8 @@ import copy
 import gzip
 import json
 
+import pytest
+
 from byoai.integrations import shield
 from byoai.shield_guard import blocked_payload, check, check_raw
 
@@ -173,3 +175,42 @@ def test_non_json_bodies_only_block_on_secrets_and_are_never_rewritten(tmp_path)
     assert res.rewritten is None
     assert check_raw(multipart + AWS.encode(), None, key_path=k).decision.action == "block"
     assert check_raw(b"\x89PNG\x00\x01binary", None, key_path=k).decision.action == "allow"
+    # Many unmatched brackets do not make text unreadable JSON.
+    for text in (b"log: " + b"[" * 600, multipart.replace(b"mail", b"([" * 600 + b" mail")):
+        res = check_raw(text, None, key_path=k)
+        assert res.decision.action == "allow" and res.rewritten is None, text[:20]
+
+
+@pytest.mark.parametrize("n", [600, 100_000])
+def test_check_raw_too_deep_blocks_on_every_python(tmp_path, n):
+    # Python 3.14+ parses 100,000 levels without a RecursionError. Read as text,
+    # a deep body could only be checked for secrets and its personal details
+    # would go out unredacted, so anything past the cap blocks as unreadable.
+    b = body("mail bob@example.com")
+    nest = b"[" * n + b"1" + b"]" * n
+    raw = json.dumps(b).encode()[:-1] + b', "metadata": ' + nest + b"}"
+    res = check_raw(raw, key_path=kp(tmp_path))
+    assert res.decision.action == "block" and res.decision.rules == ["unreadable"]
+    assert res.rewritten is None
+
+
+@pytest.mark.parametrize("encode", [
+    lambda s: b" " * 300 + s.encode(),
+    lambda s: b"\r\n" * 150 + s.encode(),
+    lambda s: ("\t" * 200 + s).encode("utf-16"),
+    lambda s: (" " * 300 + s).encode("utf-32-be"),
+])
+def test_check_raw_too_deep_blocks_after_any_leading_whitespace(tmp_path, encode):
+    b = body("mail bob@example.com")
+    text = json.dumps(b)[:-1] + ', "metadata": ' + "[" * 600 + "1" + "]" * 600 + "}"
+    res = check_raw(encode(text), key_path=kp(tmp_path))
+    assert res.decision.action == "block" and res.decision.rules == ["unreadable"]
+
+
+def test_check_raw_at_the_cap_is_still_redacted(tmp_path):
+    from byoai._json_depth import MAX_JSON_DEPTH
+    n = MAX_JSON_DEPTH - 2  # the body object and the metadata list make two more
+    b = body("mail bob@example.com")
+    raw = json.dumps(b).encode()[:-1] + b', "metadata": ' + b"[" * n + b"1" + b"]" * n + b"}"
+    res = check_raw(raw, key_path=kp(tmp_path))
+    assert res.decision.action == "redact" and res.rewritten is not None

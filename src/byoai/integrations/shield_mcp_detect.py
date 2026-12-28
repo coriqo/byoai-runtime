@@ -17,11 +17,12 @@ Rules held here:
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
+
+from byoai import _json_depth
 
 MAX_BODY_BYTES = 1_048_576
 MAX_BATCH = 100
@@ -98,7 +99,7 @@ def _messages(text: str, ctype: str) -> tuple[list[Any], str | None]:
     bad = parsed = truncated = False
     for chunk in chunks:
         try:
-            doc = json.loads(chunk)
+            doc = _json_depth.loads(chunk)  # deeper than the cap: malformed
         except (ValueError, RecursionError, MemoryError):
             bad = True
             continue

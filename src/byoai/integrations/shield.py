@@ -49,6 +49,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from byoai import _json_depth
 from byoai.integrations import shield_blocked_apps as _blocked
 from byoai.integrations import shield_firm_rules as _firm
 from byoai.integrations import shield_register_apps as _register
@@ -4376,8 +4377,8 @@ def serve(cfg: ShieldConfig, host: str = "127.0.0.1", port: int = DEFAULT_PORT,
                 self._browser_reject(400, b'{"error":"body not received"}')
                 return None
             try:
-                out = json.loads(data or b"{}")
-            except Exception:  # nested past what can be read is a RecursionError
+                out = _json_depth.loads(data or b"{}")
+            except Exception:  # not JSON, or nested past the depth cap
                 out = None
             if out is None:  # a bare null too: no route takes one
                 self._browser_reject(400, b'{"error":"invalid json"}')

@@ -765,3 +765,43 @@ def test_an_unverified_policy_cannot_drop_the_payment_map(tmp_path):
     call = ProposedAction(tool="pay", arguments={"value": 5})
     assert gate.decide(call).reason == Reason.POLICY_UNVERIFIED
     assert isinstance(gate.decide("search"), Allow)
+
+
+def _no_record(tmp_path):
+    _edit_pins(tmp_path, lambda entry: entry["limits"].clear())
+
+
+def _record_without_a_map(tmp_path):
+    def change(entry):
+        for limits in entry["limits"].values():
+            del limits["payment_tools"]
+            limits["payments"] = limits["assets"] = False
+
+    _edit_pins(tmp_path, change)
+
+
+def _unreadable_pins(tmp_path):
+    (tmp_path / "pins.json").write_text("not json", encoding="utf-8")
+
+
+@pytest.mark.parametrize("lose_the_map", [_no_record, _record_without_a_map, _unreadable_pins])
+def test_an_unknown_payment_map_refuses_calls_that_could_move_money(tmp_path, lose_the_map):
+    server = Server()
+    del server.body["max_transaction_usd"]
+    refresh(_gate(server, tmp_path))
+    lose_the_map(tmp_path)
+    server.signing = False
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    call = ProposedAction(tool="pay", arguments={"value": 5})
+    assert gate.decide(call).reason == Reason.POLICY_UNVERIFIED
+    assert isinstance(gate.decide("search"), Allow)
+
+
+def test_a_server_that_never_signs_allows_calls_with_arguments(tmp_path):
+    server = Server()
+    server.signing = False
+    del server.body["max_transaction_usd"]
+    gate = _gate(server, tmp_path)
+    refresh(gate)
+    assert isinstance(gate.decide(ProposedAction(tool="pay", arguments={"value": 5})), Allow)

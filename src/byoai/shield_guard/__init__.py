@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from byoai import _json_depth
 from byoai.integrations import shield as _shield
 from byoai.integrations import shield_blocked_apps as _blocked
 from byoai.integrations import shield_scope_records as _scope
@@ -329,6 +330,20 @@ def _text_secrets(raw: bytes, policy: dict, key: Path | None, app: str | None = 
         records=_scope.stamp(_shield.records_for(policy, app)))
 
 
+_JSON_START = re.compile(r"[ \t\r\n\ufeff]*[\[{]")
+
+
+def _looks_like_json(raw: bytes) -> bool:
+    """Does the body start like a JSON array or object (after a BOM and any
+    amount of whitespace, as a JSON parser allows)? Only called on the rare
+    too-deep path; the body is already capped by ``MAX_RAW``."""
+    try:
+        text = bytes(raw).decode(json.detect_encoding(raw), "ignore")
+    except LookupError:
+        return False
+    return _JSON_START.match(text) is not None
+
+
 def check_raw(raw: bytes, content_encoding: str | None = None, *,
               policy: dict | None = None, on_warn: str = "block",
               key_path: Path | None = None, app: str | None = None) -> RawResult:
@@ -338,7 +353,8 @@ def check_raw(raw: bytes, content_encoding: str | None = None, *,
     :class:`RawResult`. ``decoded`` is the readable body; ``rewritten`` is the
     JSON to send instead when the decision redacted something or a key was
     repeated (the caller then drops ``Content-Encoding`` and re-sizes). A body
-    that cannot be decoded blocks. A body that is not JSON is scanned for
+    that cannot be decoded, or JSON nested deeper than
+    ``_json_depth.MAX_JSON_DEPTH``, blocks. A body that is not JSON is scanned for
     secrets as text and never rewritten."""
     policy = policy if policy is not None else _shield.default_policy()
 
@@ -353,8 +369,15 @@ def check_raw(raw: bytes, content_encoding: str | None = None, *,
         return stop()
     dropped: list = []
     try:
-        parsed = json.loads(raw, object_pairs_hook=_pairs(dropped))
-    except (ValueError, RecursionError):
+        parsed = _json_depth.loads(raw, object_pairs_hook=_pairs(dropped))
+    except (_json_depth.JsonTooDeep, RecursionError):
+        # JSON too deep to walk: as text it could only be checked for secrets,
+        # and its personal details would go out unredacted, so it blocks. Plain
+        # text or multipart that merely holds many brackets is read as text.
+        if _looks_like_json(raw):
+            return stop()
+        parsed = None
+    except ValueError:
         parsed = None
     if not isinstance(parsed, (dict, list)):
         return RawResult(raw, _text_secrets(raw, policy, key_path, app), None)

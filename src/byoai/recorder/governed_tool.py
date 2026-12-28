@@ -183,7 +183,8 @@ def _call_arguments(
     signature: inspect.Signature | None, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> dict[str, Any] | None:
     """What the mandate's payment map reads: defaults filled in and ``**kwargs``
-    spread out. Never recorded."""
+    spread out. A name that ``**kwargs`` repeats (a positional-only parameter's)
+    has two values, so it reads as ``None``. Never recorded."""
     if signature is None:
         return dict(kwargs)
     try:
@@ -194,7 +195,10 @@ def _call_arguments(
     named = dict(bound.arguments)
     for parameter in signature.parameters.values():
         if parameter.kind is inspect.Parameter.VAR_KEYWORD:
-            named.update(named.pop(parameter.name, {}))
+            extra = named.pop(parameter.name, {})
+            clashes = named.keys() & extra.keys()
+            named.update(extra)
+            named.update(dict.fromkeys(clashes))
     return named
 
 
